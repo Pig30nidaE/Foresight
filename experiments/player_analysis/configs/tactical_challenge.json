@@ -1,0 +1,15 @@
+{
+  "label": "synthetic-semantic-challenge-not-expert-validated-not-population",
+  "purpose": "Handcrafted semantic and replay cases; engine classifications are measurements, not independent expert truth.",
+  "config": {"sound_loss_threshold": 0.05, "max_horizon": 3},
+  "cases": [
+    {"id": "white-gift-accept", "case": "white bishop offer accepted", "initial_fen": "6k1/7p/8/8/8/3B4/8/4K3 w - - 0 1", "moves": ["d3h7", "g8h7", "e1e2"], "focus_ply": 2, "expected": "record-engine-assessments"},
+    {"id": "white-gift-decline", "case": "white bishop offer declined", "initial_fen": "6k1/7p/8/8/8/3B4/8/4K3 w - - 0 1", "moves": ["d3h7", "g8f8", "e1e2"], "focus_ply": 2, "expected": "record-engine-assessments"},
+    {"id": "black-gift-accept", "case": "black bishop offer accepted", "initial_fen": "4k3/8/3b4/8/8/8/7P/6K1 b - - 0 1", "moves": ["d6h2", "g1h2", "e8e7"], "focus_ply": 1, "expected": "record-engine-assessments"},
+    {"id": "gift-mate", "case": "Bxh7 checkmate, no legal response", "initial_fen": "6k1/5N1p/5K2/2B4Q/8/3B4/8/8 w - - 0 1", "moves": ["d3h7"], "focus_ply": 1, "expected": "checkmate-no-reply"},
+    {"id": "gift-lookalike", "case": "bare bishop capture without attacking support", "initial_fen": "6k1/7p/8/8/8/3B4/8/4K3 w - - 0 1", "moves": ["d3h7", "g8h7"], "focus_ply": 1, "expected": "record-engine-assessments"},
+    {"id": "missed-candidate", "case": "unplayed geometric candidate", "initial_fen": "6k1/7p/8/8/8/3B4/8/4K3 w - - 0 1", "moves": ["e1e2"], "focus_ply": 1, "expected": "record-engine-assessments"},
+    {"id": "en-passant-offer", "case": "pawn offer accepted en passant", "initial_fen": "4k3/3p4/8/4P3/8/8/8/4K3 b - - 0 1", "moves": ["d7d5", "e5d6"], "focus_ply": 2, "expected": "record-engine-assessments"},
+    {"id": "delayed-material", "case": "PV material investment after a quiet reply and later rook exposure", "initial_fen": "r3k3/8/8/8/8/8/8/R3K3 w - - 0 1", "moves": ["a1b1", "a8a2", "b1b2", "a2b2"], "focus_ply": 2, "expected": "record-engine-assessments"}
+  ]
+}

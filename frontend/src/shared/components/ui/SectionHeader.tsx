@@ -3,7 +3,7 @@
  */
 "use client";
 
-import { useLoadingProgress } from "@/hooks/useLoadingProgress";
+import { useLoadingProgress } from "@/shared/hooks/useLoadingProgress";
 import { useTranslation } from "@/shared/lib/i18n";
 import { PixelStickerFace } from "@/shared/components/ui/PixelHudIcons";
 

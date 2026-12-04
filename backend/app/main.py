@@ -78,7 +78,20 @@ app = FastAPI(
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-_LOCAL_UPLOADS_DIR = Path(__file__).resolve().parent.parent / "data" / "forum_uploads"
+
+def _default_data_dir() -> Path:
+    return Path(__file__).resolve().parent.parent / "data"
+
+
+def _configured_uploads_dir() -> Path:
+    if settings.LOCAL_UPLOADS_DIR.strip():
+        return Path(settings.LOCAL_UPLOADS_DIR).expanduser()
+    if settings.APP_DATA_DIR.strip():
+        return Path(settings.APP_DATA_DIR).expanduser() / "forum_uploads"
+    return _default_data_dir() / "forum_uploads"
+
+
+_LOCAL_UPLOADS_DIR = _configured_uploads_dir()
 _LOCAL_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=str(_LOCAL_UPLOADS_DIR)), name="uploads")
 

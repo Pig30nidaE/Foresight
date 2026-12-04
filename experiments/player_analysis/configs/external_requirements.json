@@ -1,0 +1,23 @@
+{
+  "version": "external-gates-v1",
+  "expert_review": {
+    "status": "unavailable",
+    "searched": ["experiments/player_analysis", ".artifacts/player_analysis"],
+    "available": "Only blank P1 expert_review.jsonl exports; no independently completed human labels",
+    "required": "Two independent chess expert raters, locked original labels, adjudication, population plus challenge cases, user-clustered claim precision and missed-opportunity audit",
+    "agent_or_engine_substitution_allowed": false
+  },
+  "public_data": {
+    "status": "private-research-only",
+    "terms": "https://support.chess.com/en/articles/9650547-what-is-the-pubapi-and-how-do-i-use-it",
+    "sampling_frame": "Recently active users from country API; not full platform population",
+    "export_raw_or_weights_with_personal_data": false,
+    "commercial_training_or_redistribution_clearance": "not_established"
+  },
+  "final_test": {
+    "status": "sealed",
+    "requires": ["independent expert labels", "fixed minimum coverage/effect/improvement/subgroup thresholds", "pilot-based sample size", "fixed candidate selection", "validated required tactical situations"],
+    "do_not_fetch_or_evaluate_reserved_users": true
+  },
+  "production_integration": "blocked; research checkpoint export is not model adoption"
+}

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import type { TacticalAnalysis, TacticalPattern, ClusterInfo, XGBoostProfile, AiInsights } from "@/types";
+import type { TacticalAnalysis, TacticalPattern, ClusterInfo, XGBoostProfile, AiInsights } from "@/features/dashboard/types";
 import PatternGameListModal from "@/features/dashboard/components/modals/PatternGameListModal";
 import { useTranslation } from "@/shared/lib/i18n";
 import type { PixelGlyphComponent } from "@/shared/components/ui/PixelGlyphs";

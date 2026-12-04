@@ -1,0 +1,26 @@
+[project]
+name = "foresight-player-analysis"
+version = "0.1.0"
+description = "Isolated offline player-analysis experiments"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+  "chess==1.11.2",
+  "numpy==2.2.6",
+  "scipy==1.15.3",
+  "scikit-learn==1.7.2",
+  "catboost==1.2.8",
+]
+
+[project.optional-dependencies]
+neural = ["torch==2.10.0", "einops==0.8.1"]
+
+[dependency-groups]
+dev = ["pytest==8.4.2"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["../.."]
+addopts = "-ra"

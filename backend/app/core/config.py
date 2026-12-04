@@ -12,8 +12,9 @@ class Settings(BaseSettings):
     API_V1_STR: str = "/api/v1"
     PROJECT_NAME: str = "Foresight"
 
-    # CORS: 비어 있으면 기본(로컬 + 레거시 Vercel). Azure 등 배포 시 콤마로 구분해 전부 나열.
-    # 예: https://foresight-frontend.azurestaticapps.net,https://www.yourdomain.com,http://localhost:3000
+    # CORS: 비어 있으면 기본(로컬 + 레거시 Vercel). 배포 시 콤마로 구분해 전부 나열.
+    # 인증 쿠키/Authorization을 허용하므로 와일드카드("*")는 보안상 무시합니다.
+    # 예: https://foresight.vercel.app,https://www.yourdomain.com,http://localhost:3000
     FORESIGHT_CORS_ORIGINS: str = ""
 
     @computed_field  # type: ignore[prop-decorator]
@@ -23,14 +24,14 @@ class Settings(BaseSettings):
             return [
                 x.strip()
                 for x in self.FORESIGHT_CORS_ORIGINS.split(",")
-                if x.strip()
+                if x.strip() and x.strip() != "*"
             ]
         return [
             "http://localhost:3000",
             "https://foresight.vercel.app",
         ]
 
-    # Stockfish 리소스 (Azure Container Apps 등 제한 환경에서 조정)
+    # Stockfish 리소스 (OCI Always Free VM 등 제한 환경에서 조정)
     # Threads: 컨테이너 1 CPU → 1, 로컬 멀티코어 → 2 이상
     # Hash: 컨테이너 2Gi 기준 → 128, 로컬 → 256
     # Concurrent: 레플리카당 동시 게임 분석 상한 (전역 asyncio Semaphore).
@@ -58,6 +59,14 @@ class Settings(BaseSettings):
     DATABASE_POOL_SIZE: int = 10
     DATABASE_MAX_OVERFLOW: int = 20
 
+    # Persistent local data paths for single-VM deployments (OCI Always Free 등).
+    # Empty values keep the historical backend/data/* paths.
+    APP_DATA_DIR: str = ""
+    LOCAL_UPLOADS_ENABLED: bool = False
+    LOCAL_UPLOADS_DIR: str = ""
+    LOCAL_UPLOADS_PUBLIC_BASE_URL: str = ""
+    OPENING_TIER_CACHE_DIR: str = ""
+
     # Forum protected account policy (security-sensitive; configure via env in production)
     FORUM_PROTECTED_ADMIN_EMAIL: str = "admin@foresight.app"
     FORUM_PROTECTED_ADMIN_DISPLAY_NAME: str = "관리자"
@@ -76,13 +85,14 @@ class Settings(BaseSettings):
     JWT_EXPIRE_MINUTES: int = 60
     JWT_ISSUER: str = "foresight.local"
 
-    # Azure Blob (forum image upload)
+    # Optional remote object storage. OCI VM 운영에서는 기본적으로 LOCAL_UPLOADS_* 사용을 권장합니다.
+    # Azure Blob (legacy/optional forum image upload)
     AZURE_STORAGE_CONNECTION_STRING: str = ""
     AZURE_STORAGE_CONTAINER: str = "forum-uploads"
     # Optional CDN / account URL prefix for public blobs, e.g. https://acct.blob.core.windows.net/container
     AZURE_STORAGE_PUBLIC_BASE_URL: str = ""
 
-    # Supabase Storage (preferred when using Supabase deployment)
+    # Supabase Storage (legacy/optional remote upload/cache mirror)
     SUPABASE_URL: str = ""
     SUPABASE_SERVICE_ROLE_KEY: str = ""
     SUPABASE_STORAGE_BUCKET: str = "avatars"

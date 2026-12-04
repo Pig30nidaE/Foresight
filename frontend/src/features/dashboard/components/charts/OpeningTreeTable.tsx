@@ -2,7 +2,7 @@
 
 import { useState, useMemo, useCallback } from "react";
 import { createPortal } from "react-dom";
-import type { OpeningTreeNode } from "@/types";
+import type { OpeningTreeNode } from "@/features/dashboard/types";
 import OpeningGameListModal from "@/features/dashboard/components/modals/OpeningGameListModal";
 import { useTranslation } from "@/shared/lib/i18n";
 import { useBodyScrollLock } from "@/shared/lib/useBodyScrollLock";

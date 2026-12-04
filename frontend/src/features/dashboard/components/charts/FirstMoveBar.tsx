@@ -1,12 +1,12 @@
 "use client";
 
 import { useState, useEffect, useMemo } from "react";
-import type { FirstMoveEntry } from "@/types";
+import type { FirstMoveEntry } from "@/features/dashboard/types";
 import { useTranslation } from "@/shared/lib/i18n";
 import {
   usePrefersReducedMotion as usePrefersReducedMotionFromHook,
   readPrefersReducedMotion,
-} from "@/hooks/usePrefersReducedMotion";
+} from "@/shared/hooks/usePrefersReducedMotion";
 
 interface Props {
   data: FirstMoveEntry[];

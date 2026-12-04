@@ -18,6 +18,16 @@ def _secret() -> str:
     return s
 
 
+def _algorithm() -> str:
+    alg = (settings.JWT_ALGORITHM or "").strip().upper()
+    if alg != "HS256":
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="JWT_ALGORITHM must be HS256",
+        )
+    return alg
+
+
 def _bridge_verify_secret() -> str:
     b = (settings.BRIDGE_JWT_SECRET or "").strip()
     if b:
@@ -46,8 +56,9 @@ def create_access_token(
         "picture": picture,
         "iat": int(now.timestamp()),
         "exp": int(exp.timestamp()),
+        "iss": settings.JWT_ISSUER,
     }
-    return jwt.encode(payload, _secret(), algorithm=settings.JWT_ALGORITHM)
+    return jwt.encode(payload, _secret(), algorithm=_algorithm())
 
 
 def decode_access_token(token: str) -> dict:
@@ -55,7 +66,7 @@ def decode_access_token(token: str) -> dict:
         return jwt.decode(
             token,
             _bridge_verify_secret(),
-            algorithms=[settings.JWT_ALGORITHM],
+            algorithms=[_algorithm()],
             issuer=settings.JWT_ISSUER,
             options={
                 "verify_aud": False,

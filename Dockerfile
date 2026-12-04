@@ -14,9 +14,15 @@ RUN apt-get update \
     && /usr/games/stockfish --version 2>/dev/null || true
 
 COPY backend/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
+    && pip install --no-cache-dir -r requirements.txt \
+    && pip install --no-cache-dir --upgrade torch torchvision --index-url https://download.pytorch.org/whl/cpu
 
-COPY backend/ .
+RUN useradd --create-home --shell /usr/sbin/nologin appuser \
+    && mkdir -p /data/forum_uploads /data/opening_tier_cache \
+    && chown -R appuser:appuser /data
+COPY --chown=appuser:appuser backend/ .
+USER appuser
 
 EXPOSE 8000
 

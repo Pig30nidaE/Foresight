@@ -15,12 +15,14 @@ npm run dev
 
 - `src/app`: 라우트 엔트리(페이지/레이아웃), thin wrapper 우선
 - `src/features`: 도메인 기능 모듈
+- `src/features/community`: 게시판/포럼 페이지, 컴포넌트, 체스 보드 유틸
 - `src/shared`: 공통 UI/유틸/타입
 
 ## 리팩토링 경계 규칙
 
 - `features`/`shared`에서 `@/app/*` 직접 import 금지
-- forum 도메인 유틸은 `@/features/forum/lib/*` 경유 사용
+- 커뮤니티 도메인 컴포넌트/유틸은 `@/features/community/*` 경유 사용
+- `@/lib/*`, `@/types` 하위 호환 배럴 대신 실제 소유 모듈에서 직접 import
 
 위 규칙은 ESLint 설정([frontend/eslint.config.mjs](eslint.config.mjs))으로 관리합니다.
 

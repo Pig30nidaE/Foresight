@@ -18,9 +18,9 @@ from app.models.forum_schemas import (
     PostUpdate,
     ReportCreate,
 )
-from app.shared.forum_board_annotations import validate_board_annotations_payload
-from app.shared.forum_chess import validate_fen_optional, validate_pgn_optional
-from app.shared.forum_public_id import new_post_public_id
+from app.features.community.domain.board_annotations import validate_board_annotations_payload
+from app.features.community.domain.chess import validate_fen_optional, validate_pgn_optional
+from app.shared.public_ids import new_post_public_id
 from app.shared.protected_admin import is_protected_admin_email
 
 _PREVIEW_LEN = 280

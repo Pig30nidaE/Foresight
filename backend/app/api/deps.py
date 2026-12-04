@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import decode_access_token
 from app.db.models.forum import User
 from app.db.session import get_async_session
-from app.shared.forum_public_id import next_unique_user_public_id
+from app.shared.public_ids import next_unique_user_public_id
 from app.shared.protected_admin import is_protected_admin_email, protected_admin_display_name
 
 

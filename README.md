@@ -61,14 +61,30 @@ make db-migrate
 make clean
 ```
 
+## Oracle VM 운영 배포
+
+프론트는 Vercel에 두고, 백엔드와 PostgreSQL은 Oracle Cloud Always Free VM의 Docker Compose 스택으로 실행합니다.
+
+```bash
+make oracle-env
+# deploy/oracle/.env.oracle 값을 실제 도메인/시크릿으로 수정
+make oracle-up
+make oracle-logs
+```
+
+Vercel에는 `FORESIGHT_API_URL=https://<API_DOMAIN>/api/v1`을 설정하고 재배포합니다. 자세한 절차는 `docs/oracle-vm-deployment.md`를 참고하세요.
+
 ## 프로젝트 구조 (요약)
 
 - `frontend/src/app`: 라우트 엔트리
 - `frontend/src/features`: 기능별 UI/도메인 모듈
-- `frontend/src/shared`: 공통 컴포넌트/유틸
+- `frontend/src/features/community`: 게시판/포럼 페이지, 컴포넌트, 체스 보드 유틸
+- `frontend/src/shared`: 기능에 종속되지 않는 공통 컴포넌트/훅/유틸
 - `backend/app/api/routes`: API 라우트
-- `backend/app/features`: 백엔드 기능 모듈
-- `backend/app/shared`: 공통 백엔드 유틸/서비스
+- `backend/app/features`: 백엔드 기능 모듈과 도메인 서비스
+- `backend/app/features/profile/services`: 프로필/가입/탈퇴 처리 로직
+- `backend/app/features/community/domain`: 커뮤니티 체스/보드 검증 도메인 유틸
+- `backend/app/shared`: 기능에 종속되지 않는 공통 백엔드 유틸/외부 서비스
 - `docs`: 운영/분석/보안 문서
 
 ## 라우트 호환성 정책
@@ -96,8 +112,8 @@ make clean
 PYTHONPATH=$PWD/backend /opt/homebrew/bin/python3.11 -m pytest \
 	backend/tests/test_profile_pagination.py \
 	backend/tests/test_security_and_guards.py \
-	backend/test_forum_protected_admin_content.py \
-	backend/test_forum_signup_security.py \
+	backend/tests/test_forum_protected_admin_content.py \
+	backend/tests/test_forum_signup_security.py \
 	backend/tests/test_route_compatibility.py
 ```
 
@@ -111,12 +127,13 @@ cd frontend && npm run lint
 
 - import 경계 규칙(`no-restricted-imports`) 적용:
 	- `features`/`shared` -> `@/app/*` 직접 import 금지
-	- forum 도메인 유틸은 `@/features/forum/lib/*` 경유 사용
+	- 커뮤니티 도메인 컴포넌트/유틸은 `@/features/community/*` 경유 사용
+	- `@/lib/*`, `@/types` 하위 호환 배럴 대신 실제 소유 모듈에서 직접 import
 - 규칙 위치: `frontend/eslint.config.mjs`
 
 ## 참고 문서
 
 - `docs/analysis-scheduling-and-logic.md`
-- `docs/azure-deployment.md`
+- `docs/oracle-vm-deployment.md`
 - `docs/forum-setup-checklist.md`
 - `docs/security-production-checklist.md`

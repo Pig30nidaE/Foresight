@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from fastapi import HTTPException
 
 from app.api.deps import get_current_admin, get_current_user_completed
+from app.core.config import Settings
 from app.core.security import parse_uuid
 
 
@@ -34,6 +35,13 @@ class SecurityGuardTests(unittest.IsolatedAsyncioTestCase):
         user = SimpleNamespace(signup_completed=True, role="admin")
         result = await get_current_admin(user=user)
         self.assertEqual(result.role, "admin")
+
+    def test_cors_origins_ignore_wildcard_with_credentials(self):
+        settings = Settings(
+            _env_file=None,
+            FORESIGHT_CORS_ORIGINS="*,https://app.example.com",
+        )
+        self.assertEqual(settings.ALLOWED_ORIGINS, ["https://app.example.com"])
 
 
 if __name__ == "__main__":

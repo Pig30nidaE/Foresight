@@ -1,0 +1,30 @@
+{
+  "experiment_id": "p2-p4-development-v1",
+  "seed": 20261204,
+  "seeds": [20261204, 20261205, 20261206],
+  "cohort": {
+    "countries": ["KR", "US", "IN"],
+    "source": "https://api.chess.com/pub/country/{country}/players",
+    "users_per_country": 8,
+    "candidate_order": "seeded-uniform-without-replacement-not-based-on-errors-or-outcomes",
+    "roles_per_country": ["train", "train", "train", "train", "calibration", "development", "test", "test"],
+    "months": ["2026/10", "2026/11"],
+    "support_before": "2026-11-01T00:00:00Z",
+    "query_after": "2026-11-01T00:00:00Z",
+    "reserved_users": ["any_hogs"],
+    "population_claim": "recently-active-country-list-convenience-frame-not-all-Chess.com-users",
+    "replace_empty_or_failed_users": false
+  },
+  "sampling": {"max_decisions_per_actor_partition": 12, "method": "uniform-without-replacement", "required_time_classes": ["bullet", "blitz", "rapid"], "rating_bands": [0, 1000, 1600, 10000]},
+  "engine": {
+    "reference": {"policy_id": "E0-development-20k-v1", "nodes": 20000, "threads": 1, "hash_mb": 16, "multipv": 1, "mistake_threshold": 0.1, "wdl_model": "sf16.1"},
+    "candidate": {"policy_id": "E1-development-2k-v1", "nodes": 2000, "threads": 1, "hash_mb": 16, "multipv": 1, "mistake_threshold": 0.1, "wdl_model": "sf16.1"},
+    "stability": {"policy_id": "E0-audit-80k-v1", "nodes": 80000, "threads": 1, "hash_mb": 16, "multipv": 1, "mistake_threshold": 0.1, "wdl_model": "sf16.1"},
+    "stability_sample": 8,
+    "reference_status": "engine-agreement-labels-not-expert-ground-truth"
+  },
+  "situations": {"time_pressure_fraction": 0.1, "time_pressure_increment_multiplier": 2.0, "time_pressure_floor_seconds": 10.0},
+  "models": {"logistic_l2": 10.0, "personal_prior_variance_floor": 0.05, "catboost_iterations": 100, "catboost_depth": 4, "learning_rate": 0.05, "support_sizes": [4, 8, 12], "calibration": "intercept-fit-on-calibration-query-users-only", "seeds": [20261204, 20261205, 20261206]},
+  "neural": {"source_repository": "https://github.com/CSSLab/maia4all", "weights_repository": "lilvjosephtang/maia4all", "device": "cpu", "threads": 2, "batch_size": 16, "head_updates": 100, "embedding_updates": 8, "adapter_updates": 12, "learning_rate": 0.001, "adapter_rank": 8, "p4_minimum_brier_improvement": 0.005, "purpose": "diagnostic-feasibility-not-production-selection"},
+  "evaluation": {"bootstrap_replicates": 200, "minimum_users_for_generalization": 20, "final_test_access": "sealed", "expert_annotations": null, "claim_precision_95ci_lower_target": 0.9, "minimum_coverage": null, "minimum_effect": null, "minimum_improvement": null, "subgroup_tolerance": null, "production_adoption": "blocked-until-independent-expert-and-coverage-gates"}
+}

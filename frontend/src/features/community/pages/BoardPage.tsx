@@ -14,9 +14,9 @@ import {
   type BoardPostItem,
 } from "@/features/community/api";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
-import { AuthorNameLink } from "@/shared/components/forum/AuthorName";
+import { AuthorNameLink } from "@/features/community/components/AuthorName";
 import { PixelChatGlyph, PixelHeartGlyph } from "@/shared/components/ui/PixelGlyphs";
-import { noticeListBadgeClass, patchListBadgeClass } from "@/shared/components/forum/boardPostBadges";
+import { noticeListBadgeClass, patchListBadgeClass } from "@/features/community/components/boardPostBadges";
 import { useTranslation } from "@/shared/lib/i18n";
 import { formatPostDate } from "@/shared/lib/formatLocaleDate";
 import { forumPostHref } from "@/shared/lib/forumPostHref";

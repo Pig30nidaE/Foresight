@@ -1,3 +1,5 @@
+import inspect
+
 from fastapi import FastAPI
 
 from app.api.routes import forum, profile
@@ -52,3 +54,8 @@ def test_profile_and_forum_route_compatibility_contract():
 
     missing = expected - routes
     assert not missing, f"Missing compatibility routes: {sorted(missing)}"
+
+
+def test_forum_withdraw_compat_route_keeps_recent_auth_claims_guard():
+    signature = inspect.signature(forum.withdraw_my_account)
+    assert "claims" in signature.parameters
