@@ -17,6 +17,7 @@ import { PixelPawnGlyph } from "@/shared/components/ui/PixelGlyphs";
 
 const NAV_ITEMS = [
   { href: "/opening-tier", labelKey: "nav.openingTier" as const },
+  { href: "/arena", labelKey: "nav.arena" as const },
   { href: "/dashboard", labelKey: "nav.dashboard" as const },
   { href: "/forum", labelKey: "nav.forum" as const },
   { href: "/board", labelKey: "nav.board" as const },

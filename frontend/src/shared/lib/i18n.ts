@@ -5,6 +5,7 @@ import { useSettings } from "../components/settings/SettingsContext";
 export const ko = {
   // Navbar
   "nav.openingTier": "오프닝 티어표",
+  "nav.arena": "AI 대국",
   "nav.dashboard": "전적 검색",
   "nav.forum": "포럼",
   "nav.home": "홈",
@@ -799,6 +800,7 @@ export const ko = {
 export const en: typeof ko = {
   // Navbar
   "nav.openingTier": "Opening Tiers",
+  "nav.arena": "AI Arena",
   "nav.dashboard": "Match History",
   "nav.forum": "Forum",
   "nav.home": "Home",
