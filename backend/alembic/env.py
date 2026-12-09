@@ -6,6 +6,7 @@ from sqlalchemy import engine_from_config, pool
 from app.core.config import settings
 from app.db.base import Base
 import app.db.models  # noqa: F401
+from app.features.arena import store as arena_store  # noqa: F401 — register tables
 
 config = context.config
 if config.config_file_name is not None:

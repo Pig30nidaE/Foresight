@@ -17,6 +17,7 @@ from app.core.limiter import limiter
 from app.shared.services.lichess import LichessRateLimitedError
 from app.shared.services.incomplete_signup_cleanup import start_incomplete_signup_cleanup_task, stop_incomplete_signup_cleanup_task
 from app.api.routes import player, games, analysis, stats, engine, opening_tier, forum, game_analysis, profile
+from app.features.arena.api import router as arena_router
 from app.shared.services import opening_db
 
 # Configure logging
@@ -147,6 +148,7 @@ app.include_router(player.router, prefix="/api/v1/player", tags=["Player"])
 app.include_router(games.router, prefix="/api/v1/games", tags=["Games"])
 app.include_router(analysis.router, prefix="/api/v1/analysis", tags=["Analysis"])
 app.include_router(game_analysis.router, prefix="/api/v1/game-analysis", tags=["Game Analysis"])
+app.include_router(arena_router, prefix="/api/v1/arena", tags=["AI Chess Arena"])
 app.include_router(stats.router, prefix="/api/v1/stats", tags=["Stats"])
 app.include_router(engine.router, prefix="/api/v1/engine", tags=["Engine"])
 app.include_router(opening_tier.router, prefix="/api/v1/opening-tier", tags=["Opening Tier"])
