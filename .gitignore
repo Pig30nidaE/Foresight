@@ -76,3 +76,6 @@ backend/data/forum_uploads/*
 start.sh
 start.cmd
 start.ps1
+
+# Private research inputs, labels, predictions, coach keys and local runtimes
+/.artifacts/

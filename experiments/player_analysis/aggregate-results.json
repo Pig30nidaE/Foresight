@@ -1,0 +1,156 @@
+{
+  "primary_november_2026": {
+    "overall": {
+      "brier": {
+        "incumbent": 0.1975473608453777,
+        "personal_no_rating": 0.17632785684612665,
+        "personal_rating": 0.1801888650619408,
+        "population": 0.1825215319179892
+      },
+      "ci95": [
+        -0.02954745096452092,
+        -0.012481514985160513
+      ],
+      "delta_vs_incumbent": -0.02121950399925102,
+      "delta_vs_population": -0.006193675071862534,
+      "enrolled": 108,
+      "known": 676,
+      "population_ci95": [
+        -0.01058781465943845,
+        -0.0017124873974385633
+      ],
+      "positive": 181,
+      "returned": 100,
+      "scored": 99,
+      "unverified": 1484
+    },
+    "selected": "personal_no_rating",
+    "gates": {
+      "all_six_strata": false,
+      "beats_recent_population": true,
+      "beats_shuffle": true,
+      "improved_incumbent": true,
+      "precision_lcb_70": false,
+      "verified_15": false
+    },
+    "research_gate": false,
+    "commercial_release": false
+  },
+  "low_activity_replication_november_2026": {
+    "overall": {
+      "brier": {
+        "incumbent": 0.2241615249750233,
+        "personal_no_rating": 0.15512777273942177,
+        "personal_rating": 0.15836748631234998,
+        "population": 0.1571342364911997
+      },
+      "ci95": [
+        -0.09271694134982374,
+        -0.04072632290165503
+      ],
+      "delta_vs_incumbent": -0.06903375223560153,
+      "delta_vs_population": -0.0020064637517779055,
+      "enrolled": 16,
+      "known": 47,
+      "population_ci95": [
+        -0.023209917115338406,
+        0.012793461645965
+      ],
+      "positive": 16,
+      "returned": 12,
+      "scored": 9,
+      "unverified": 273
+    },
+    "gates": {
+      "all_six_strata": false,
+      "beats_recent_population": true,
+      "beats_shuffle": true,
+      "improved_incumbent": true,
+      "precision_lcb_70": false,
+      "verified_15": false
+    },
+    "research_gate": false,
+    "commercial_release": false
+  },
+  "historical_2013": {
+    "overall": {
+      "cells_gained": 136,
+      "cells_lost": 7,
+      "common_cells": 76,
+      "common_players": 15,
+      "negative_to_positive": 7,
+      "players_gained": 16,
+      "players_lost": 0,
+      "positive_to_negative": 5,
+      "windows": {
+        "2013-10": {
+          "assessed": 15,
+          "available": 75,
+          "brier": {
+            "incumbent": 0.17059462574706621,
+            "personal_no_rating": 0.20087263207320805,
+            "population": 0.2030275192457981
+          },
+          "delta_vs_population": -0.002154887172590031,
+          "display_outcomes": {},
+          "enrolled": 75,
+          "known": 83,
+          "observed_games": 124,
+          "observed_returned": 31,
+          "paired_ci95": [
+            -0.010717019232853597,
+            0.008222048784439375
+          ],
+          "positive": 19,
+          "proposed": 0,
+          "unverified": 1417
+        },
+        "2013-12": {
+          "assessed": 31,
+          "available": 75,
+          "brier": {
+            "incumbent": 0.18522228832158258,
+            "personal_no_rating": 0.19128842893664072,
+            "population": 0.19455193997611583
+          },
+          "delta_vs_population": -0.0032635110394750866,
+          "display_outcomes": {},
+          "enrolled": 75,
+          "known": 212,
+          "observed_games": 411,
+          "observed_returned": 39,
+          "paired_ci95": [
+            -0.008053306880714917,
+            0.0011096427823308237
+          ],
+          "positive": 56,
+          "proposed": 0,
+          "unverified": 1288
+        }
+      }
+    },
+    "assessed_by_rating": {
+      "1500-1799": {
+        "2013-10": 5,
+        "2013-12": 11
+      },
+      "1800+": {
+        "2013-10": 6,
+        "2013-12": 12
+      },
+      "<1500": {
+        "2013-10": 4,
+        "2013-12": 8
+      }
+    },
+    "minimum_coverage_met": false,
+    "commercial_release": false
+  },
+  "coach_review": {
+    "history_rank_candidates": 32,
+    "strict_screen_candidates": 0,
+    "packets": 11,
+    "packet_players": 9,
+    "independent_reviews": 0
+  }
+}

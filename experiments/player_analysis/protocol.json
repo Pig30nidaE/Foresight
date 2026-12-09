@@ -1,0 +1,53 @@
+{
+  "label_policy": {
+    "topics": [
+      "opening_phase",
+      "actor_absolute_pin",
+      "in_check",
+      "king_zone_pressure",
+      "actor_loose_piece",
+      "central_pawn_lock",
+      "opponent_advanced_passed_pawn",
+      "time_pressure",
+      "material_ahead",
+      "material_behind",
+      "queenless_middlegame",
+      "rook_endgame",
+      "minor_endgame",
+      "pawn_endgame",
+      "queen_endgame",
+      "fork_candidate_available",
+      "in_check:capture",
+      "central_pawn_lock:pawn_move",
+      "actor_absolute_pin:queen_move",
+      "time_pressure:check"
+    ],
+    "past_games": 5,
+    "past_months": 2,
+    "past_known": 10,
+    "future_games": 3,
+    "future_known": 8,
+    "min_known_fraction": 0.5,
+    "effect": 0.05,
+    "loss_games": 2,
+    "top_k": 2,
+    "min_score": 0.5
+  },
+  "model": {
+    "seed": 20261212,
+    "ridge": [
+      1,
+      8
+    ]
+  },
+  "masking": {
+    "caps": [
+      0,
+      1,
+      3,
+      7
+    ],
+    "min_full": 8
+  },
+  "minimum_scored_per_rating_band": 10
+}
