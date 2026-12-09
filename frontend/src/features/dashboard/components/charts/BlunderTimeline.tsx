@@ -11,7 +11,7 @@ import {
   ResponsiveContainer,
 } from "recharts";
 import { useState, useEffect, useId } from "react";
-import type { TimePressureStats } from "@/types";
+import type { TimePressureStats } from "@/features/dashboard/types";
 import { useTranslation } from "@/shared/lib/i18n";
 import { PixelWarnGlyph } from "@/shared/components/ui/PixelGlyphs";
 

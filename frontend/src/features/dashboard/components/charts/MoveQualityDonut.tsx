@@ -7,7 +7,7 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from "recharts";
-import type { MoveQualityStats } from "@/types";
+import type { MoveQualityStats } from "@/features/dashboard/types";
 import { useTranslation, type I18nKey } from "@/shared/lib/i18n";
 import {
   PixelBulletGlyph,

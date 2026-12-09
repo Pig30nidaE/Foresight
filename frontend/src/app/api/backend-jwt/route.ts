@@ -1,17 +1,23 @@
 import { SignJWT } from "jose";
 
 import { auth } from "@/auth";
-import { bridgeJwtExpireSeconds } from "@/lib/bridgeJwt";
-import { getBridgeJwtSigningSecret } from "@/lib/authSecret";
+import { bridgeJwtExpireSeconds } from "@/auth/bridgeJwt";
+import { getBridgeJwtSigningSecret } from "@/auth/authSecret";
 
 const encoder = new TextEncoder();
+const jsonNoStoreHeaders = {
+  "content-type": "application/json",
+  "cache-control": "no-store",
+  pragma: "no-cache",
+  vary: "Cookie",
+};
 
 export async function GET() {
   const session = await auth();
   if (!session?.user) {
     return new Response(JSON.stringify({ detail: "Unauthorized" }), {
       status: 401,
-      headers: { "content-type": "application/json" },
+      headers: jsonNoStoreHeaders,
     });
   }
 
@@ -21,7 +27,7 @@ export async function GET() {
   if (!provider || !providerAccountId) {
     return new Response(JSON.stringify({ detail: "Missing provider claims in session" }), {
       status: 400,
-      headers: { "content-type": "application/json" },
+      headers: jsonNoStoreHeaders,
     });
   }
 
@@ -45,6 +51,6 @@ export async function GET() {
 
   return new Response(JSON.stringify({ token, access_token: token }), {
     status: 200,
-    headers: { "content-type": "application/json" },
+    headers: jsonNoStoreHeaders,
   });
 }

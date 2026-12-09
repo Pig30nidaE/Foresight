@@ -17,6 +17,7 @@ from app.core.limiter import limiter
 from app.shared.services.lichess import LichessRateLimitedError
 from app.shared.services.incomplete_signup_cleanup import start_incomplete_signup_cleanup_task, stop_incomplete_signup_cleanup_task
 from app.api.routes import player, games, analysis, stats, engine, opening_tier, forum, game_analysis, profile
+from app.features.arena.api import router as arena_router
 from app.shared.services import opening_db
 
 # Configure logging
@@ -48,7 +49,11 @@ async def lifespan(_app: FastAPI):
     # 미완료 가입자 자동 정리 스케줄러 시작
     _app.state.incomplete_signup_cleanup_task = await start_incomplete_signup_cleanup_task()
     
-    yield
+    game_analysis.start_review_engines()
+    try:
+        yield
+    finally:
+        game_analysis.stop_review_engines()
     
     # shutdown: 스케줄러 task 정리
     try:
@@ -78,7 +83,20 @@ app = FastAPI(
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-_LOCAL_UPLOADS_DIR = Path(__file__).resolve().parent.parent / "data" / "forum_uploads"
+
+def _default_data_dir() -> Path:
+    return Path(__file__).resolve().parent.parent / "data"
+
+
+def _configured_uploads_dir() -> Path:
+    if settings.LOCAL_UPLOADS_DIR.strip():
+        return Path(settings.LOCAL_UPLOADS_DIR).expanduser()
+    if settings.APP_DATA_DIR.strip():
+        return Path(settings.APP_DATA_DIR).expanduser() / "forum_uploads"
+    return _default_data_dir() / "forum_uploads"
+
+
+_LOCAL_UPLOADS_DIR = _configured_uploads_dir()
 _LOCAL_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=str(_LOCAL_UPLOADS_DIR)), name="uploads")
 
@@ -147,6 +165,7 @@ app.include_router(player.router, prefix="/api/v1/player", tags=["Player"])
 app.include_router(games.router, prefix="/api/v1/games", tags=["Games"])
 app.include_router(analysis.router, prefix="/api/v1/analysis", tags=["Analysis"])
 app.include_router(game_analysis.router, prefix="/api/v1/game-analysis", tags=["Game Analysis"])
+app.include_router(arena_router, prefix="/api/v1/arena", tags=["AI Chess Arena"])
 app.include_router(stats.router, prefix="/api/v1/stats", tags=["Stats"])
 app.include_router(engine.router, prefix="/api/v1/engine", tags=["Engine"])
 app.include_router(opening_tier.router, prefix="/api/v1/opening-tier", tags=["Opening Tier"])

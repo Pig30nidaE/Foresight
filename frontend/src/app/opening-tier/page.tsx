@@ -12,6 +12,7 @@ import OpeningMovesModal from "@/features/opening-tier/components/OpeningMovesMo
 import { useTranslation } from "@/shared/lib/i18n";
 import { formatCollectedYearMonth } from "@/shared/lib/formatLocaleDate";
 import PixelHudPanelChrome from "@/shared/components/ui/PixelHudPanelChrome";
+import { InterpolatedText, TextWithLineBreaks } from "@/shared/components/ui/FormattedText";
 
 const TIER_ORDER: Tier[] = ["S", "A", "B", "C", "D"];
 
@@ -199,21 +200,30 @@ export default function OpeningTierPage() {
         data.total_openings === 0 ? (
           <div className="pixel-frame pixel-hud-fill flex flex-col items-center gap-3 py-16 text-center px-4">
             <p className="font-pixel text-base font-bold text-chess-primary">{t("tier.lackData")}</p>
-            <p className="text-chess-muted text-sm max-w-sm" dangerouslySetInnerHTML={{ __html: t("tier.lackDataDetail") }} />
+            <p className="text-chess-muted text-sm max-w-sm">
+              <TextWithLineBreaks text={t("tier.lackDataDetail")} />
+            </p>
           </div>
         ) : (
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs sm:text-sm text-chess-muted font-pixel px-1">
               <p>
-                <span dangerouslySetInnerHTML={{ __html: t("tier.analyzedTotal").replace("{n}", `<span class="text-chess-primary font-bold">${data.total_openings}</span>`) }} />
+                <InterpolatedText
+                  text={t("tier.analyzedTotal")}
+                  values={{
+                    n: <span className="text-chess-primary font-bold">{data.total_openings}</span>,
+                  }}
+                />
               </p>
               {data.collected_at && (
                 <p>
-                  <span
-                    dangerouslySetInnerHTML={{
-                      __html: t("tier.periodBasis").replace(
-                        "{date}",
-                        `<span class="text-chess-primary font-bold">${formatCollectedYearMonth(data.collected_at, language)}</span>`
+                  <InterpolatedText
+                    text={t("tier.periodBasis")}
+                    values={{
+                      date: (
+                        <span className="text-chess-primary font-bold">
+                          {formatCollectedYearMonth(data.collected_at, language)}
+                        </span>
                       ),
                     }}
                   />

@@ -1,502 +1,284 @@
 "use client";
 
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useRef,
-  useSyncExternalStore,
-} from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { useSession } from "next-auth/react";
 import type { Session } from "next-auth";
 import { saveMyAnalyzedGame } from "@/features/user-profile/api";
 import { streamGameAnalysis } from "@/shared/lib/api";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
-import type {
-  AnalyzedMove,
-  AnalysisSSEEvent,
-  BothPlayersAnalysis,
-  MoveTier,
-  PlayerAnalysis,
-} from "@/shared/types";
-
-// ── Types ──────────────────────────────────────────────────────────
+import type { AnalyzedMove, AnalysisSSEEvent, BothPlayersAnalysis, Platform, ReviewPhase } from "@/shared/types";
 
 export type QueueItemStatus = "queued" | "analyzing" | "complete" | "error";
 
 export interface QueueItem {
   id: string;
+  platform: Platform;
   gameId: string;
   pgn: string;
   depth: number;
   label: string;
   dashboardHref?: string;
   status: QueueItemStatus;
+  phase: ReviewPhase | null;
   progress: number;
   totalMoves: number;
-  moves: AnalyzedMove[];
   result: BothPlayersAnalysis | null;
   error: string | null;
 }
 
-type PersistedCompletedAnalysis = {
-  gameId: string;
-  depth: number;
-  label: string;
-  dashboardHref?: string;
-  result: BothPlayersAnalysis;
-};
+type CompletedReview = Pick<QueueItem, "id" | "platform" | "gameId" | "pgn" | "depth" | "label" | "dashboardHref" | "result">;
+const CACHE_PREFIX = "foresight.review.v17";
+const CACHE_LIMIT = 8;
 
-const ANALYSIS_RESULT_CACHE_KEY_PREFIX = "foresight.analysis.result-cache";
-const ANALYSIS_RESULT_CACHE_LIMIT = 8;
-
-function buildAnalysisResultCacheKey(userKey: string): string {
-  return `${ANALYSIS_RESULT_CACHE_KEY_PREFIX}.${encodeURIComponent(userKey)}`;
+function reviewId(platform: Platform, gameId: string, depth: number): string {
+  return JSON.stringify([platform, gameId, depth]);
 }
 
-type SessionWithProvider = Session & {
-  provider?: string;
-  providerAccountId?: string;
-};
+type SessionWithProvider = Session & { provider?: string; providerAccountId?: string };
 
-/** 로그인한 계정별로 큐를 분리하기 위한 안정 키 (다른 사용자·다른 브라우저와 무관, 탭 내 계정 단위) */
 export function computeAnalysisQueueUserKey(session: Session | null): string | null {
   if (!session?.user) return null;
   const s = session as SessionWithProvider;
-  if (s.provider && s.providerAccountId) {
-    return `${s.provider}:${s.providerAccountId}`;
-  }
-  if (session.user.id) {
-    return `id:${session.user.id}`;
-  }
-  if (session.user.email) {
-    return `email:${session.user.email}`;
-  }
+  if (s.provider && s.providerAccountId) return `${s.provider}:${s.providerAccountId}`;
+  if (session.user.id) return `id:${session.user.id}`;
+  if (session.user.email) return `email:${session.user.email}`;
   return null;
 }
 
-// ── Result builder ─────────────────────────────────────────────────
+type ResultEvent = Extract<AnalysisSSEEvent, { type: "preview_complete" | "complete" }>;
 
-function buildResult(
-  moves: AnalyzedMove[],
-  completeEvent: AnalysisSSEEvent & { type: "complete" },
-): BothPlayersAnalysis {
-  const whiteMoves = moves.filter((m) => m.color === "white");
-  const blackMoves = moves.filter((m) => m.color === "black");
-
-  const buildPlayer = (
-    summary: {
-      username: string;
-      color: string;
-      total_moves: number;
-      accuracy: number;
-      avg_cp_loss: number;
-      tier_counts: Record<string, number>;
-      tier_percentages: Record<string, number>;
-    },
-    playerMoves: AnalyzedMove[],
-  ): PlayerAnalysis => {
-    const movesByTier = {} as Record<MoveTier, AnalyzedMove[]>;
-    for (const m of playerMoves) {
-      if (!movesByTier[m.tier]) movesByTier[m.tier] = [];
-      movesByTier[m.tier].push(m);
-    }
-    return {
-      username: summary.username,
-      color: summary.color as "white" | "black",
-      total_moves: summary.total_moves,
-      analyzed_moves: playerMoves,
-      tier_counts: summary.tier_counts as Record<MoveTier, number>,
-      tier_percentages: summary.tier_percentages as Record<MoveTier, number>,
-      avg_cp_loss: summary.avg_cp_loss,
-      accuracy: summary.accuracy,
-      moves_by_tier: movesByTier,
-    };
-  };
-
+function buildResult(moves: Map<number, AnalyzedMove>, event: ResultEvent, total: number): BothPlayersAnalysis {
+  if (moves.size !== total || event.white.total_moves + event.black.total_moves !== total) {
+    throw new Error("Incomplete game review");
+  }
+  const ordered = Array.from(moves.values()).sort((a, b) => a.halfmove - b.halfmove);
+  const white = ordered.filter((m) => m.color === "white");
+  const black = ordered.filter((m) => m.color === "black");
+  if (white.length !== event.white.total_moves || black.length !== event.black.total_moves) {
+    throw new Error("Incomplete player review");
+  }
   return {
-    game_id: completeEvent.game_id,
-    white_player: completeEvent.white.username,
-    black_player: completeEvent.black.username,
-    white_analysis: buildPlayer(completeEvent.white, whiteMoves),
-    black_analysis: buildPlayer(completeEvent.black, blackMoves),
-    opening: completeEvent.opening as BothPlayersAnalysis["opening"],
+    game_id: event.game_id,
+    depth: event.depth,
+    phase: event.type === "preview_complete" ? "preview" : "refining",
+    engine: event.engine,
+    wdl_model: event.wdl_model,
+    policy_version: event.policy_version,
+    nodes_budget: event.nodes_budget,
+    white_player: event.white.username,
+    black_player: event.black.username,
+    white_analysis: { ...event.white, analyzed_moves: white },
+    black_analysis: { ...event.black, analyzed_moves: black },
+    opening: event.opening,
   };
 }
 
-// ── Per-user store ─────────────────────────────────────────────────
-
-type Listener = () => void;
-
 class AnalysisQueueStore {
-  private readonly cacheStorageKey: string;
   private items: QueueItem[] = [];
-  private completedByGameId = new Map<string, QueueItem>();
-  private listeners = new Set<Listener>();
-  private abortMap = new Map<string, AbortController>();
-  private processing = false;
+  private completed = new Map<string, QueueItem>();
+  private listeners = new Set<() => void>();
+  private active: { id: string; controller: AbortController } | null = null;
 
-  constructor(cacheStorageKey: string) {
-    this.cacheStorageKey = cacheStorageKey;
-    this.loadCompletedCache();
+  constructor(private readonly storageKey: string) {
+    if (typeof window === "undefined") return;
+    try {
+      const raw = window.localStorage.getItem(storageKey);
+      if (!raw) return;
+      const entries = JSON.parse(raw) as CompletedReview[];
+      for (const entry of entries) {
+        if (!entry.result || entry.result.phase !== "refining" || entry.result.depth !== entry.depth) continue;
+        if (entry.id !== reviewId(entry.platform, entry.gameId, entry.depth)) continue;
+        const totalMoves = entry.result.white_analysis.total_moves + entry.result.black_analysis.total_moves;
+        this.completed.set(entry.id, { ...entry, status: "complete", phase: "refining", totalMoves, progress: totalMoves, error: null });
+      }
+    } catch {
+      // A malformed or unavailable browser cache must not block analysis.
+    }
   }
 
-  private emit() {
-    for (const fn of this.listeners) fn();
-  }
+  private emit() { for (const listener of this.listeners) listener(); }
 
-  subscribe = (fn: Listener) => {
-    this.listeners.add(fn);
-    return () => {
-      this.listeners.delete(fn);
-    };
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
   };
 
-  getSnapshot = (): QueueItem[] => this.items;
+  getSnapshot = () => this.items;
 
-  getLatestCompleted(gameId: string): QueueItem | undefined {
-    for (let i = this.items.length - 1; i >= 0; i -= 1) {
-      const item = this.items[i];
-      if (item.gameId === gameId && item.status === "complete" && item.result) {
-        return item;
-      }
-    }
-    return this.completedByGameId.get(gameId);
+  getItem(platform: Platform, gameId: string, depth: number, pgn?: string | null): QueueItem | undefined {
+    const id = reviewId(platform, gameId, depth);
+    const matches = (item: QueueItem | undefined) => item && (!pgn || item.pgn === pgn);
+    const current = this.items.find((item) => item.id === id);
+    if (matches(current)) return current;
+    const cached = this.completed.get(id);
+    return matches(cached) ? cached : undefined;
   }
 
-  private loadCompletedCache() {
-    if (typeof window === "undefined") return;
+  private cacheCompleted(item: QueueItem) {
+    this.completed.delete(item.id);
+    this.completed.set(item.id, item);
+    while (this.completed.size > CACHE_LIMIT) {
+      const oldest = this.completed.keys().next().value;
+      if (oldest === undefined) break;
+      this.completed.delete(oldest);
+    }
     try {
-      const raw = window.localStorage.getItem(this.cacheStorageKey);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as PersistedCompletedAnalysis[];
-      if (!Array.isArray(parsed)) return;
-
-      for (const entry of parsed) {
-        if (
-          !entry
-          || typeof entry.gameId !== "string"
-          || typeof entry.depth !== "number"
-          || typeof entry.label !== "string"
-          || !entry.result
-        ) {
-          continue;
-        }
-        this.completedByGameId.set(entry.gameId, {
-          id: `${entry.gameId}__cached`,
-          gameId: entry.gameId,
-          pgn: "",
-          depth: entry.depth,
-          label: entry.label,
-          dashboardHref: entry.dashboardHref,
-          status: "complete",
-          progress: 0,
-          totalMoves: 0,
-          moves: [],
-          result: entry.result,
-          error: null,
-        });
-      }
+      const entries: CompletedReview[] = Array.from(this.completed.values(), ({ id, platform, gameId, pgn, depth, label, dashboardHref, result }) =>
+        ({ id, platform, gameId, pgn, depth, label, dashboardHref, result }));
+      window.localStorage.setItem(this.storageKey, JSON.stringify(entries));
     } catch {
-      // Ignore broken cache payloads.
+      // Keep the completed review in memory if the browser quota is exhausted.
     }
   }
 
-  private persistCompletedCache() {
-    if (typeof window === "undefined") return;
-    try {
-      const entries = Array.from(this.completedByGameId.values())
-        .reverse()
-        .slice(0, ANALYSIS_RESULT_CACHE_LIMIT)
-        .map((item): PersistedCompletedAnalysis | null => {
-          if (!item.result) return null;
-          return {
-            gameId: item.gameId,
-            depth: item.depth,
-            label: item.label,
-            dashboardHref: item.dashboardHref,
-            result: item.result,
-          };
-        })
-        .filter((v): v is PersistedCompletedAnalysis => v !== null);
-
-      window.localStorage.setItem(this.cacheStorageKey, JSON.stringify(entries));
-    } catch {
-      // Ignore quota failures and keep runtime state only.
-    }
+  private async saveHistory(item: QueueItem) {
+    const token = await getBackendJwt();
+    if (!token) return;
+    await saveMyAnalyzedGame(token, { game_id: item.gameId, label: item.label, depth: item.depth, dashboard_href: item.dashboardHref ?? null });
   }
 
-  private cacheCompletedItem(item: QueueItem) {
-    this.completedByGameId.delete(item.gameId);
-    this.completedByGameId.set(item.gameId, item);
-    while (this.completedByGameId.size > ANALYSIS_RESULT_CACHE_LIMIT) {
-      const oldestKey = this.completedByGameId.keys().next().value;
-      if (!oldestKey) break;
-      this.completedByGameId.delete(oldestKey);
-    }
-    this.persistCompletedCache();
-  }
-
-  /** 로그아웃·계정 전환 시: 진행 중 fetch 전부 중단 + 큐 비우기 (다른 유저 스토어는 건드리지 않음) */
-  abortAllAndClear() {
-    for (const ctrl of this.abortMap.values()) {
-      ctrl.abort();
-    }
-    this.abortMap.clear();
-    this.items = [];
-    this.processing = false;
+  private update(id: string, patch: Partial<QueueItem>) {
+    this.items = this.items.map((item) => item.id === id ? { ...item, ...patch } : item);
     this.emit();
   }
 
-  private updateItem(id: string, patch: Partial<QueueItem>) {
-    if (!this.items.some((i) => i.id === id)) return;
-    this.items = this.items.map((i) => (i.id === id ? { ...i, ...patch } : i));
+  enqueue(platform: Platform, gameId: string, pgn: string, depth: number, label: string, dashboardHref?: string) {
+    const id = reviewId(platform, gameId, depth);
+    const existing = this.getItem(platform, gameId, depth, pgn);
+    if (existing && existing.status !== "error") return;
+    if (this.active?.id === id) this.active.controller.abort();
+    this.items = [...this.items.filter((item) => item.id !== id), {
+      id, platform, gameId, pgn, depth, label, dashboardHref,
+      status: "queued", phase: null, progress: 0, totalMoves: 0, result: null, error: null,
+    }];
     this.emit();
-  }
-
-  private async persistCompletedItem(item: QueueItem) {
-    try {
-      const token = await getBackendJwt();
-      if (!token) return;
-      await saveMyAnalyzedGame(token, {
-        game_id: item.gameId,
-        label: item.label,
-        depth: item.depth,
-        dashboard_href: item.dashboardHref ?? null,
-      });
-    } catch {
-      // Keep queue UX stable even if persistence fails.
-    }
-  }
-
-  enqueue(gameId: string, pgn: string, depth: number, label: string, dashboardHref?: string) {
-    const id = `${gameId}__d${depth}`;
-    if (this.items.some((i) => i.id === id)) return;
-    this.items = [
-      ...this.items,
-      {
-        id,
-        gameId,
-        pgn,
-        depth,
-        label,
-        dashboardHref,
-        status: "queued",
-        progress: 0,
-        totalMoves: 0,
-        moves: [],
-        result: null,
-        error: null,
-      },
-    ];
-    this.emit();
-    this.processNext();
+    void this.processNext();
   }
 
   remove(id: string) {
-    const ctrl = this.abortMap.get(id);
-    if (ctrl) {
-      ctrl.abort();
-      this.abortMap.delete(id);
-      const wasProcessing = this.items.find((i) => i.id === id)?.status === "analyzing";
-      this.items = this.items.filter((i) => i.id !== id);
-      this.emit();
-      if (wasProcessing) {
-        this.processing = false;
-        this.processNext();
-      }
-    } else {
-      this.items = this.items.filter((i) => i.id !== id);
-      this.emit();
-    }
+    if (this.active?.id === id) this.active.controller.abort();
+    this.items = this.items.filter((item) => item.id !== id);
+    this.emit();
   }
 
   clearCompleted() {
-    this.items = this.items.filter((i) => i.status !== "complete");
+    this.items = this.items.filter((item) => item.status !== "complete");
+    this.emit();
+  }
+
+  abortAllAndClear() {
+    this.active?.controller.abort();
+    this.items = [];
     this.emit();
   }
 
   private async processNext() {
-    if (this.processing) return;
-    const next = this.items.find((i) => i.status === "queued");
+    if (this.active) return;
+    const next = this.items.find((item) => item.status === "queued");
     if (!next) return;
-
-    this.processing = true;
-    this.updateItem(next.id, { status: "analyzing" });
-
-    const ctrl = new AbortController();
-    this.abortMap.set(next.id, ctrl);
-    const collectedMoves: AnalyzedMove[] = [];
-    let currentTotal = 0;
-
+    const controller = new AbortController();
+    this.active = { id: next.id, controller };
+    const moves = new Map<number, AnalyzedMove>();
+    let total = 0;
+    let phase: ReviewPhase | null = null;
+    let phaseDepth = 0;
     try {
-      for await (const event of streamGameAnalysis(next.pgn, next.gameId, next.depth, ctrl.signal)) {
-        if (ctrl.signal.aborted) break;
+      for await (const event of streamGameAnalysis(next.pgn, next.gameId, next.depth, controller.signal)) {
+        if (controller.signal.aborted) return;
         switch (event.type) {
+          case "queued":
+            break;
           case "init":
-            currentTotal = event.total_moves;
-            this.updateItem(next.id, { progress: 0, totalMoves: currentTotal });
+            total = event.total_moves;
+            if (event.depth !== next.depth || total <= 0) throw new Error("Invalid review metadata");
+            this.update(next.id, { totalMoves: total });
             break;
-          case "move": {
-            const half = event.data.halfmove;
-            const idx = collectedMoves.findIndex((m) => m.halfmove === half);
-            if (idx >= 0) {
-              collectedMoves[idx] = event.data;
-            } else {
-              collectedMoves.push(event.data);
-            }
-            this.updateItem(next.id, {
-              progress: collectedMoves.length,
-              totalMoves: currentTotal,
-              moves: [...collectedMoves],
-            });
+          case "phase":
+            phase = event.phase;
+            phaseDepth = event.depth;
+            moves.clear();
+            this.update(next.id, { phase, status: "analyzing", progress: 0 });
             break;
-          }
+          case "move":
+            if (!phase || event.data.halfmove < 0 || event.data.halfmove >= total) throw new Error("Invalid review move");
+            moves.set(event.data.halfmove, event.data);
+            this.update(next.id, { progress: moves.size });
+            break;
+          case "preview_complete":
           case "complete": {
-            const result = buildResult(collectedMoves, event);
-            const completedItem: QueueItem = {
-              ...next,
-              status: "complete",
-              result,
-              moves: [...collectedMoves],
-              progress: collectedMoves.length,
-              totalMoves: currentTotal,
-              error: null,
-            };
-            this.updateItem(next.id, {
-              status: completedItem.status,
-              result: completedItem.result,
-              moves: completedItem.moves,
-              progress: completedItem.progress,
-              totalMoves: completedItem.totalMoves,
-              error: completedItem.error,
-            });
-            this.cacheCompletedItem(completedItem);
-            void this.persistCompletedItem(next);
-            break;
+            const final = event.type === "complete";
+            if (event.game_id !== next.gameId || event.depth !== phaseDepth || phase !== (final ? "refining" : "preview") || (final && event.depth !== next.depth)) {
+              throw new Error("Invalid review phase");
+            }
+            const result = buildResult(moves, event, total);
+            if (!final) {
+              this.update(next.id, { result });
+              break;
+            }
+            const completed: QueueItem = { ...next, result, phase, status: "complete", progress: total, totalMoves: total, error: null };
+            this.cacheCompleted(completed);
+            this.update(next.id, completed);
+            void this.saveHistory(completed).catch(() => { /* The local result remains available. */ });
+            return;
           }
           case "error":
-            this.updateItem(next.id, { status: "error", error: event.message });
-            break;
+            throw new Error(event.message);
         }
       }
-    } catch (err: unknown) {
-      if (!(err instanceof DOMException && err.name === "AbortError")) {
-        this.updateItem(next.id, { status: "error", error: String(err) });
-      }
+      if (!controller.signal.aborted) throw new Error("Review connection closed before completion");
+    } catch (error) {
+      if (!controller.signal.aborted) this.update(next.id, { status: "error", error: error instanceof Error ? error.message : String(error) });
     } finally {
-      this.abortMap.delete(next.id);
-      this.processing = false;
-      this.processNext();
+      this.active = null;
+      void this.processNext();
     }
   }
 }
 
-const storeByUserKey = new Map<string, AnalysisQueueStore>();
-
+const stores = new Map<string, AnalysisQueueStore>();
 function getOrCreateStore(userKey: string): AnalysisQueueStore {
-  let s = storeByUserKey.get(userKey);
-  if (!s) {
-    s = new AnalysisQueueStore(buildAnalysisResultCacheKey(userKey));
-    storeByUserKey.set(userKey, s);
+  let store = stores.get(userKey);
+  if (!store) {
+    store = new AnalysisQueueStore(`${CACHE_PREFIX}.${encodeURIComponent(userKey)}`);
+    stores.set(userKey, store);
   }
-  return s;
+  return store;
 }
 
-/** 해당 로그인 키의 대기열만 중단·삭제 (다른 userKey 스토어는 유지) */
 export function disposeAnalysisQueueForUserKey(userKey: string) {
-  const s = storeByUserKey.get(userKey);
-  if (!s) return;
-  s.abortAllAndClear();
-  storeByUserKey.delete(userKey);
+  stores.get(userKey)?.abortAllAndClear();
+  stores.delete(userKey);
 }
 
 const EMPTY_ITEMS: QueueItem[] = [];
-
-function subscribeNothing(_onStoreChange: () => void) {
-  return () => {};
-}
-
-function getEmptyItems() {
-  return EMPTY_ITEMS;
-}
-
-// ── Context ────────────────────────────────────────────────────────
+const subscribeNothing = () => () => {};
+const getEmptyItems = () => EMPTY_ITEMS;
 
 interface AnalysisQueueContextValue {
   items: QueueItem[];
-  enqueue: (gameId: string, pgn: string, depth: number, label: string, dashboardHref?: string) => void;
+  enqueue: (platform: Platform, gameId: string, pgn: string, depth: number, label: string, dashboardHref?: string) => void;
   remove: (id: string) => void;
   clearCompleted: () => void;
-  getItem: (gameId: string, depth: number) => QueueItem | undefined;
-  getLatestCompleted: (gameId: string) => QueueItem | undefined;
+  getItem: (platform: Platform, gameId: string, depth: number, pgn?: string | null) => QueueItem | undefined;
 }
-
 const AnalysisQueueContext = createContext<AnalysisQueueContextValue | null>(null);
 
 export function AnalysisQueueProvider({ children }: { children: ReactNode }) {
   const { data: session, status } = useSession();
   const userKey = status === "authenticated" ? computeAnalysisQueueUserKey(session) : null;
-  const prevUserKeyRef = useRef<string | null>(null);
-
+  const previous = useRef<string | null>(null);
   useEffect(() => {
-    const prev = prevUserKeyRef.current;
-    if (prev && prev !== userKey) {
-      disposeAnalysisQueueForUserKey(prev);
-    }
-    prevUserKeyRef.current = userKey;
+    if (previous.current && previous.current !== userKey) disposeAnalysisQueueForUserKey(previous.current);
+    previous.current = userKey;
   }, [userKey]);
-
   const store = userKey ? getOrCreateStore(userKey) : null;
-
-  const items = useSyncExternalStore(
-    store ? store.subscribe : subscribeNothing,
-    store ? store.getSnapshot : getEmptyItems,
-    store ? store.getSnapshot : getEmptyItems,
-  );
-
-  const enqueue = useCallback(
-    (gameId: string, pgn: string, depth: number, label: string, dashboardHref?: string) => {
-      if (!userKey) return;
-      getOrCreateStore(userKey).enqueue(gameId, pgn, depth, label, dashboardHref);
-    },
-    [userKey],
-  );
-
-  const remove = useCallback(
-    (id: string) => {
-      if (!userKey) return;
-      getOrCreateStore(userKey).remove(id);
-    },
-    [userKey],
-  );
-
-  const clearCompleted = useCallback(() => {
-    if (!userKey) return;
-    getOrCreateStore(userKey).clearCompleted();
-  }, [userKey]);
-
-  const getItem = useCallback(
-    (gameId: string, depth: number): QueueItem | undefined =>
-      items.find((i) => i.gameId === gameId && i.depth === depth),
-    [items],
-  );
-
-  const getLatestCompleted = useCallback(
-    (gameId: string): QueueItem | undefined => {
-      if (!store) return undefined;
-      return store.getLatestCompleted(gameId);
-    },
-    [store, items],
-  );
-
-  return (
-    <AnalysisQueueContext.Provider value={{ items, enqueue, remove, clearCompleted, getItem, getLatestCompleted }}>
-      {children}
-    </AnalysisQueueContext.Provider>
-  );
+  const items = useSyncExternalStore(store ? store.subscribe : subscribeNothing, store ? store.getSnapshot : getEmptyItems, getEmptyItems);
+  const enqueue = useCallback<AnalysisQueueContextValue["enqueue"]>((...args) => store?.enqueue(...args), [store]);
+  const remove = useCallback((id: string) => store?.remove(id), [store]);
+  const clearCompleted = useCallback(() => store?.clearCompleted(), [store]);
+  const getItem: AnalysisQueueContextValue["getItem"] = (...args) => store?.getItem(...args);
+  return <AnalysisQueueContext.Provider value={{ items, enqueue, remove, clearCompleted, getItem }}>{children}</AnalysisQueueContext.Provider>;
 }
 
 export function useAnalysisQueue() {

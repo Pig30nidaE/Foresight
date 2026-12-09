@@ -144,7 +144,7 @@ SCORING_PRIOR = 600    # 베이지안 평활화 강도
 WIN_WEIGHT    = 0.5    # 승률 성분(상대적 퍼포먼스) 가중치
 POP_WEIGHT    = 0.5    # 인기도(로그 정규화 게임 수) 가중치
 PICK_RATE_THRESHOLD = 0.02  # 픽률 2% 이상이면 인기도 가산점 최대 적용
-MIN_PICK_RATE = 0.001       # 0.1% 미만 변형만 마이너로 분류
+MIN_PICK_RATE = 0.01        # 1% 미만 변형은 검색 시에만 노출하는 마이너로 분류
 MIN_TIER_DEPTH = 2     # 최소 수(half-move) — 너무 얕은 항목만 제외
 POP_DEPTH_TARGET = 5   # 이 depth 이상이면 인기도 패널티 없음
 
@@ -185,17 +185,27 @@ SPEED_MAP: Dict[str, str] = {
 # ── 캐시 (자정 일괄 갱신) ─────────────────────────────────────────────
 _SPEEDS = ("bullet", "blitz", "rapid", "classical")
 
-# backend/data/opening_tier_cache/
-CACHE_DIR = (
-    Path(__file__).resolve()
-    .parent   # services/
-    .parent   # opening_tier/
-    .parent   # features/
-    .parent   # app/
-    .parent   # backend/
-    / "data"
-    / "opening_tier_cache"
-)
+def _default_backend_data_dir() -> Path:
+    return (
+        Path(__file__).resolve()
+        .parent   # services/
+        .parent   # opening_tier/
+        .parent   # features/
+        .parent   # app/
+        .parent   # backend/
+        / "data"
+    )
+
+
+def _configured_cache_dir() -> Path:
+    if settings.OPENING_TIER_CACHE_DIR.strip():
+        return Path(settings.OPENING_TIER_CACHE_DIR).expanduser()
+    if settings.APP_DATA_DIR.strip():
+        return Path(settings.APP_DATA_DIR).expanduser() / "opening_tier_cache"
+    return _default_backend_data_dir() / "opening_tier_cache"
+
+
+CACHE_DIR = _configured_cache_dir()
 _LATEST_CACHE_PATH = CACHE_DIR / "opening_tier_latest.json"
 _CACHE_STAMP_FORMAT = "%Y-%m-%d"
 _MONTH_FALLBACK_STEPS = 12
@@ -305,7 +315,7 @@ def _infer_opening_side_by_eco(eco: str, _name: str, moves: Optional[List[str]],
 
 
 # 캐시 로직 버전: 로직 변경 시 기존 캐시는 무시하고 새로 생성합니다.
-CACHE_LOGIC_VERSION = 9
+CACHE_LOGIC_VERSION = 10
 
 
 def _display_label(bracket_key: int) -> str:
@@ -864,7 +874,7 @@ class OpeningTierService:
                 return None
 
             return (
-                _opening_key(eco, name),
+                eco,
                 _OpeningNode(
                     eco=eco,
                     name=name,
@@ -1139,10 +1149,7 @@ class OpeningTierService:
         if not openings:
             return []
 
-        # 후보가 충분히 많을 때만 prefix 부모 항목을 제거합니다.
-        # 적은 표본에서 부모 제거를 강하게 적용하면 9~12개 수준으로 과도 축소될 수 있습니다.
-        if len(openings) > MAX_OPENINGS_DISPLAY:
-            openings = self._remove_parent_entries(openings)
+        openings = self._remove_parent_entries(openings)
 
         # 요청 색상과 오프닝 기준 색상이 일치하는 항목만 유지
         openings = {

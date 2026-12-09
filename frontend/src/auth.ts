@@ -3,7 +3,7 @@ import Discord from "next-auth/providers/discord";
 import Google from "next-auth/providers/google";
 
 import Lichess from "@/auth/providers/lichess";
-import { getAuthSecret } from "@/lib/authSecret";
+import { getAuthSecret } from "@/auth/authSecret";
 
 const providers = [];
 

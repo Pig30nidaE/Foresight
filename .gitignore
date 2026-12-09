@@ -32,6 +32,7 @@ out/
 .env.production
 .env.staging
 .env.development
+deploy/oracle/.env.oracle
 
 # Secrets / Certificates
 *.pem
@@ -67,7 +68,7 @@ htmlcov/
 *.env.docker
 
 # Cache / Generated
-backend/app/services/_eco_cache.json
+backend/app/shared/services/_eco_cache.json
 .cache/
 backend/data/forum_uploads/*
 !backend/data/forum_uploads/.gitkeep
@@ -76,3 +77,9 @@ backend/data/forum_uploads/*
 start.sh
 start.cmd
 start.ps1
+
+# Local research, private games and model artifacts
+/research-local/
+/.artifacts
+/experiments/player_analysis/
+/docs/player-analysis-*.md

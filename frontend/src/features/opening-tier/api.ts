@@ -2,13 +2,13 @@
  * 오프닝 티어 API
  * ─────────────────────────────────────────
  * Endpoint: GET /api/v1/opening-tier/*
- * 로그인 불필요. 토큰이 있으면 전달, 없으면 공개 조회.
+ * 로그인 필요. backend bridge JWT를 Authorization 헤더로 전달합니다.
  */
 import api from "@/shared/lib/api";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
 import type { OpeningTierResponse, BracketsResponse, OpeningDetail } from "./types";
 
-/** 선택적 식별(로그 없이 공개 조회 가능). */
+/** 웹 클라이언트 식별 헤더. 인증은 Authorization bearer token으로 처리합니다. */
 const OPENING_TIER_HEADERS = {
   "X-Foresight-Client": "web-ui",
 } as const;

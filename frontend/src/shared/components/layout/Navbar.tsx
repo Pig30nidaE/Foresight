@@ -17,6 +17,7 @@ import { PixelPawnGlyph } from "@/shared/components/ui/PixelGlyphs";
 
 const NAV_ITEMS = [
   { href: "/opening-tier", labelKey: "nav.openingTier" as const },
+  { href: "/arena", labelKey: "nav.arena" as const },
   { href: "/dashboard", labelKey: "nav.dashboard" as const },
   { href: "/forum", labelKey: "nav.forum" as const },
   { href: "/board", labelKey: "nav.board" as const },
@@ -29,7 +30,6 @@ export default function Navbar() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [forumDisplayName, setForumDisplayName] = useState<string | null>(null);
   const [forumAvatarUrl, setForumAvatarUrl] = useState<string | null | undefined>(undefined);
-  const [analysisTickets, setAnalysisTickets] = useState<number | null>(null);
   const { t } = useTranslation();
   const { status: authStatus, data: session } = useSession();
   const drawerRef = useRef<HTMLDivElement>(null);
@@ -84,7 +84,6 @@ export default function Navbar() {
       if (authStatus !== "authenticated") {
         setForumDisplayName(null);
         setForumAvatarUrl(undefined);
-        setAnalysisTickets(null);
         return;
       }
       try {
@@ -98,12 +97,10 @@ export default function Navbar() {
           display_name?: string;
           signup_completed?: boolean;
           avatar_url?: string | null;
-          analysis_tickets?: number;
         }>("/me", {
           headers: { Authorization: `Bearer ${token}` },
         });
         setForumAvatarUrl(data?.avatar_url ?? null);
-        setAnalysisTickets(data?.analysis_tickets ?? null);
         if (data?.signup_completed) {
           setForumDisplayName(data.display_name ?? "닉네임");
         } else {
@@ -199,15 +196,6 @@ export default function Navbar() {
                   )}
                   <span className="truncate max-w-[10rem] leading-none pt-px">{forumDisplayName ?? "My"}</span>
                 </Link>
-                {analysisTickets !== null && (
-                  <span
-                    className="font-pixel inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold border-2 border-chess-border/40 bg-chess-surface/50 dark:bg-chess-elevated/20 text-chess-primary"
-                    title={t("ticket.balance")}
-                  >
-                    <span aria-hidden>🎟️</span>
-                    <span>{analysisTickets}</span>
-                  </span>
-                )}
                 <button
                   type="button"
                   onClick={handleSignOut}
@@ -285,12 +273,6 @@ export default function Navbar() {
                       />
                     )}
                     <span className="min-w-0 flex-1 truncate leading-snug">{forumDisplayName ?? "My"}</span>
-                    {analysisTickets !== null && (
-                      <span className="font-pixel inline-flex items-center gap-1 rounded-[var(--pixel-radius)] border-2 border-chess-border/45 bg-chess-bg/75 px-2 py-1 text-[11px] text-chess-primary">
-                        <span aria-hidden>🎫</span>
-                        <span>{analysisTickets}</span>
-                      </span>
-                    )}
                   </button>
                   <button
                     type="button"

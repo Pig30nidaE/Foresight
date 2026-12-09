@@ -1,1033 +1,2032 @@
-"""
-개별 게임 분석기 (T1~T6 등급 체계)
-────────────────────────────────────────────────────
-Stockfish 기반 개별 게임 수 품질 분석
+"""Foresight game review: compare the best and played move at the same root.
 
-T1: Brilliant (역전/희생 등 전술적 고품질 수)
-T2: 최상급 (엔진 1순위, 손실 극소)
-T3: 우수 (기존 T2 수준)
-T4: 양호 (기존 T3 수준)
-T5: 보통 (기존 T4 수준)
-T6: 실수 (기존 T5 수준)
-
-[수정 내역]
-1. 정확도(accuracy): Chess.com 공식과 동일하게 avg_wpl 단일 지표로만 계산.
-   - 조화평균 제거 → 산술평균 wpl로 직접 정확도 산출
-   - T5/T6 상한 클리핑 제거 (왜곡 요인)
-   - 결정적 구간 완화 로직 유지 (단, 정확도 계산 전용)
-2. 티어 기준 재보정 (Chess.com 실측치 기반):
-   - T2~T5 wpl 상한을 Chess.com 기준에 맞게 넓힘
-   - T6는 wpl > 10% (Inaccuracy 이상)가 아닌 진짜 Mistake/Blunder 구간으로 한정
-3. T1(Brilliant) 조건 강화:
-   - "이 수가 없으면 불리해진다"는 "회피 필요성" 조건 추가
-   - 단순 희생/정확수만으로는 부여하지 않음
-   - 게임당 최대 2개, 단 모든 조건 충족 시에만 부여
+The engine score is an objective, rating-independent estimate, not a player
+win probability or a reproduction of another service's accuracy model.
 """
 from __future__ import annotations
 
 import io
 import math
 import os
-import shutil
-import logging
+import sys
+import tempfile
 import threading
-from pathlib import Path
-from dataclasses import dataclass, field
-from typing import Callable, List, Optional, Tuple, Dict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
 from enum import Enum
+from typing import Callable, Literal
 
 import chess
-import chess.pgn
 import chess.engine
+import chess.pgn
 
-from app.shared.services import opening_db
 from app.core.config import settings
+from app.shared.services import opening_db
+from app.ml.review_engine import ReviewEngine
+from app.ml.review_engine_pool import ReviewEnginePool, review_engine_key
+from app.ml.stockfish import find_stockfish
 
-logger = logging.getLogger(__name__)
-
-
-def _find_stockfish() -> str:
-    by_which = shutil.which("stockfish")
-    if by_which:
-        return by_which
-    for candidate in (
-        "/usr/games/stockfish",
-        "/usr/bin/stockfish",
-        "/usr/local/bin/stockfish",
-        "/opt/homebrew/bin/stockfish",
-    ):
-        if os.path.isfile(candidate):
-            return candidate
-    return "stockfish"
+REVIEW_POLICY_VERSION = "review-v17"
+PREVIEW_DEPTH = 8
+REVIEW_DEPTHS = (12, 18, 24)
+DEFAULT_REVIEW_DEPTH = 12
+SEARCH_NODES = {PREVIEW_DEPTH: 20_000, 12: 100_000, 18: 600_000, 24: 2_000_000}
+PRECISION_NODES = {12: 1_200_000, 18: 2_000_000, 24: 2_000_000}
+WDL_MODEL = "stockfish-native"
+MAX_GAME_PLIES = 600
+MAX_PGN_LENGTH = 200_000
+ReviewPhase = Literal["preview", "refining"]
 
 
-STOCKFISH_PATH: str = _find_stockfish()
-
-MATE_SCORE = 10_000
-ONLY_BEST_MARGIN_CP = 40
-DECISIVE_CP_THRESHOLD = 700
-MATE_LIKE_CP_THRESHOLD = 9500
-
-# ── 티어 기준 (Chess.com win% loss 기준으로 재보정) ────────────────────────
-# Chess.com 기준:
-#   Best       wpl ≤ 2%
-#   Excellent  wpl ≤ 5%
-#   Good       wpl ≤ 10%
-#   Inaccuracy wpl ≤ 20%
-#   Mistake    wpl ≤ 50%
-#   Blunder    wpl > 50%
-#
-# T2(Best+Excellent), T3(Good), T4(Inaccuracy), T5(Mistake), T6(Blunder)로 매핑.
-# cp_loss는 보조 조건(wpl이 낮아도 cp 손실이 너무 크면 강등)으로만 사용.
-
-T2_MAX_WPL = 2.0       # Best
-T2_MAX_CP  = 15
-
-T3_MAX_WPL = 5.0       # Excellent
-T3_MAX_CP  = 40
-
-T4_MAX_WPL = 10.0      # Good
-T4_MAX_CP  = 80
-
-T5_MAX_WPL = 25.0      # Inaccuracy + 일부 Mistake
-T5_MAX_CP  = 150
-
-# T6: Mistake/Blunder 구간 (wpl > 25% 또는 cp_loss > 150)
-# → T5 기준을 벗어나면 자동으로 T6
-
-# ── T1(Brilliant) 조건 ────────────────────────────────────────────────────
-# Chess.com Brilliant 핵심 기준:
-# 1) 엔진 1순위 수 (user_rank == 1)
-# 2) 극소 손실 (wpl ≤ 1.5%, cp ≤ 10)
-# 3) 다음 중 하나 이상:
-#    a) 희생 수 (상대 최선 응수가 내 기물을 즉시 잡음)
-#    b) 결정타 (cp_swing ≥ 200이고, 이전 국면이 팽팽하거나 내가 불리)
-#    c) 유일 탈출 (다른 수 두면 불리해지는 唯一 활로: best_gap_cp ≥ 120)
-# 4) 게임당 최대 2개
-
-T1_MAX_WPL          = 1.5
-T1_MAX_CP           = 10
-T1_MIN_SCORE        = 70.0   # 후보 점수 하한 (상향 조정)
-T1_BEST_GAP_CP      = 120    # 유일 탈출 판정 기준 (상향)
-T1_DECISIVE_SWING   = 200    # 결정타 기준 swing
-T1_PRE_CP_MAX       = 250    # 결정타 발동 최대 사전 평가 (팽팽/불리 구간)
-T1_MAX_PER_GAME     = 2      # 게임당 최대 T1 수
+STOCKFISH_PATH = find_stockfish()
 
 
-class MoveTier(Enum):
-    """수 품질 등급 T1~T6"""
-    TF = "TF"  # forced move
-    TH = "TH"  # 오프닝 이론수
-    T1 = "T1"  # Brilliant
-    T2 = "T2"  # 최상급
-    T3 = "T3"  # 우수
-    T4 = "T4"  # 양호
-    T5 = "T5"  # 보통
-    T6 = "T6"  # 실수
+class MoveTier(str, Enum):
+    """Internal search bands, retained for v14 refinement decisions."""
+    T2 = "T2"
+    T3 = "T3"
+    T4 = "T4"
+    T5 = "T5"
+    T6 = "T6"
 
 
-TIER_META = {
-    MoveTier.TF: {"label": "강제수",   "emoji": "TF", "color": "#0ea5e9", "description": "강제로 둘 수밖에 없는 수"},
-    MoveTier.TH: {"label": "이론",     "emoji": "TH", "color": "#8b5cf6", "description": "오프닝 이론수"},
-    MoveTier.T1: {"label": "브릴리언트","emoji": "!!","color": "#22c55e", "description": "탁월한 전술적 수"},
-    MoveTier.T2: {"label": "최상",     "emoji": "★",  "color": "#10b981", "description": "최상급 정확수"},
-    MoveTier.T3: {"label": "우수",     "emoji": "✓",  "color": "#34d399", "description": "우수한 수"},
-    MoveTier.T4: {"label": "양호",     "emoji": "○",  "color": "#84cc16", "description": "양호한 수"},
-    MoveTier.T5: {"label": "보통",     "emoji": "△",  "color": "#f59e0b", "description": "아쉬운 수"},
-    MoveTier.T6: {"label": "실수",     "emoji": "✗",  "color": "#ef4444", "description": "큰 실수"},
-}
+class MoveGrade(str, Enum):
+    THEORY = "theory"
+    FORCED = "forced"
+    INSIGHT = "insight"
+    BEST = "best"
+    PRECISE = "precise"
+    SOLID = "solid"
+    SLIP = "slip"
+    MISTAKE = "mistake"
+    COLLAPSE = "collapse"
 
 
-@dataclass
+@dataclass(frozen=True)
+class EngineLine:
+    uci: str
+    san: str
+    rank: int
+    score: chess.engine.Score
+    depth: int
+    wdl: chess.engine.Wdl
+    pv: tuple[chess.Move, ...]
+    pv_san: str
+
+    @property
+    def expected_score(self) -> float:
+        return self.wdl.expectation()
+
+    def to_dict(self) -> dict:
+        return {
+            "uci": self.uci,
+            "san": self.san,
+            "rank": self.rank,
+            "cp": self.score.score(),
+            "mate": self.score.mate(),
+            "depth": self.depth,
+            "wdl": {"wins": self.wdl.wins, "draws": self.wdl.draws, "losses": self.wdl.losses},
+            "expected_score": self.expected_score,
+            "pv": [move.uci() for move in self.pv],
+            "pv_san": self.pv_san,
+        }
+
+
+@dataclass(frozen=True)
 class AnalyzedMove:
-    """분석된 개별 수 데이터"""
     halfmove: int
     move_number: int
     color: str
     san: str
     uci: str
-    fen_before: str = ""
-    fen_after: str = ""
-
-    cp_before: Optional[int] = None
-    cp_after: Optional[int] = None
-    cp_loss: int = 0
-
-    win_pct_before: float = 50.0
-    win_pct_after: float = 50.0
-    win_pct_loss: float = 0.0
-
-    tier: MoveTier = MoveTier.T4
-    top_moves: List[dict] = field(default_factory=list)
-    user_move_rank: int = 0
+    fen_before: str
+    fen_after: str
+    top_moves: list[EngineLine]
+    played: EngineLine | None
+    tier: MoveGrade | None
+    expected_score_loss: float | None
+    quality_loss: float | None
+    cp_loss: int | None
     is_only_best: bool = False
-    best_gap_cp: int = 0
-    cp_swing: int = 0
-    is_decisive: bool = False
-    is_sacrifice: bool = False
     sacrifice_value: int = 0
+    uncertainty: str | None = None
+    refined: bool = False
 
-
-@dataclass
-class GameAnalysisResult:
-    game_id: str
-    username: str
-    user_color: str
-    total_moves: int
-    analyzed_moves: List[AnalyzedMove] = field(default_factory=list)
-
-    tier_counts: dict = field(default_factory=dict)
-    tier_percentages: dict = field(default_factory=dict)
-    avg_cp_loss: float = 0.0
-    accuracy: float = 0.0
-
-    def __post_init__(self):
-        if not self.analyzed_moves:
-            return
-        total = len(self.analyzed_moves)
-        for tier in MoveTier:
-            count = sum(1 for m in self.analyzed_moves if m.tier == tier)
-            self.tier_counts[tier.value] = count
-            self.tier_percentages[tier.value] = round(count / total * 100, 1)
-        self.avg_cp_loss = round(
-            sum(m.cp_loss for m in self.analyzed_moves) / total, 1
-        )
-        self.accuracy = _compute_accuracy(self.analyzed_moves)
+    def to_dict(self) -> dict:
+        return {
+            "halfmove": self.halfmove,
+            "move_number": self.move_number,
+            "color": self.color,
+            "san": self.san,
+            "uci": self.uci,
+            "fen_before": self.fen_before,
+            "fen_after": self.fen_after,
+            "top_moves": [line.to_dict() for line in self.top_moves],
+            "played": self.played.to_dict() if self.played else None,
+            "tier": self.tier.value if self.tier else None,
+            "expected_score_loss": self.expected_score_loss,
+            "quality_loss": self.quality_loss,
+            "cp_loss": self.cp_loss,
+            "user_move_rank": self.played.rank if self.played else 0,
+            "is_only_best": self.is_only_best,
+            "sacrifice_value": self.sacrifice_value,
+            "uncertainty": self.uncertainty,
+            "refined": self.refined,
+        }
 
 
 @dataclass
 class PlayerAnalysisResult:
     username: str
     color: str
-    total_moves: int
-    analyzed_moves: List[AnalyzedMove] = field(default_factory=list)
+    analyzed_moves: list[AnalyzedMove]
+    total_moves: int = field(init=False)
+    tier_counts: dict[str, int] = field(init=False)
+    tier_percentages: dict[str, float] = field(init=False)
+    unclassified_moves: int = field(init=False)
+    avg_cp_loss: float | None = field(init=False)
+    accuracy: float | None = field(init=False)
 
-    tier_counts: dict = field(default_factory=dict)
-    tier_percentages: dict = field(default_factory=dict)
-    avg_cp_loss: float = 0.0
-    accuracy: float = 0.0
-    moves_by_tier: Dict[str, List[AnalyzedMove]] = field(default_factory=dict)
-
-    def __post_init__(self):
-        if not self.analyzed_moves:
-            return
-        total = len(self.analyzed_moves)
-        for tier in MoveTier:
-            count = sum(1 for m in self.analyzed_moves if m.tier == tier)
-            self.tier_counts[tier.value] = count
-            self.tier_percentages[tier.value] = round(count / total * 100, 1)
-            self.moves_by_tier[tier.value] = [m for m in self.analyzed_moves if m.tier == tier]
-        self.avg_cp_loss = round(
-            sum(m.cp_loss for m in self.analyzed_moves) / total, 1
-        )
+    def __post_init__(self) -> None:
+        self.total_moves = len(self.analyzed_moves)
+        self.tier_counts = {grade.value: 0 for grade in MoveGrade}
+        cp_losses: list[int] = []
+        for move in self.analyzed_moves:
+            if move.tier is not None:
+                self.tier_counts[move.tier.value] += 1
+            if move.cp_loss is not None:
+                cp_losses.append(move.cp_loss)
+        classified = sum(self.tier_counts.values())
+        self.unclassified_moves = self.total_moves - classified
+        self.tier_percentages = {
+            tier: round(100.0 * count / classified, 1) if classified else 0.0
+            for tier, count in self.tier_counts.items()
+        }
+        self.avg_cp_loss = round(sum(cp_losses) / len(cp_losses), 1) if cp_losses else None
         self.accuracy = _compute_accuracy(self.analyzed_moves)
 
 
-@dataclass
+@dataclass(frozen=True)
 class BothPlayersAnalysisResult:
     game_id: str
-    white_player: str
-    black_player: str
+    depth: int
     white_analysis: PlayerAnalysisResult
     black_analysis: PlayerAnalysisResult
-    opening: dict = field(default_factory=dict)
+    opening: dict
+    engine: str
+    nodes_budget: int
 
 
-# ── 핵심 유틸 ─────────────────────────────────────────────────────────────
+def _compute_accuracy(moves: list[AnalyzedMove]) -> float | None:
+    """Foresight accuracy: exponentially penalize mean scored quality loss.
 
-def _cp_to_win_pct(cp: Optional[int]) -> float:
-    """센티폰 → 승률(0~100) 변환"""
-    if cp is None:
-        return 50.0
-    capped = max(-MATE_SCORE, min(MATE_SCORE, cp))
-    return 50.0 + 50.0 * (2.0 / (1.0 + math.exp(-0.00368208 * capped)) - 1.0)
-
-
-def _accuracy_formula(avg_wpl: float) -> float:
-    """Chess.com 공식: 103.1668 × exp(-0.04354 × avg_wpl) - 3.1669"""
-    raw = 103.1668 * math.exp(-0.04354 * avg_wpl) - 3.1669
-    return round(max(0.0, min(100.0, raw)), 1)
-
-
-def _stabilize_wpl_for_accuracy(move: AnalyzedMove) -> float:
+    Exclude opening, forced and uncertain moves; no scored decision means N/A.
     """
-    결정적 우세 구간(±700cp 이상, 같은 쪽이 계속 이기는 상황)에서는
-    메이트 수순 길이 차이로 wpl이 과도하게 부풀어 정확도가 왜곡되는 것을 방지.
-    정확도 계산 전용 — 티어 분류에는 영향 없음.
-    """
-    base = max(0.0, float(move.win_pct_loss or 0.0))
-    cp_b, cp_a = move.cp_before, move.cp_after
-    if cp_b is None or cp_a is None:
-        return base
-
-    same_side_winning = (cp_b > 0 and cp_a > 0) or (cp_b < 0 and cp_a < 0)
-    if not same_side_winning:
-        return base
-
-    if abs(cp_b) < DECISIVE_CP_THRESHOLD or abs(cp_a) < DECISIVE_CP_THRESHOLD:
-        return base
-
-    # 메이트 직전 영역: 사실상 손실 없음
-    if abs(cp_b) >= MATE_LIKE_CP_THRESHOLD or abs(cp_a) >= MATE_LIKE_CP_THRESHOLD:
-        return min(base, 0.5)
-
-    # 결정적 우세 구간: cp 변화량 기반으로 완화
-    cp_delta = abs(cp_b - cp_a)
-    softened = cp_delta / 100.0
-    return min(base, softened)
+    losses = [m.quality_loss for m in moves
+              if m.tier not in (None, MoveGrade.THEORY, MoveGrade.FORCED) and m.quality_loss is not None]
+    if not losses:
+        return None
+    mean_loss = sum(losses) / len(losses)
+    floor = math.exp(-4.0)
+    return round(100.0 * (math.exp(-4.0 * mean_loss) - floor) / (1.0 - floor), 1)
 
 
-def _compute_accuracy(analyzed_moves: list) -> float:
-    """
-    Chess.com 방식 정확도:
-      1) TH(이론수), TF(강제수) 제외
-      2) 각 수의 wpl을 결정적 구간 완화 처리
-      3) 평균 wpl → Chess.com 공식 적용
-
-    조화평균·엔진랭킹·cp 혼합 방식을 제거하고
-    Chess.com 원본 공식으로 단순화하여 실제 수치와 근접하게 함.
-    """
-    skip = {"TH", "TF"}
-    moves = [m for m in analyzed_moves
-             if m.tier is not None and m.tier.value not in skip]
-    if not moves:
-        return 0.0
-
-    total_wpl = sum(_stabilize_wpl_for_accuracy(m) for m in moves)
-    avg_wpl = total_wpl / len(moves)
-    return _accuracy_formula(avg_wpl)
-
-
-# ── 티어 결정 ──────────────────────────────────────────────────────────────
-
-def _determine_tier(
-    cp_loss: int,
-    wpl: float,
-    user_rank: int,
-    is_only_best: bool,
-) -> MoveTier:
-    """
-    Chess.com win% loss 기준으로 재보정된 T2~T6 분류.
-
-    우선순위:
-      1. T2(Best): wpl ≤ 2% AND cp ≤ 15 AND rank 1 (또는 유일 최선)
-      2. T3(Excellent): wpl ≤ 5% AND cp ≤ 40
-      3. T4(Good): wpl ≤ 10% AND cp ≤ 80
-      4. T5(Inaccuracy/Mistake): wpl ≤ 25% AND cp ≤ 150
-      5. T6(Mistake/Blunder): 나머지
-
-    cp_loss는 보조 조건: wpl이 낮아도 cp 손실이 기준 초과 시 한 단계 강등.
-    """
-    # T2: 최상급 — rank 1이거나 유일 최선, 손실 극소
-    if (user_rank == 1 or is_only_best) and wpl <= T2_MAX_WPL and cp_loss <= T2_MAX_CP:
+def _determine_tier(loss: float, is_best: bool) -> MoveTier:
+    # Search stability bands are deliberately independent of displayed grades.
+    if is_best:
         return MoveTier.T2
-
-    # T3: 우수 — 손실 작음
-    if wpl <= T3_MAX_WPL and cp_loss <= T3_MAX_CP:
+    if loss <= 0.05:
         return MoveTier.T3
-
-    # T4: 양호
-    if wpl <= T4_MAX_WPL and cp_loss <= T4_MAX_CP:
+    if loss <= 0.10:
         return MoveTier.T4
-
-    # T5: 보통 (Inaccuracy 구간)
-    if wpl <= T5_MAX_WPL and cp_loss <= T5_MAX_CP:
+    if loss <= 0.25:
         return MoveTier.T5
-
-    # T6: 실수/블런더
     return MoveTier.T6
 
 
-# ── T1 (Brilliant) ─────────────────────────────────────────────────────────
+@dataclass(frozen=True)
+class _Quality:
+    tier: MoveTier
+    expected_loss: float
+    quality_loss: float
+    cp_loss: int | None
 
-def _is_decisive_swing(cp_before: Optional[int], cp_after: Optional[int]) -> bool:
-    """
-    결정타 판정: 이전 국면이 팽팽하거나 약간 불리한 상황에서
-    한 수로 큰 우세를 만들어낸 경우.
-    """
-    if cp_before is None or cp_after is None:
+
+def _assess_scores(
+    best: chess.engine.Score, played: chess.engine.Score, best_ep: float, played_ep: float,
+) -> _Quality | None:
+    if played > best or played_ep > best_ep:
+        return None
+    expected_loss = round(best_ep - played_ep, 4)
+    best_cp, played_cp = best.score(), played.score()
+    cp_loss = best_cp - played_cp if best_cp is not None and played_cp is not None else None
+    penalty = expected_loss
+    if cp_loss is not None:
+        # Native WDL saturates in decisive positions. A conservative CP floor
+        # distinguishes deterioration there without inventing a lost-win chance.
+        penalty = max(penalty, min(0.25, max(0, cp_loss - 50) / 1500))
+    elif best_cp is not None and (played.mate() or 0) < 0:
+        penalty = max(penalty, 0.15)
+    penalty = round(penalty, 4)
+    equivalent = best == played or (cp_loss is not None and cp_loss <= 20 and expected_loss <= 0.01)
+    return _Quality(_determine_tier(penalty, equivalent), expected_loss, penalty, cp_loss)
+
+
+def _decision_grade(
+    best: chess.engine.Score, played: chess.engine.Score, best_ep: float, quality: _Quality,
+) -> MoveGrade:
+    """Grade the decision's impact without changing the accuracy penalty."""
+    raw, loss, cp = quality.expected_loss, quality.quality_loss, quality.cp_loss
+    played_ep = round(best_ep - raw, 4)
+    best_mate, played_mate = best.mate() or 0, played.mate() or 0
+    # Collapse is a catastrophic loss of a viable result, not every large WDL
+    # swing. In particular, throwing away a win but retaining a draw is Mistake.
+    if played_mate < 0 and best_mate >= 0 and (
+        (played_mate >= -3 and best_ep >= 0.35) or best_ep >= 0.90
+    ):
+        return MoveGrade.COLLAPSE
+    if best_mate > 0 and played.score() is not None and played.score() <= -250 and played_ep <= 0.05:
+        return MoveGrade.COLLAPSE
+
+    if cp is not None:
+        best_cp, played_cp = best.score(), played.score()
+        if (best_ep >= 0.90 and played_ep <= 0.20 and raw >= 0.75 and cp >= 300
+                and best_cp >= 125 and played_cp <= -100):
+            return MoveGrade.COLLAPSE
+        if best_ep >= 0.45 and played_ep <= 0.05 and cp >= 550 and played_cp <= -450:
+            return MoveGrade.COLLAPSE
+        if best_cp > -250 and played_cp < 250 and cp >= 150:
+            return MoveGrade.MISTAKE
+        # Native WDL is very steep near the boundary between draw and win.
+        # A small CP difference is not a major error on its own; conversely
+        # saturated WDL must not hide deterioration in a decided position.
+        if cp < 80 and loss > 0.12:
+            return MoveGrade.SLIP
+        if cp >= 80 and loss <= 0.12:
+            return MoveGrade.SLIP
+
+    if quality.tier == MoveTier.T2 and raw <= 0.01:
+        return MoveGrade.BEST
+    if loss <= 0.025:
+        return MoveGrade.PRECISE
+    if loss <= 0.05:
+        return MoveGrade.SOLID
+    if loss <= 0.12:
+        return MoveGrade.SLIP
+    return MoveGrade.MISTAKE
+
+
+def _assess_info(best: chess.engine.InfoDict, played: chess.engine.InfoDict, color: chess.Color) -> _Quality | None:
+    return _assess_scores(
+        best["score"].pov(color), played["score"].pov(color),
+        best["wdl"].pov(color).expectation(), played["wdl"].pov(color).expectation(),
+    )
+
+
+def _line_from_info(board: chess.Board, info: chess.engine.InfoDict, rank: int) -> EngineLine | None:
+    if (not info.get("pv") or "score" not in info or "depth" not in info or "wdl" not in info
+            or info.get("lowerbound") or info.get("upperbound")):
+        return None
+    pv = tuple(info["pv"])
+    if pv[0] not in board.legal_moves:
+        return None
+    try:
+        pv_san = board.variation_san(pv)
+    except ValueError:
+        return None
+    score = info["score"].pov(board.turn)
+    return EngineLine(
+        uci=pv[0].uci(), san=board.san(pv[0]), rank=rank, score=score,
+        depth=info["depth"], wdl=info["wdl"].pov(board.turn),
+        pv=pv, pv_san=pv_san,
+    )
+
+
+def _search_limit(depth: int, max_nodes: int) -> chess.engine.Limit:
+    return chess.engine.Limit(depth=depth, nodes=min(SEARCH_NODES[depth], max_nodes))
+
+
+def _precision_limit(depth: int, max_nodes: int) -> chess.engine.Limit:
+    return chess.engine.Limit(depth=max(22, depth + 4), nodes=min(PRECISION_NODES[depth], max_nodes))
+
+
+_PIECE_VALUES = (0, 1, 3, 3, 5, 9, 0)
+
+
+def _material_balance(board: chess.Board, color: chess.Color, *, pawns: bool = True) -> int:
+    return sum(_PIECE_VALUES[piece] * (len(board.pieces(piece, color)) - len(board.pieces(piece, not color)))
+               for piece in range(chess.PAWN if pawns else chess.KNIGHT, chess.KING))
+
+
+def _sacrifice_value(board: chess.Board, line: EngineLine) -> int:
+    return _sacrifice_in_line(board, line.pv)
+
+
+def _sacrifice_in_line(board: chess.Board, pv: tuple[chess.Move, ...]) -> int:
+    """Net material invested, allowing pawn compensation for a piece sacrifice."""
+    if len(pv) < 3:
+        return 0
+    color = board.turn
+    before = _material_balance(board, color)
+    pieces_before = _material_balance(board, color, pawns=False)
+    continuation = board.copy(stack=False)
+    continuation.push(pv[0])
+    reply = pv[1]
+    if continuation.is_capture(reply) and reply.promotion is None:
+        continuation.push(reply)
+        after_reply = before - _material_balance(continuation, color)
+        if after_reply >= 2:
+            continuation.push(pv[2])
+            # Capturing a pawn as compensation does not undo an exchange or
+            # piece sacrifice. Immediate recovery of equivalent pieces does.
+            remaining = max(before - _material_balance(continuation, color),
+                            pieces_before - _material_balance(continuation, color, pawns=False))
+            sustained = min(after_reply, remaining)
+            continuation.pop()
+            if sustained >= 2:
+                return sustained
+        continuation.pop()
+
+    # A best move need not have its sacrifice accepted in the engine's PV.
+    # Only count a legal capture the opponent rejected if even the largest
+    # legal immediate material recovery would leave a genuine net deficit.
+    root_loss = before - _material_balance(continuation, color)
+    root_piece_loss = pieces_before - _material_balance(continuation, color, pawns=False)
+    offered = 0
+    for capture in continuation.generate_legal_captures():
+        if capture == reply or capture.promotion is not None:
+            continue
+        target = continuation.piece_type_at(capture.to_square)
+        if target is None or target == chess.PAWN:
+            continue
+        loss = root_loss + _PIECE_VALUES[target]
+        if loss < max(2, offered + 1):
+            continue
+        continuation.push(capture)
+        remaining = loss
+        for response in continuation.generate_legal_moves():
+            victim = continuation.piece_type_at(response.to_square)
+            captured = victim if continuation.is_capture(response) else None
+            gain = (_PIECE_VALUES[captured] if captured else int(continuation.is_en_passant(response)))
+            piece_gain = _PIECE_VALUES[captured] if captured and captured != chess.PAWN else 0
+            if response.promotion:
+                gain += _PIECE_VALUES[response.promotion] - 1
+                piece_gain += _PIECE_VALUES[response.promotion]
+            remaining = min(remaining, max(loss - gain, root_piece_loss + _PIECE_VALUES[target] - piece_gain))
+            if remaining < 2:
+                break
+        continuation.pop()
+        offered = max(offered, remaining)
+    return offered if offered >= 2 else 0
+
+
+def _tactical_punishment(board: chess.Board, played: EngineLine) -> bool:
+    """Concrete forcing punishment in the best defense of the actual move."""
+    if len(played.pv) < 4:
         return False
-    if cp_after <= 0:
+    position = board.copy(stack=False)
+    position.push(played.pv[0])
+    reply = played.pv[1]
+    if not (position.is_capture(reply) or position.gives_check(reply)):
         return False
-
-    swing = cp_after - cp_before
-
-    # 팽팽하거나 내가 불리 → 큰 우세로 전환
-    if abs(cp_before) <= T1_PRE_CP_MAX and cp_after >= DECISIVE_CP_THRESHOLD and swing >= T1_DECISIVE_SWING:
+    if _sacrifice_in_line(position, played.pv[1:]) >= 2:
         return True
-
-    # 메이트 유도 수순 진입 (이전 국면이 어느 정도 우세해도 허용)
-    if cp_after >= MATE_LIKE_CP_THRESHOLD and swing >= 150:
-        return True
-
-    # 상당한 우세 창출 (이전 약간 불리 → 900cp+)
-    if cp_before <= 100 and cp_after >= 900 and swing >= 350:
-        return True
-
+    color = position.turn
+    before = _material_balance(position, color)
+    checks = 0
+    for ply, move in enumerate(played.pv[1:7]):
+        if position.turn == color and position.gives_check(move):
+            checks += 1
+        position.push(move)
+        if position.turn == color:
+            gain = _material_balance(position, color) - before
+            if (ply == 1 and gain >= 3) or (checks >= 2 and gain >= 2):
+                return True
     return False
 
 
-def _t1_candidate_score(move: AnalyzedMove) -> float:
-    """
-    T1 후보 점수 계산.
-
-    오직 "탁월한 희생 수"만 T1으로 측정합니다.
-    - 엔진 1순위 (user_rank == 1)
-    - 손실이 매우 적음 (T1_MAX_CP, T1_MAX_WPL 이하)
-    - 순수한 기물 희생이 발생 (net_loss >= 2)
-    """
-    if move.tier != MoveTier.T2:
-        return 0.0
-    if move.user_move_rank != 1:
-        return 0.0
-    if move.cp_loss > T1_MAX_CP or move.win_pct_loss > T1_MAX_WPL:
-        return 0.0
-
-    # 오직 희생 수만 T1 검토 대상
-    if not move.is_sacrifice or move.sacrifice_value < 2:
-        return 0.0
-
-    # 조건을 만족하는 모든 탁월한 희생 수는 높은 점수를 기본으로 부여하여 무조건 T1으로 승격되게 함
-    score = 100.0 + move.sacrifice_value * 10.0 - move.cp_loss - move.win_pct_loss * 5.0
-    
-    return score
+def _move_grade(board: chess.Board, best: EngineLine, played: EngineLine, quality: _Quality) -> MoveGrade:
+    grade = _decision_grade(best.score, played.score, best.expected_score, quality)
+    if (grade == MoveGrade.MISTAKE and quality.cp_loss is not None and quality.cp_loss >= 150
+            and quality.expected_loss >= 0.35 and best.expected_score >= 0.35
+            and played.expected_score <= 0.02 and played.score.score() <= -200
+            and _tactical_punishment(board, played)):
+        return MoveGrade.COLLAPSE
+    return grade
 
 
-def _promote_t2_to_t1(
-    white_moves: List[AnalyzedMove],
-    black_moves: List[AnalyzedMove],
-) -> List[AnalyzedMove]:
-    """
-    T2 수 중 조건을 충족하는 (탁월한 희생 수) 수를 T1으로 승격.
-    게임당 최대 T1_MAX_PER_GAME개만 승격.
-    """
-    pool = white_moves + black_moves
-    candidates: List[Tuple[float, AnalyzedMove]] = []
-
-    for move in pool:
-        score = _t1_candidate_score(move)
-        if score > 0.0:  # 점수가 있으면(즉, 탁월한 희생 수라면) 추가
-            candidates.append((score, move))
-
-    if not candidates:
-        return []
-
-    # 점수 내림차순 정렬, 동점 시 손실 낮은 순
-    candidates.sort(key=lambda x: (-x[0], x[1].cp_loss, x[1].win_pct_loss))
-
-    promoted: List[AnalyzedMove] = []
-    for score, move in candidates[:T1_MAX_PER_GAME]:
-        move.tier = MoveTier.T1
-        promoted.append(move)
-
-    return promoted
-
-
-# ── 기타 유틸 ──────────────────────────────────────────────────────────────
-
-def _material_score(board: chess.Board, color: chess.Color) -> int:
-    values = {
-        chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3,
-        chess.ROOK: 5, chess.QUEEN: 9,
-    }
-    return sum(len(board.pieces(pt, color)) * val for pt, val in values.items())
+def _delayed_sacrifice_payoff(board: chess.Board, line: EngineLine) -> bool:
+    """A major investment followed by a forcing bridge and actual material recovery."""
+    pv = line.pv
+    if (len(pv) < 5 or pv[1].to_square != pv[0].to_square
+            or board.piece_type_at(pv[0].from_square) not in (chess.ROOK, chess.QUEEN)):
+        return False
+    color = board.turn
+    position = board.copy(stack=False)
+    before = _material_balance(position, color)
+    position.push(pv[0])
+    if not position.is_capture(pv[1]):
+        return False
+    position.push(pv[1])
+    if before - _material_balance(position, color) < 4 or position.is_capture(pv[2]):
+        return False
+    bridge = pv[2]
+    forcing = position.gives_check(bridge)
+    position.push(bridge)
+    if not forcing:
+        king = position.king(not color)
+        attacked = position.attacks(bridge.to_square)
+        major = position.pieces_mask(chess.QUEEN, not color) | position.pieces_mask(chess.ROOK, not color)
+        forcing = king is not None and any(
+            square in attacked and chess.BB_SQUARES[square] & chess.between(king, bridge.to_square)
+            and position.is_pinned(not color, square) for square in chess.scan_forward(major)
+        )
+    if not forcing:
+        return False
+    for move in pv[3:6]:
+        position.push(move)
+        if position.turn == color and _material_balance(position, color) >= before:
+            return True
+        if position.is_checkmate() and position.turn != color:
+            return True
+    return False
 
 
-def _detect_sacrifice_on_best_reply(
-    board_after_move: chess.Board,
-    played_move: chess.Move,
-    moving_color: chess.Color,
-    after_pv: List[chess.engine.InfoDict],
-    captured_value: int = 0,
-) -> Tuple[bool, int]:
-    """엔진 최선 응수가 내 기물을 잡는지(순수 희생인지) 검사."""
-    if not after_pv:
-        return (False, 0)
-    try:
-        pv = after_pv[0].get("pv") or []
-        if not pv:
-            return (False, 0)
-        best_reply = pv[0]
-        if not board_after_move.is_capture(best_reply):
-            return (False, 0)
-            
-        # 앙파상인 경우 (단순 폰 희생) 무시
-        if board_after_move.is_en_passant(best_reply):
-            return (False, 0)
-            
-        sac_piece = board_after_move.piece_at(best_reply.to_square)
-        if sac_piece is None or sac_piece.color != moving_color:
-            return (False, 0)
-            
-        values = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9}
-        sac_value = values.get(sac_piece.piece_type, 0)
-        
-        # 순수 손실(희생값 계산): 적어도 2점 이상의 기물 손해 발생 시에만 인정
-        net_loss = sac_value - captured_value
-        if net_loss >= 2:
-            return (True, net_loss)
-        return (False, 0)
-    except Exception:
-        return (False, 0)
+def _decisive_insight_choice(best: EngineLine, second: EngineLine, cp_margin: int) -> bool:
+    # The runner-up must lose a clear win or a viable defense. Require CP
+    # corroboration as well, since native WDL can change abruptly near equality.
+    decisive = ((best.expected_score >= 0.90 and second.expected_score <= 0.55)
+                or (best.expected_score >= 0.45 and second.expected_score <= 0.10))
+    if not decisive:
+        return False
+    best_cp, second_cp = best.score.score(), second.score.score()
+    if best_cp is not None and second_cp is not None:
+        return best_cp - second_cp >= cp_margin
+    return (best.score.mate() or 0) > 0 or (second.score.mate() or 0) < 0
 
 
-def _get_score_pov(info: dict, color: chess.Color) -> Optional[int]:
-    try:
-        return info["score"].pov(color).score(mate_score=MATE_SCORE)
-    except Exception:
+def _quiet_insight_candidate(board: chess.Board, line: EngineLine) -> bool:
+    if len(line.pv) < 5:
+        return False
+    move = line.pv[0]
+    return (not board.is_check() and not board.is_capture(move) and not board.gives_check(move)
+            and move.promotion is None and not board.is_castling(move)
+            and not board.is_attacked_by(not board.turn, move.from_square))
+
+
+def _is_insight(board: chess.Board, best: EngineLine, second: EngineLine, sacrifice: int) -> bool:
+    """Rare sacrifices and non-forcing finds backed by unrestricted alternatives."""
+    if (best.rank, second.rank) not in ((1, 2), (2, 1)) or best.expected_score < 0.45:
+        return False
+    if sacrifice >= 4 and best.expected_score >= 0.90 and _delayed_sacrifice_payoff(board, best):
+        if best.rank == 1:
+            return True
+        # A concrete combination is not disqualified by the engine exchanging
+        # the order of two objectively near-equivalent continuations.
+        quality = _assess_scores(second.score, best.score, second.expected_score, best.expected_score)
+        return quality is not None and quality.tier == MoveTier.T2 and quality.expected_loss <= 0.01
+    if best.rank != 1:
+        return False
+    if (sacrifice >= 2 and second.expected_score <= 0.80
+            and round(best.expected_score - second.expected_score, 4) >= 0.20):
+        best_cp, second_cp = best.score.score(), second.score.score()
+        if ((best_cp is not None and second_cp is not None and best_cp - second_cp >= 100)
+                or (best.score.mate() or 0) > 0 or (second.score.mate() or 0) < 0):
+            return True
+    # A major sacrifice for a unique short mate can be exceptional even if
+    # another continuation also wins, provided that alternative is not overwhelming.
+    if (sacrifice >= 5 and 0 < (best.score.mate() or 0) <= 5
+            and (second.score.mate() or 0) <= 0
+            and (second.score.score() is None or second.score.score() < 300)):
+        return True
+    return _decisive_insight_choice(best, second, 250) and _quiet_insight_candidate(board, best)
+
+
+_InfoRound = tuple[chess.engine.InfoDict, ...]
+_PreviewNeighbors = tuple[AnalyzedMove | None, AnalyzedMove | None]
+
+
+def _completed_rounds(
+    engine: ReviewEngine,
+    board: chess.Board,
+    limit: chess.engine.Limit,
+    count: int,
+    game_token: object | None,
+    roots: list[chess.Move] | None = None,
+    stop_when: Callable[[dict[int, _InfoRound]], bool] | None = None,
+) -> dict[int, _InfoRound]:
+    """Keep full exact iterations, not the last (possibly mixed-depth) UCI snapshot."""
+    pending: dict[int, list[chess.engine.InfoDict | None]] = {}
+    rounds: dict[int, _InfoRound] = {}
+
+    def accept(info: chess.engine.InfoDict) -> bool:
+        if not info.get("pv") or not all(key in info for key in ("depth", "score", "wdl")):
+            return False
+        rank, depth = info.get("multipv", 1), info["depth"]
+        if not 1 <= rank <= count:
+            return False
+        if rank == 1:
+            pending[depth] = [None] * count
+        slots = pending.get(depth)
+        if slots is None:
+            return False  # stale tail of a previous completed iteration
+        slots[rank - 1] = None if info.get("lowerbound") or info.get("upperbound") else info
+        if all(line is not None for line in slots):
+            lines = tuple(line for line in slots if line is not None)
+            if (len({line["pv"][0] for line in lines}) == count
+                    and all(a["score"].pov(board.turn) >= b["score"].pov(board.turn)
+                            for a, b in zip(lines, lines[1:]))):
+                rounds[depth] = lines
+                if stop_when is not None and stop_when(rounds):
+                    return True
+            del pending[depth]
+        return False
+
+    engine.collect_pv_infos(board, limit, multipv=count, root_moves=roots,
+                            game=game_token, on_info=accept)
+    return rounds
+
+
+@dataclass(frozen=True)
+class _RootEvaluation:
+    lines: list[EngineLine]
+    played: EngineLine | None
+    quality: _Quality | None
+    previous: _Quality | None = None
+    uncertainty: str | None = None
+    restricted: bool = False
+
+
+def _root_evaluation(
+    board: chess.Board, candidates: _InfoRound, actual: chess.engine.InfoDict | None,
+    quality: _Quality | None = None, previous: _Quality | None = None,
+) -> _RootEvaluation:
+    lines = [line for rank, info in enumerate(candidates, 1)
+             if (line := _line_from_info(board, info, rank)) is not None]
+    played = None
+    if actual is not None:
+        uci = actual["pv"][0].uci()
+        played = next((line for line in lines if line.uci == uci), None)
+        if played is None:
+            played = _line_from_info(board, actual, 0)
+    if not lines or lines[0].rank != 1 or played is None:
+        return _RootEvaluation(lines, played, None, uncertainty="missing_evaluation")
+    if quality is None:
+        return _RootEvaluation(lines, played, None, uncertainty="inconsistent_search")
+    return _RootEvaluation(lines, played, quality, previous)
+
+
+def _compare_rounds(
+    board: chess.Board, move: chess.Move, rounds: dict[int, _InfoRound],
+    forced: dict[int, _InfoRound], paired: bool = False,
+) -> _RootEvaluation | None:
+    chosen = None
+    previous = None
+    for depth in sorted(rounds, reverse=True):
+        candidates = rounds[depth]
+        actual = next((line for line in candidates if line["pv"][0] == move), None)
+        if actual is None and depth in forced and forced[depth][0]["pv"][0] == move:
+            actual = forced[depth][0]
+        if actual is None:
+            continue
+        quality = _assess_info(candidates[0], actual, board.turn)
+        if quality is None:
+            if chosen is None:
+                return None  # repair a contradictory deepest comparison, don't hide it at a lower depth
+            continue
+        if chosen is None:
+            chosen = candidates, actual, quality
+        else:
+            previous = quality
+            break
+    if chosen is None:
+        return None
+    candidates, actual, quality = chosen
+    if paired and candidates[0]["pv"][0] != move:
+        # The played move was deliberately included in the pair, not discovered
+        # as a recommendation. Don't present it as the engine's second choice.
+        candidates = candidates[:1]
+    result = _root_evaluation(board, candidates, actual, quality, previous)
+    return replace(result, restricted=paired) if result.quality is not None else None
+
+
+def _search_root(
+    engine: ReviewEngine, board: chess.Board, move: chess.Move,
+    limit: chess.engine.Limit, legal_count: int, game_token: object | None, max_candidates: int,
+) -> _RootEvaluation:
+    rounds = _completed_rounds(engine, board, limit, min(max_candidates, legal_count), game_token)
+    if not rounds:
+        return _RootEvaluation([], None, None, uncertainty="missing_evaluation")
+    deepest = max(rounds)
+    latest = rounds[deepest]
+    actual = next((line for line in latest if line["pv"][0] == move), None)
+    forced: dict[int, _InfoRound] = {}
+    common_limit = chess.engine.Limit(depth=deepest, nodes=limit.nodes)
+    if actual is None:
+        forced = _completed_rounds(engine, board, common_limit, 1, game_token, [move])
+    result = _compare_rounds(board, move, rounds, forced)
+    if result is not None:
+        return result
+
+    # Independent searches can disagree even at the same depth. Compare the
+    # discovered best and played move together once, under the same node cap.
+    best_move = latest[0]["pv"][0]
+    if best_move != move:
+        pairs = _completed_rounds(engine, board, common_limit, 2, game_token, [best_move, move])
+        result = _compare_rounds(board, move, pairs, {}, paired=True)
+        if result is not None:
+            return result
+    if actual is None and forced:
+        actual = forced[max(forced)][0]
+    return _root_evaluation(board, latest, actual)
+
+
+def _stable_best(rounds: dict[int, _InfoRound], depth: int, window: int) -> bool:
+    recent = sorted(rounds, reverse=True)[:window]
+    return (len(recent) == window and recent[0] >= depth and recent[-1] >= depth - window + 1
+            and len({rounds[d][0]["pv"][0] for d in recent}) == 1)
+
+
+def _comfortable_quality(quality: _Quality) -> bool:
+    loss, raw, cp = quality.quality_loss, quality.expected_loss, quality.cp_loss
+    if quality.tier == MoveTier.T2:
+        return cp is None or (cp <= 10 and raw <= 0.005)
+    if quality.tier == MoveTier.T3:
+        return loss <= 0.035 and (raw >= 0.02 or (cp is not None and cp >= 35))
+    if quality.tier == MoveTier.T4:
+        return 0.063 <= loss <= 0.087
+    if quality.tier == MoveTier.T5:
+        return loss >= 0.12 and raw <= 0.19
+    return raw >= 0.35
+
+
+def _confident_pair(
+    rounds: dict[int, _InfoRound], board: chess.Board, move: chess.Move, depth: int, window: int,
+) -> bool:
+    recent = sorted(rounds, reverse=True)[:window]
+    if len(recent) != window or recent[0] < depth or recent[-1] < depth - 2:
+        return False
+    qualities = []
+    for d in recent:
+        lines = rounds[d]
+        actual = next((line for line in lines if line["pv"][0] == move), None)
+        if actual is None:
+            return False
+        quality = _assess_info(lines[0], actual, board.turn)
+        if quality is None or not _comfortable_quality(quality):
+            return False
+        qualities.append(quality)
+    tier = qualities[0].tier
+    if tier == MoveTier.T6 and recent[0] < depth + 1:
+        return False
+    return (all(q.tier == tier for q in qualities)
+            and max(q.quality_loss for q in qualities) - min(q.quality_loss for q in qualities) <= 0.06)
+
+
+def _safe_agreement(a: _RootEvaluation | None, b: _RootEvaluation | None) -> bool:
+    if a is None or b is None or a.quality is None or b.quality is None:
+        return False
+    x, y = a.quality, b.quality
+    if x.tier != y.tier or abs(x.expected_loss - y.expected_loss) > 0.06:
+        return False
+    if x.tier == MoveTier.T2:
+        return not a.restricted and not b.restricted and a.played.rank == b.played.rank == 1
+    if x.tier == MoveTier.T3 and min(x.expected_loss, y.expected_loss) <= 0.01:
+        return False
+    if x.tier == MoveTier.T6:
+        # Severe grades require corroboration from the preceding iteration.
+        return False
+    if x.tier == MoveTier.T5 and max(x.expected_loss, y.expected_loss) >= 0.16:
+        return False
+    return x.cp_loss is None or y.cp_loss is None or abs(x.cp_loss - y.cp_loss) <= 75
+
+
+def _preview_agreement(a: _RootEvaluation, seed: _RootEvaluation) -> bool:
+    if _safe_agreement(a, seed):
+        return True
+    if a.quality is None or seed.quality is None or (a.restricted and a.played.rank == 1):
+        return False
+    # A global discovery may choose a different but practically equivalent
+    # root from the shallow recommendation. Requiring both to rank the
+    # played move first wastes a deep search for these verified near ties.
+    return all(q.tier == MoveTier.T2 and q.expected_loss <= 0.005
+               and (q.cp_loss is None or q.cp_loss <= 10) for q in (a.quality, seed.quality))
+
+
+def _clear_mistake_agreement(a: _RootEvaluation, b: _RootEvaluation | None, depth: int) -> bool:
+    if b is None or a.quality is None or b.quality is None or a.previous is None:
+        return False
+    x, y, previous = a.quality, b.quality, a.previous
+    lost_mate = a.played.score.mate()
+    minimum = 0.35 if lost_mate is not None and lost_mate < 0 else 0.55
+    return (x.tier == y.tier == previous.tier == MoveTier.T6 and a.played.depth >= depth
+            and min(x.expected_loss, y.expected_loss, previous.expected_loss) >= minimum
+            and abs(x.expected_loss - y.expected_loss) <= 0.08
+            and abs(x.expected_loss - previous.expected_loss) <= 0.04)
+
+
+def _saturated_agreement(a: _RootEvaluation, b: _RootEvaluation | None) -> bool:
+    # CP-only excellent moves are particularly sensitive to root changes.
+    # Require a deeper independent discovery of the same alternative before
+    # accepting this narrow interior of the tier without the maximum search.
+    if b is None or a.quality is None or b.quality is None:
+        return False
+    x, y = a.quality, b.quality
+    return (x.tier == y.tier == MoveTier.T3 and max(x.expected_loss, y.expected_loss) <= 0.005
+            and x.cp_loss is not None and y.cp_loss is not None
+            and 35 <= min(x.cp_loss, y.cp_loss) <= max(x.cp_loss, y.cp_loss) <= 95
+            and abs(x.cp_loss - y.cp_loss) <= 20 and a.lines[0].uci == b.lines[0].uci)
+
+
+def _decisive_near_best(result: _RootEvaluation | None) -> bool:
+    # WDL can be almost unchanged even when the true best root differs by
+    # enough centipawns to cross the T2/T3 boundary.
+    return (result is not None and result.quality is not None
+            and result.quality.tier in (MoveTier.T2, MoveTier.T3)
+            and result.quality.expected_loss <= 0.04
+            and (result.lines[0].expected_score <= 0.02 or result.lines[0].expected_score >= 0.98))
+
+
+def _capped_cp_agreement(a: _RootEvaluation, b: _RootEvaluation) -> bool:
+    if a.quality is None or b.quality is None:
+        return False
+    x, y = a.quality, b.quality
+    # Both searches are well inside the CP-capped T5 tier. The precise CP
+    # difference above the cap does not justify another search.
+    return (x.tier == y.tier == MoveTier.T5
+            and min(x.quality_loss, y.quality_loss) >= 0.23
+            and max(x.expected_loss, y.expected_loss) <= 0.01)
+
+
+def _preview_root(
+    engine: ReviewEngine, board: chess.Board, move: chess.Move, legal_count: int,
+    max_nodes: int, game_token: object | None, preview: AnalyzedMove | None,
+) -> _RootEvaluation:
+    if preview is None:
+        return _search_root(engine, board, move, _search_limit(PREVIEW_DEPTH, max_nodes), legal_count, game_token, 3)
+    quality = _preview_quality(preview)
+    return _RootEvaluation(preview.top_moves, preview.played, quality,
+                           restricted=len(preview.top_moves) < min(3, legal_count))
+
+
+def _guided_root(
+    engine: ReviewEngine, board: chess.Board, move: chess.Move,
+    limit: chess.engine.Limit, game_token: object | None, seed: _RootEvaluation,
+) -> _RootEvaluation | None:
+    depth = limit.depth
+    best = chess.Move.from_uci(seed.lines[0].uci) if seed.lines else None
+    if best is None or best == move or (seed.quality is not None and seed.quality.tier == MoveTier.T2):
+        discovery = _completed_rounds(
+            engine, board, chess.engine.Limit(depth=depth + 3, nodes=limit.nodes), 1, game_token,
+            stop_when=lambda rounds: _stable_best(rounds, depth, 2),
+        )
+        if discovery:
+            best = discovery[max(discovery)][0]["pv"][0]
+            if best == move:
+                return _compare_rounds(board, move, discovery, {})
+    if best is None or best == move:
+        return None
+    # An asynchronous early stop may leave additional entries in the engine's
+    # hash before UCI acknowledges it. Do not reuse that state for a new pair.
+    paired = _completed_rounds(
+        engine, board, chess.engine.Limit(depth=depth + 4, nodes=limit.nodes), 2, object(), [best, move],
+        stop_when=lambda rounds: _confident_pair(rounds, board, move, depth, 2),
+    )
+    return _compare_rounds(board, move, paired, {}, paired=True)
+
+
+def _stable_alternative(
+    rounds: dict[int, _InfoRound], board: chess.Board, alternative: chess.Move,
+    minimum_depth: int = 16, cp_span: int = 40, expected_span: float = 0.035,
+) -> bool:
+    latest = max(rounds)
+    if latest < minimum_depth:
+        return False
+    recent = [rounds.get(d) for d in range(latest - 3, latest + 1)]
+    if any(not lines or lines[0]["pv"][0] != alternative for lines in recent):
+        return False
+    cp = [lines[0]["score"].pov(board.turn).score() for lines in recent]
+    expected = [lines[0]["wdl"].pov(board.turn).expectation() for lines in recent]
+    return (all(value is not None for value in cp) and max(cp) - min(cp) <= cp_span
+            and max(expected) - min(expected) <= expected_span)
+
+
+def _corroborated_comparison(result: _RootEvaluation | None) -> bool:
+    if result is None or result.quality is None or result.previous is None:
+        return False
+    q, previous = result.quality, result.previous
+    return (q.tier == previous.tier and q.tier != MoveTier.T2
+            and abs(q.expected_loss - previous.expected_loss) <= 0.035
+            and (q.expected_loss > 0.01 or q.cp_loss is not None and previous.cp_loss is not None
+                 and abs(q.cp_loss - previous.cp_loss) <= 50))
+
+
+def _precision_root(
+    engine: ReviewEngine, board: chess.Board, move: chess.Move,
+    limit: chess.engine.Limit, minimum_depth: int,
+    verify_best_depth: int | None = None,
+    paired_hint: tuple[chess.Move, _RootEvaluation] | None = None,
+    early_best: Callable[[dict[int, _InfoRound]], bool] | None = None,
+    early_pair: Callable[[dict[int, _InfoRound]], bool] | None = None,
+    preview_seed: _RootEvaluation | None = None,
+) -> _RootEvaluation | None:
+    alternative_hint = (chess.Move.from_uci(preview_seed.lines[0].uci)
+                        if preview_seed is not None and preview_seed.lines else None)
+    # Cold single-PV discovery and a cold paired-root search avoid inheriting a
+    # misleading narrow root or incomparable scores from the preview.
+    def discovery_confirmed(rounds: dict[int, _InfoRound]) -> bool:
+        if early_best is not None and early_best(rounds):
+            return True
+        required = (verify_best_depth if verify_best_depth is not None
+                    and rounds[max(rounds)][0]["pv"][0] == move else minimum_depth)
+        return _stable_best(rounds, required, 3)
+
+    shortened = False
+
+    def confirm(rounds: dict[int, _InfoRound]) -> bool:
+        nonlocal shortened
+        if discovery_confirmed(rounds):
+            return True
+        if (alternative_hint is not None and alternative_hint != move
+                and _stable_alternative(rounds, board, alternative_hint)):
+            shortened = True
+            return True
+        return False
+
+    def compare(discovery: dict[int, _InfoRound]) -> _RootEvaluation | None:
+        if not discovery:
+            return None
+        discovered = discovery[max(discovery)][0]
+        best = discovered["pv"][0]
+        if best == move:
+            return _compare_rounds(board, move, discovery, {})
+        if paired_hint is not None and best == paired_hint[0]:
+            return paired_hint[1]
+
+        def pair_confirmed(rounds: dict[int, _InfoRound]) -> bool:
+            if early_pair is not None and max(discovery) >= 16 and early_pair(rounds):
+                return True
+            if (preview_seed is not None and not shortened
+                    and (_globally_confirmed_pair(rounds, board, move, discovered, preview_seed.quality)
+                         or _independent_cp_t3(rounds, board, move, discovered, preview_seed))):
+                return True
+            required = minimum_depth
+            if verify_best_depth is not None:
+                lines = rounds[max(rounds)]
+                actual = next((line for line in lines if line["pv"][0] == move), None)
+                if actual is not None:
+                    quality = _assess_info(lines[0], actual, board.turn)
+                    if quality is not None and (quality.tier in (MoveTier.T2, MoveTier.T6)
+                            or (quality.tier == MoveTier.T3 and quality.expected_loss <= 0.005)):
+                        required = max(required, verify_best_depth)
+            return _confident_pair(rounds, board, move, required, 3)
+
+        paired = _completed_rounds(
+            engine, board, limit, 2, object(), [best, move], stop_when=pair_confirmed,
+        )
+        return _compare_rounds(board, move, paired, {}, paired=True)
+
+    discovery = _completed_rounds(engine, board, limit, 1, object(), stop_when=confirm)
+    result = compare(discovery)
+    if not shortened or _corroborated_comparison(result):
+        return result
+    # A near tie or unstable pair cannot validate a shortened discovery.
+    # Restore the independent search; keep a pair only if its alternative holds.
+    checked = _completed_rounds(engine, board, limit, 1, object(), stop_when=discovery_confirmed)
+    if checked and result is not None and checked[max(checked)][0]["pv"][0] == alternative_hint:
+        return result
+    shortened = False
+    return compare(checked)
+
+
+def _independent_review_root(
+    engine: ReviewEngine, board: chess.Board, move: chess.Move,
+    limit: chess.engine.Limit, seed: _RootEvaluation,
+) -> _RootEvaluation | None:
+    """Find the unrestricted root, reserving the full budget for uncertain comparisons."""
+    hint = chess.Move.from_uci(seed.lines[0].uci) if seed.lines else None
+    sensitive = (seed.quality is not None and hint is not None and seed.quality.cp_loss is not None
+                 and not (_wdl_saturated(seed.lines[0].expected_score, 0.005)
+                          and _wdl_saturated(seed.played.expected_score, 0.005)))
+    # A likely near-tie with a different preview root needs global discovery
+    # at full precision. Starting an abbreviated search would often repeat it.
+    near_alternative = (seed.quality is not None and hint != move
+                        and seed.quality.tier in (MoveTier.T2, MoveTier.T3))
+    reduced = sensitive and not near_alternative
+    discovery_limit = chess.engine.Limit(depth=limit.depth, nodes=min(limit.nodes, 900_000)) if reduced else limit
+    shortened = False
+    gap = _leading_cp_gap(seed.lines)
+    minimum_depth = 14 if hint == move and gap is not None and gap >= 40 else 16
+
+    def confirmed(rounds: dict[int, _InfoRound]) -> bool:
+        nonlocal shortened
+        shortened = _stable_alternative(rounds, board, hint, minimum_depth=minimum_depth,
+                                        cp_span=35, expected_span=0.025)
+        return shortened
+
+    discovery = _completed_rounds(
+        engine, board, discovery_limit, 1, object(), stop_when=confirmed if reduced else None,
+    )
+    if not discovery:
         return None
 
+    def compare(rounds: dict[int, _InfoRound]) -> _RootEvaluation | None:
+        best = rounds[max(rounds)][0]["pv"][0]
+        if best == move:
+            return _compare_rounds(board, move, rounds, {})
+        paired = _completed_rounds(engine, board, limit, 2, object(), [best, move])
+        return _compare_rounds(board, move, paired, {}, paired=True)
 
-def _get_top_moves(
-    engine: chess.engine.SimpleEngine,
+    best = discovery[max(discovery)][0]["pv"][0]
+    abbreviated = ((shortened or discovery_limit.nodes < limit.nodes) and max(discovery) < limit.depth)
+    if abbreviated and best == move and hint != move:
+        # A low-cap result cannot overturn a different unrestricted preview
+        # alternative without a full current-root search.
+        checked = _completed_rounds(engine, board, limit, 1, object())
+        return compare(checked) if checked else None
+    result = compare(discovery)
+    if (not abbreviated or best == move or
+            (result is not None and result.quality.tier not in (MoveTier.T2, MoveTier.T3)
+             and _corroborated_comparison(result))):
+        return result
+    # The full paired comparison may invalidate a shortened discovery. Reuse
+    # it only if an independent maximum-cap discovery confirms its root.
+    checked = _completed_rounds(engine, board, limit, 1, object())
+    if not checked:
+        return None
+    if result is not None and checked[max(checked)][0]["pv"][0] == best:
+        return result
+    return compare(checked)
+
+
+def _severe_pair(
+    engine: ReviewEngine, board: chess.Board, move: chess.Move, alternative: chess.Move,
+    limit: chess.engine.Limit, minimum_depth: int,
+) -> tuple[_RootEvaluation | None, bool]:
+    def confirmed(rounds: dict[int, _InfoRound]) -> bool:
+        lines = rounds[max(rounds)]
+        actual = next((line for line in lines if line["pv"][0] == move), None)
+        quality = _assess_info(lines[0], actual, board.turn) if actual is not None else None
+        return (quality is not None and quality.tier == MoveTier.T6
+                and _confident_pair(rounds, board, move, minimum_depth, 3))
+
+    rounds = _completed_rounds(engine, board, limit, 2, object(), [alternative, move], stop_when=confirmed)
+    result = _compare_rounds(board, move, rounds, {}, paired=True)
+    return result, result is not None and confirmed(rounds)
+
+
+def _wdl_saturated(expected: float, margin: float = 0.025) -> bool:
+    return expected <= margin or expected >= 1 - margin
+
+
+def _leading_cp_gap(lines: list[EngineLine]) -> int | None:
+    if len(lines) < 2:
+        return None
+    best, second = lines[0].score.score(), lines[1].score.score()
+    return best - second if best is not None and second is not None else None
+
+
+def _requires_independent_review(result: _RootEvaluation) -> bool:
+    return (result.quality is None
+            or not _wdl_saturated(result.lines[0].expected_score, 0.005)
+            or not _wdl_saturated(result.played.expected_score, 0.005)
+            or ((result.lines[0].score.score() is None) != (result.played.score.score() is None)))
+
+
+def _saturated_preview_tie(seed: _RootEvaluation) -> bool:
+    gap = _leading_cp_gap(seed.lines)
+    return (seed.quality is not None and seed.quality.tier == MoveTier.T2
+            and seed.played.rank == 1 and gap is not None and gap <= 20)
+
+
+def _saturated_best_gate(
+    board: chess.Board, move: chess.Move, depth: int,
+    gap: int | None, neighbors: _PreviewNeighbors,
+) -> Callable[[dict[int, _InfoRound]], bool]:
+    """Confirm a stable, unrestricted played best that also led the preview.
+
+    Adjacent previews corroborate the search; their scores are never used
+    as the current root's evaluation or to rank a restricted pair.
+    """
+    previous, following = neighbors
+    predicted = (previous is not None and previous.played is not None
+                 and len(previous.played.pv) > 1 and previous.played.pv[1] == move)
+    child = (following.top_moves[0] if predicted and following is not None
+             and following.top_moves and (len(following.top_moves) > 1 or following.tier == MoveGrade.FORCED)
+             else None)
+    child_cp = child.score.score() if child is not None else None
+    wide = gap is not None and (gap >= 80 or (gap >= 40 and predicted))
+    window = 3 if gap is not None and gap >= 25 else 4
+    minimum = depth + (2 if gap is not None and gap >= 40 else 3 if window == 3 else 5)
+    color = board.turn
+
+    def stable(rounds: dict[int, _InfoRound], latest: int, required: int,
+               count: int, cp_span: int) -> tuple[int, float] | None:
+        if latest < required:
+            return None
+        top = rounds[latest][0]
+        if top["pv"][0] != move:
+            return None
+        cp = top["score"].pov(color).score()
+        expected = top["wdl"].pov(color).expectation()
+        if cp is None or not _wdl_saturated(expected):
+            return None
+        low = high = cp
+        won = expected >= 0.975
+        for d in range(latest - count + 1, latest):
+            lines = rounds.get(d)
+            if lines is None or lines[0]["pv"][0] != move:
+                return None
+            score = lines[0]["score"].pov(color).score()
+            ep = lines[0]["wdl"].pov(color).expectation()
+            if score is None or (ep < 0.975 if won else ep > 0.025):
+                return None
+            low, high = min(low, score), max(high, score)
+        return (cp, expected) if high - low <= cp_span else None
+
+    def confirmed(rounds: dict[int, _InfoRound]) -> bool:
+        latest = max(rounds)
+        if stable(rounds, latest, minimum, window, 40) is not None:
+            return True
+        # Six unchanged, completed best-move iterations corroborate a wider
+        # score fluctuation without applying this shortcut to a non-leading move.
+        if stable(rounds, latest, depth + 1, 6, 90) is not None:
+            return True
+        if child is not None and child_cp is not None:
+            result = stable(rounds, latest, depth + 1, 3, 45)
+            if (result is not None and abs(result[0] + child_cp) <= 35
+                    and abs(result[1] + child.expected_score - 1) <= 0.012):
+                return True
+        return wide and stable(rounds, latest, depth + 1, 3, 40) is not None
+
+    return confirmed
+
+
+def _recent_pair_qualities(rounds: dict[int, _InfoRound], board: chess.Board,
+                           move: chess.Move, window: int = 3) -> list[tuple[int, _Quality, chess.engine.InfoDict]]:
+    recent = []
+    for depth in sorted(rounds, reverse=True)[:window]:
+        lines = rounds[depth]
+        actual = next((line for line in lines if line["pv"][0] == move), None)
+        quality = _assess_info(lines[0], actual, board.turn) if actual is not None else None
+        if quality is None:
+            return []
+        recent.append((depth, quality, lines[0]))
+    return recent
+
+def _preview_reply(neighbors: _PreviewNeighbors) -> chess.Move | None:
+    previous, _ = neighbors
+    return previous.played.pv[1] if previous and previous.played and len(previous.played.pv) > 1 else None
+
+
+def _adjacent_estimate(top: chess.engine.InfoDict, color: chess.Color,
+                       neighbors: _PreviewNeighbors) -> _Quality | None:
+    _, following = neighbors
+    if following is None or not following.top_moves or (len(following.top_moves) < 2 and following.tier != MoveGrade.FORCED):
+        return None
+    child = following.top_moves[0]
+    best, played = top["score"].pov(color), -child.score
+    if best.score() is None or played.score() is None:
+        return None
+    expected, actual = top["wdl"].pov(color).expectation(), 1 - child.expected_score
+    # This independent, shallow continuation is corroborating evidence only.
+    # Every returned grade still comes from an exact pair at the current root.
+    return _assess_scores(max(best, played), played, max(expected, actual), actual)
+
+
+def _corroborated_mistake_gate(
+    board: chess.Board, move: chess.Move, seed: _RootEvaluation,
+    following: AnalyzedMove | None, depth: int,
+) -> Callable[[dict[int, _InfoRound]], bool] | None:
+    """Use an independent reply preview to confirm a wide-margin severe loss."""
+    if (seed.quality.tier != MoveTier.T6 or seed.quality.expected_loss < 0.35
+            or following is None or not following.top_moves
+            or (len(following.top_moves) < 3 and following.tier != MoveGrade.FORCED)):
+        return None
+    alternative = seed.lines[0]
+    child = following.top_moves[0]
+    best_cp, child_cp = alternative.score.score(), child.score.score()
+    if best_cp is None or child_cp is None:
+        return None
+    color = board.turn
+
+    def confirmed(rounds: dict[int, _InfoRound]) -> bool:
+        latest = max(rounds)
+        if latest < depth + 2:
+            return False
+        recent = _recent_pair_qualities(rounds, board, move, 4)
+        if (len(recent) != 4 or latest - recent[-1][0] != 3
+                or any(q.tier != MoveTier.T6 or q.expected_loss < 0.35
+                       or top["pv"][0].uci() != alternative.uci for _, q, top in recent)):
+            return False
+        losses = [q.expected_loss for _, q, _ in recent]
+        if max(losses) - min(losses) > 0.05 or abs(losses[0] - seed.quality.expected_loss) > 0.12:
+            return False
+        top = recent[0][2]
+        actual = next(line for line in rounds[latest] if line["pv"][0] == move)
+        top_cp, actual_cp = top["score"].pov(color).score(), actual["score"].pov(color).score()
+        return (top_cp is not None and actual_cp is not None
+                and abs(top_cp - best_cp) <= 100
+                and abs(top["wdl"].pov(color).expectation() - alternative.expected_score) <= 0.10
+                and abs(actual_cp + child_cp) <= 65
+                and abs(actual["wdl"].pov(color).expectation() + child.expected_score - 1) <= 0.035)
+
+    return confirmed
+
+
+def _cp_only_t3(quality: _Quality) -> bool:
+    return (quality.tier == MoveTier.T3 and quality.expected_loss <= 0.01
+            and quality.cp_loss is not None and 35 <= quality.cp_loss <= 100)
+
+
+def _precision_interior(q: _Quality) -> bool:
+    cp, raw, loss = q.cp_loss, q.expected_loss, q.quality_loss
+    if q.tier not in (MoveTier.T3, MoveTier.T4, MoveTier.T5):
+        return False
+    if cp is not None and raw <= 0.01:
+        if q.tier == MoveTier.T3:
+            return 38 <= cp <= 100
+        if q.tier == MoveTier.T4:
+            return 145 <= cp <= 180
+        return cp >= 235
+    if q.tier == MoveTier.T3:
+        return 0.015 <= loss <= 0.04
+    if q.tier == MoveTier.T4:
+        return 0.062 <= loss <= 0.088
+    return 0.12 <= loss <= 0.21 and raw <= 0.21
+
+
+def _globally_confirmed_pair(
+    rounds: dict[int, _InfoRound], board: chess.Board, move: chess.Move,
+    discovered: chess.engine.InfoDict, seed: _Quality | None,
+) -> bool:
+    """Keep a stable, interior grade when a separate unrestricted search agrees."""
+    if discovered["depth"] < 14 or max(rounds) < 13:
+        return False
+    recent = _recent_pair_qualities(rounds, board, move)
+    if len(recent) != 3 or recent[0][0] - recent[-1][0] != 2:
+        return False
+    depth, current, top = recent[0]
+    if current.tier == MoveTier.T4 and depth < 15:
+        return False
+    # A shallower overall discovery needs independent preview agreement too.
+    # In particular, a CP-only near-tie at the tier boundary may conceal a
+    # deeper loss even when three pair iterations seem consistent.
+    if discovered["depth"] < 20:
+        if (seed is None or not _precision_interior(seed)
+                or abs(seed.quality_loss - current.quality_loss) > 0.06
+                or abs(seed.expected_loss - current.expected_loss) > 0.035
+                or (seed.tier != current.tier and discovered["depth"] < 16)):
+            return False
+        if current.expected_loss <= 0.01 and (seed.cp_loss is None or current.cp_loss is None
+                or abs(seed.cp_loss - current.cp_loss) > 90):
+            return False
+    alternative = discovered["pv"][0]
+    if any(q.tier != current.tier or line["pv"][0] != alternative
+           or not _precision_interior(q) for _, q, line in recent):
+        return False
+    cp, global_cp = top["score"].pov(board.turn).score(), discovered["score"].pov(board.turn).score()
+    if (cp is None or global_cp is None or abs(cp - global_cp) > 25
+            or abs(top["wdl"].pov(board.turn).expectation()
+                   - discovered["wdl"].pov(board.turn).expectation()) > 0.035):
+        return False
+    raw = [q.expected_loss for _, q, _ in recent]
+    if max(raw) - min(raw) > 0.025:
+        return False
+    if current.expected_loss <= 0.01:
+        losses = [q.cp_loss for _, q, _ in recent]
+        if any(value is None for value in losses) or max(losses) - min(losses) > 65:
+            return False
+    return True
+
+
+def _independent_cp_t3(
+    rounds: dict[int, _InfoRound], board: chess.Board, move: chess.Move,
+    discovered: chess.engine.InfoDict, seed: _RootEvaluation,
+) -> bool:
+    """A globally discovered alternative and five stable T3 pair iterations."""
+    if discovered["depth"] < 14 or max(rounds) < 14:
+        return False
+    alternative = discovered["pv"][0]
+    recent = _recent_pair_qualities(rounds, board, move, 5)
+    if (len(recent) != 5 or recent[0][0] - recent[-1][0] != 4
+            or any(q.tier != MoveTier.T3 or line["pv"][0] != alternative for _, q, line in recent)):
+        return False
+    top = recent[0][2]
+    expected = top["wdl"].pov(board.turn).expectation()
+    if not _wdl_saturated(expected) or not all(_cp_only_t3(q) for _, q, _ in recent[:3]):
+        return False
+    losses = [q.cp_loss for _, q, _ in recent[:3]]
+    raw = [q.expected_loss for _, q, _ in recent[:3]]
+    if max(losses) - min(losses) > 65 or max(raw) - min(raw) > 0.035:
+        return False
+    cp, global_cp = top["score"].pov(board.turn).score(), discovered["score"].pov(board.turn).score()
+    close = (cp is not None and global_cp is not None and abs(cp - global_cp) <= 90
+             and abs(expected - discovered["wdl"].pov(board.turn).expectation()) <= 0.05)
+    return (close or seed.quality is not None and seed.quality.tier == MoveTier.T3
+            and abs(seed.quality.expected_loss - raw[0]) <= 0.035)
+
+
+def _saturated_t3_gate(
+    board: chess.Board, move: chess.Move, seed: _RootEvaluation,
+    neighbors: _PreviewNeighbors, *, global_confirmed: bool,
+) -> Callable[[dict[int, _InfoRound]], bool]:
+    alternative = chess.Move.from_uci(seed.lines[0].uci)
+    predicted = _preview_reply(neighbors) == alternative
+
+    def confirmed(rounds: dict[int, _InfoRound]) -> bool:
+        recent = _recent_pair_qualities(rounds, board, move)
+        if len(recent) != 3 or recent[0][0] - recent[-1][0] != 2:
+            return False
+        depth, current, top = recent[0]
+        if (not _wdl_saturated(top["wdl"].pov(board.turn).expectation())
+                or any(line["pv"][0] != alternative or not _cp_only_t3(q) for _, q, line in recent)):
+            return False
+        losses = [q.cp_loss for _, q, _ in recent]
+        raw = [q.expected_loss for _, q, _ in recent]
+        proxy = _adjacent_estimate(top, board.turn, neighbors)
+        corroborated = (proxy is not None and proxy.tier == MoveTier.T3 and proxy.cp_loss is not None
+                        and abs(proxy.cp_loss - current.cp_loss) <= 60
+                        and abs(proxy.expected_loss - current.expected_loss) <= 0.04)
+        preview_same = (seed.quality.tier == MoveTier.T3
+                        and abs(seed.quality.expected_loss - current.expected_loss) <= 0.035)
+        if max(losses) - min(losses) <= 40 and max(raw) - min(raw) <= 0.035:
+            if seed.quality.tier == MoveTier.T2:
+                if depth >= 13 and predicted and corroborated and _cp_only_t3(proxy):
+                    return True
+            elif depth >= 15 and global_confirmed and preview_same and corroborated:
+                return True
+        if depth < 16 or max(raw) - min(raw) > 0.0175:
+            return False
+        long = _recent_pair_qualities(rounds, board, move, 6)
+        return (len(long) == 6 and depth - long[-1][0] == 5
+                and all(q.tier == MoveTier.T3 and line["pv"][0] == alternative
+                        for _, q, line in long)
+                and (global_confirmed or corroborated))
+
+    return confirmed
+
+
+
+def _inside_cp_tier(quality: _Quality) -> bool:
+    cp = quality.cp_loss
+    if cp is None:
+        return False
+    if quality.tier == MoveTier.T2:
+        return cp <= 8
+    if quality.tier == MoveTier.T3:
+        return 37 <= cp <= 100
+    if quality.tier == MoveTier.T4:
+        return 146 <= cp <= 179
+    return quality.tier == MoveTier.T5 and cp >= 225
+
+
+def _stable_pair_quality(recent: list[tuple[int, _Quality, chess.engine.InfoDict]],
+                         seed: _Quality, minimum_depth: int) -> bool:
+    if len(recent) < 3 or recent[0][0] < minimum_depth or recent[0][0] - recent[-1][0] > 3:
+        return False
+    depth, current, _ = recent[0]
+    qualities = [quality for _, quality, _ in recent]
+    low, high = min(q.expected_loss for q in qualities), max(q.expected_loss for q in qualities)
+    if any(q.tier != current.tier for q in qualities) or high - low > 0.06:
+        return False
+    if current.tier == MoveTier.T6:
+        large_loss = seed.tier == current.tier and min(seed.expected_loss, low) >= 0.6
+        # Medium severe losses can stay flat through depth 16 before a
+        # tactical defense is found. Require the deeper completed window.
+        return large_loss or (depth >= minimum_depth + 5 and low >= 0.35)
+    if all(q.expected_loss <= 0.01 and _inside_cp_tier(q) for q in qualities):
+        if current.tier == MoveTier.T2:
+            return depth >= minimum_depth + 2
+        losses = [q.cp_loss for q in qualities]
+        return (current.tier == MoveTier.T5 and min(losses) >= 425) or max(losses) - min(losses) <= 40
+    return all(_comfortable_quality(q) for q in qualities)
+
+
+def _quick_near_root(
+    engine: ReviewEngine, board: chess.Board, move: chess.Move,
+    seed: _RootEvaluation, limit: chess.engine.Limit, full: chess.engine.Limit,
+    *, early_best: Callable[[dict[int, _InfoRound]], bool] | None = None,
+) -> _RootEvaluation | None:
+    """One unrestricted discovery for likely best moves, followed by at most one pair."""
+    quality = seed.quality
+    depth = limit.depth
+    decisive = _decisive_near_best(seed)
+    token = object()
+
+    def actual_confirmed(rounds: dict[int, _InfoRound]) -> bool:
+        top = rounds[max(rounds)][0]
+        if top["pv"][0] != move:
+            return False
+        if early_best is not None and early_best(rounds):
+            return True
+        saturated = _wdl_saturated(top["wdl"].pov(board.turn).expectation(), 0.02)
+        return _stable_best(rounds, depth + (4 if saturated else 2), 3)
+
+    discovery = _completed_rounds(
+        engine, board, chess.engine.Limit(depth=min(full.depth, depth + (5 if decisive else 4)),
+                                         nodes=min(full.nodes, 240_000 if decisive else 150_000)),
+        1, token, stop_when=actual_confirmed,
+    )
+    if not discovery:
+        return None
+    top = discovery[max(discovery)][0]
+    best = top["pv"][0]
+    if best == move:
+        return _compare_rounds(board, move, discovery, {})
+
+    # The discovery can stop early only when the actual move is the best.
+    # Reaching this branch means its UCI search finished naturally; the
+    # subsequent pair can safely retain that deterministic same-root hash.
+    saturated = _wdl_saturated(top["wdl"].pov(board.turn).expectation(), 0.02)
+
+    def confirmed(rounds: dict[int, _InfoRound]) -> bool:
+        recent = _recent_pair_qualities(rounds, board, move)
+        if not recent:
+            return False
+        _, current, first = recent[0]
+        same = (current.tier == quality.tier and best.uci() == seed.lines[0].uci
+                and abs(current.expected_loss - quality.expected_loss) <= 0.035)
+        if (current.tier in (MoveTier.T2, MoveTier.T3) and current.expected_loss <= 0.04
+                and _wdl_saturated(first["wdl"].pov(board.turn).expectation(), 0.02)):
+            required = depth + 4
+        elif current.tier == MoveTier.T6 or 0.16 <= current.expected_loss <= 0.32:
+            required = depth + (3 if same and current.expected_loss >= 0.55 else 5)
+        elif current.tier == MoveTier.T2 or (current.tier == MoveTier.T3 and current.expected_loss <= 0.01):
+            required = depth + 3
+        else:
+            required = depth + (1 if same else 3)
+        return _confident_pair(rounds, board, move, min(required, full.depth), 3)
+
+    pairs = _completed_rounds(engine, board, chess.engine.Limit(depth=full.depth,
+                              nodes=min(full.nodes, 350_000 if saturated else 220_000)),
+                              2, token, [best, move], stop_when=confirmed)
+    return _compare_rounds(board, move, pairs, {}, paired=True)
+
+
+def _adaptive_pair(
+    engine: ReviewEngine, board: chess.Board, move: chess.Move, best: chess.Move,
+    seed: _Quality, limit: chess.engine.Limit, full: chess.engine.Limit,
+    *, discovered: chess.engine.InfoDict | None = None,
+    early_severe: Callable[[dict[int, _InfoRound]], bool] | None = None,
+) -> tuple[_RootEvaluation | None, bool]:
+    """Search a decisive candidate pair within the independent precision budget."""
+    depth = limit.depth
+    critical = seed.tier == MoveTier.T4 or seed.expected_loss >= 0.16
+
+    def confirmed(rounds: dict[int, _InfoRound]) -> bool:
+        if discovered is not None and _globally_confirmed_pair(rounds, board, move, discovered, seed):
+            return True
+        recent = _recent_pair_qualities(rounds, board, move)
+        if len(recent) < 3:
+            return False
+        _, current, _ = recent[0]
+        if current.tier == MoveTier.T6:
+            return (_stable_pair_quality(recent, seed, depth + 1)
+                    or (early_severe is not None and early_severe(rounds)))
+        if current.tier == MoveTier.T2:
+            return False
+        if current.expected_loss <= 0.01 and current.cp_loss is not None:
+            if current.tier == MoveTier.T5 and current.cp_loss >= 425:
+                return _stable_pair_quality(recent, seed, depth)
+            return _inside_cp_tier(current) and _stable_pair_quality(recent, seed, depth + 4)
+        # A T4 or a loss close to the severe boundary can conceal a tactical
+        # horizon. Don't finish its ordinary pair at a seemingly stable T4/T5.
+        if critical and (seed.tier == MoveTier.T4 or current.expected_loss >= 0.16):
+            return False
+        same = seed.tier == current.tier and abs(seed.expected_loss - current.expected_loss) <= 0.025
+        return _stable_pair_quality(recent, seed, depth + (1 if same else 3))
+
+    pairs = _completed_rounds(engine, board, full, 2, object(), [best, move], stop_when=confirmed)
+    return _compare_rounds(board, move, pairs, {}, paired=True), bool(pairs and confirmed(pairs))
+
+
+def _saturated_near_root(
+    engine: ReviewEngine, board: chess.Board, move: chess.Move,
+    seed: _RootEvaluation, limit: chess.engine.Limit, neighbors: _PreviewNeighbors,
+) -> _RootEvaluation | None:
+    """Shorten discovery only for a corroborated alternative, never a cheap played best."""
+    alternative = chess.Move.from_uci(seed.lines[0].uci)
+    predicted = _preview_reply(neighbors) == alternative
+    stopped_early = False
+
+    def confirmed_alternative(rounds: dict[int, _InfoRound]) -> bool:
+        nonlocal stopped_early
+        depth = max(rounds)
+        if alternative == move or depth < 16:
+            return False
+        recent = [rounds.get(d) for d in range(depth - 3, depth + 1)]
+        if any(not lines or lines[0]["pv"][0] != alternative for lines in recent):
+            return False
+        top = recent[-1][0]
+        estimate = _adjacent_estimate(top, board.turn, neighbors)
+        if depth < 18 and not (predicted or estimate is not None and estimate.tier != MoveTier.T2):
+            return False
+        cp = [lines[0]["score"].pov(board.turn).score() for lines in recent]
+        expected = [lines[0]["wdl"].pov(board.turn).expectation() for lines in recent]
+        if any(value is None for value in cp) or max(cp) - min(cp) > 65 or max(expected) - min(expected) > 0.02:
+            return False
+        stopped_early = True
+        return True
+
+    def compare(best: chess.Move, global_confirmed: bool) -> _RootEvaluation | None:
+        gate = _saturated_t3_gate(board, move, seed, neighbors, global_confirmed=global_confirmed)
+        pairs = _completed_rounds(
+            engine, board, limit, 2, object(), [best, move],
+            stop_when=lambda rounds: gate(rounds) or (
+                global_confirmed and _independent_cp_t3(rounds, board, move, discovery[max(discovery)][0], seed)),
+        )
+        return _compare_rounds(board, move, pairs, {}, paired=True)
+
+    discovery = _completed_rounds(engine, board, limit, 1, object(), stop_when=confirmed_alternative)
+    if not discovery:
+        return None
+    best = discovery[max(discovery)][0]["pv"][0]
+    if best == move:
+        return _compare_rounds(board, move, discovery, {})
+    result = compare(best, not stopped_early)
+    if not stopped_early or result is not None and result.quality.tier == MoveTier.T3:
+        return result
+    # A near tie or another grade after a shortened discovery is not enough
+    # to rule out a better legal move. Restore the independent full search.
+    discovery = _completed_rounds(engine, board, limit, 1, object())
+    if not discovery:
+        return None
+    checked = discovery[max(discovery)][0]["pv"][0]
+    if checked == move:
+        return _compare_rounds(board, move, discovery, {})
+    return result if checked == best and result is not None else compare(checked, True)
+
+
+def _review_nonbest(
+    engine: ReviewEngine, board: chess.Board, move: chess.Move, best: chess.Move,
+    seed: _RootEvaluation, limit: chess.engine.Limit, full: chess.engine.Limit,
+    neighbors: _PreviewNeighbors,
+) -> _RootEvaluation | None:
+    quality = seed.quality
+    if quality.tier == MoveTier.T4 and seed.played.rank == 0:
+        # A played root missing from the shallow candidates is an unreliable
+        # starting pair. Discover the best before committing the full pair budget.
+        discovery = _completed_rounds(engine, board, full, 1, object())
+        if not discovery:
+            return None
+        other = discovery[max(discovery)][0]["pv"][0]
+        if other == move:
+            return _compare_rounds(board, move, discovery, {})
+        compared, _ = _adaptive_pair(engine, board, move, other, quality, limit, full,
+                                      discovered=discovery[max(discovery)][0])
+        return compared
+    early_severe = _corroborated_mistake_gate(board, move, seed, neighbors[1], limit.depth)
+    result, stable = _adaptive_pair(engine, board, move, best, quality, limit, full,
+                                    early_severe=early_severe)
+    if result is None:
+        return None
+    current = result.quality
+    if current.tier == MoveTier.T6 and (stable or _clear_mistake_agreement(result, seed, limit.depth + 1)):
+        return result
+    if current.tier == MoveTier.T5 and current.expected_loss <= 0.01 and (current.cp_loss or 0) >= 425:
+        return result
+    if (current.tier in (MoveTier.T3, MoveTier.T4, MoveTier.T5) and current.expected_loss >= 0.02
+            and current.tier == quality.tier and (stable or _comfortable_quality(current))):
+        return result
+    if (current.tier in (MoveTier.T4, MoveTier.T5)
+            and current.expected_loss <= 0.01 and _inside_cp_tier(current) and stable):
+        return result
+    if quality.tier == MoveTier.T4 and current.tier == quality.tier:
+        return result
+
+    # A restricted near tie or changed judgment still needs an unrestricted
+    # best. If it confirms the already searched alternative, reuse the pair.
+    def confirmed(rounds: dict[int, _InfoRound]) -> bool:
+        return ((quality.tier != MoveTier.T4 and _stable_best(rounds, limit.depth + 4, 3))
+                or (_corroborated_comparison(result) and _stable_alternative(rounds, board, best)))
+
+    discovery = _completed_rounds(engine, board, full, 1, object(), stop_when=confirmed)
+    if discovery:
+        other = discovery[max(discovery)][0]["pv"][0]
+        if other == move:
+            verified = _compare_rounds(board, move, discovery, {})
+        elif other == best:
+            return result
+        else:
+            verified, _ = _adaptive_pair(engine, board, move, other, quality, limit, full)
+        if verified is not None:
+            return verified
+    return replace(result, quality=None, uncertainty="refinement_inconclusive")
+
+
+def _default_review_root(
+    engine: ReviewEngine, board: chess.Board, move: chess.Move,
+    seed: _RootEvaluation, limit: chess.engine.Limit, max_nodes: int,
+    neighbors: _PreviewNeighbors,
+) -> tuple[_RootEvaluation, bool] | None:
+    """Choose a fast precision route only for a strongly saturated preview."""
+    quality = seed.quality
+    depth = limit.depth
+    full = _precision_limit(depth, max_nodes)
+    gap = _leading_cp_gap(seed.lines)
+    if quality.tier == MoveTier.T2:
+        if seed.played.rank != 1:
+            result = _saturated_near_root(engine, board, move, seed, full, neighbors)
+        else:
+            early_best = _saturated_best_gate(board, move, depth, gap, neighbors)
+            if gap is not None and gap >= 80:
+                result = _quick_near_root(engine, board, move, seed, limit, full, early_best=early_best)
+                if result is not None and result.quality.tier == MoveTier.T2 and result.played.rank == 1:
+                    return result, result.played.depth > depth
+                return None
+            result = _precision_root(engine, board, move, full, depth + 6, verify_best_depth=depth + 6,
+                                     early_best=early_best, preview_seed=seed)
+        return (result, True) if result is not None else None
+
+    if (quality.tier == MoveTier.T3 and quality.expected_loss <= 0.005
+            and quality.cp_loss is not None and not 35 <= quality.cp_loss <= 95):
+        # A CP-only boundary cannot pass the shallow agreement gate. Avoid
+        # starting the base pair only to discard it for independent discovery.
+        required = depth + (6 if seed.played.rank == 0 else 4)
+        budget = full if seed.played.rank == 0 else chess.engine.Limit(depth=full.depth, nodes=min(full.nodes, 900_000))
+        result = _precision_root(engine, board, move, budget, required, verify_best_depth=required,
+                                 early_pair=_saturated_t3_gate(board, move, seed, neighbors, global_confirmed=True),
+                                 preview_seed=seed)
+        if result is not None and result.quality.expected_loss < 0.16:
+            return result, True
+
+    best = chess.Move.from_uci(seed.lines[0].uci)
+    if best != move and quality.tier in (MoveTier.T4, MoveTier.T5, MoveTier.T6):
+        result = _review_nonbest(engine, board, move, best, seed, limit, full, neighbors)
+        if result is not None:
+            return result, True
+    return None
+
+
+def _review_root(
+    engine: ReviewEngine, board: chess.Board, move: chess.Move,
+    limit: chess.engine.Limit, legal_count: int, game_token: object | None,
+    max_nodes: int, preview: AnalyzedMove | None,
+    neighbors: _PreviewNeighbors,
+) -> tuple[_RootEvaluation, bool]:
+    seed = _preview_root(engine, board, move, legal_count, max_nodes, game_token, preview)
+    # Mate on this move is already an exact terminal result; there is no
+    # stronger alternative for a deeper search to discover.
+    if (seed.quality is not None and seed.quality.tier == MoveTier.T2
+            and seed.played.score.mate() == 1):
+        return seed, False
+    if limit.depth != DEFAULT_REVIEW_DEPTH:
+        return _seeded_review_root(engine, board, move, limit, game_token, max_nodes, seed, neighbors)
+    if _requires_independent_review(seed) or _saturated_preview_tie(seed):
+        available = seed
+    else:
+        available, refined = _seeded_review_root(engine, board, move, limit, game_token, max_nodes, seed, neighbors)
+        if not _requires_independent_review(available):
+            return available, refined
+    verified = _independent_review_root(engine, board, move, _precision_limit(limit.depth, max_nodes), seed)
+    if verified is not None:
+        return verified, True
+    return replace(available, quality=None, uncertainty="refinement_inconclusive"), True
+
+
+def _seeded_review_root(
+    engine: ReviewEngine, board: chess.Board, move: chess.Move,
+    limit: chess.engine.Limit, game_token: object | None, max_nodes: int,
+    seed: _RootEvaluation, neighbors: _PreviewNeighbors,
+) -> tuple[_RootEvaluation, bool]:
+    if limit.depth == DEFAULT_REVIEW_DEPTH and seed.quality is not None:
+        result = _default_review_root(engine, board, move, seed, limit, max_nodes, neighbors)
+        if result is not None:
+            return result
+    # Skip a shallow query when the preview already exposes a decisive
+    # near-best position that requires independent global discovery.
+    saturation_risk = _decisive_near_best(seed) and seed.quality.tier == MoveTier.T2
+    first = None if saturation_risk else _guided_root(engine, board, move, limit, game_token, seed)
+    if _decisive_near_best(first):
+        x, y = first.quality, seed.quality
+        saturation_risk = (x.tier == MoveTier.T2 or y is None or y.tier != MoveTier.T3
+                           or min(x.expected_loss, y.expected_loss) <= 0.02
+                           or min(x.cp_loss or 0, y.cp_loss or 0) <= 20)
+    if (not saturation_risk and first is not None and first.played is not None
+            and first.played.depth >= limit.depth):
+        if (_preview_agreement(first, seed)
+                or (first.played.depth >= limit.depth + 2 and _saturated_agreement(first, seed))
+                or _clear_mistake_agreement(first, seed, limit.depth + 1)
+                or _capped_cp_agreement(first, seed)):
+            return first, False
+
+    # Select one independent refinement budget instead of repeating a medium
+    # search and its overlapping deeper iterations.
+    serious_risk = any(
+        result is not None and result.quality is not None and result.quality.expected_loss >= 0.16
+        for result in (seed, first)
+    )
+
+    strict = serious_risk or saturation_risk or any(
+        result is not None and result.quality is not None and
+        (result.quality.tier == MoveTier.T2
+         or (result.quality.tier == MoveTier.T3 and result.quality.expected_loss <= 0.01))
+        for result in (seed, first)
+    )
+    grade_disagreement = (first is not None and first.quality is not None and seed.quality is not None
+                          and abs(int(first.quality.tier.value[1:]) - int(seed.quality.tier.value[1:])) >= 2)
+    undiscovered_alternative = (_decisive_near_best(seed) and seed.quality.tier == MoveTier.T3
+                                and seed.played.rank == 0)
+    full_limit = _precision_limit(limit.depth, max_nodes)
+    deep_limit = full_limit
+    hint = None
+    consistent_severe = (
+        first is not None and first.quality is not None and first.previous is not None
+        and seed.quality is not None
+        and first.quality.tier == first.previous.tier == seed.quality.tier == MoveTier.T6
+        and abs(first.quality.expected_loss - first.previous.expected_loss) <= 0.06
+        and abs(first.quality.expected_loss - seed.quality.expected_loss) <= 0.08
+    )
+    if consistent_severe:
+        # One sufficiently better legal alternative proves a severe mistake.
+        # Rediscover globally only if the direct high-precision pair fails
+        # to confirm it; an unchanged alternative can reuse that exact pair.
+        alternative = next((chess.Move.from_uci(result.lines[0].uci)
+                            for result in (first, seed)
+                            if result is not None and result.lines and result.lines[0].uci != move.uci()), None)
+        if alternative is not None:
+            compared, confirmed = _severe_pair(engine, board, move, alternative, deep_limit, limit.depth + 4)
+            if confirmed:
+                return compared, True
+            if compared is not None:
+                hint = (alternative, compared)
+    elif (not serious_risk and not saturation_risk and not undiscovered_alternative
+          and not grade_disagreement and limit.depth == DEFAULT_REVIEW_DEPTH):
+        # Near ties and saturated CP boundaries need more evidence than
+        # ordinary grade disagreements, but not the severe-move maximum.
+        deep_limit = chess.engine.Limit(depth=deep_limit.depth,
+                                        nodes=min(deep_limit.nodes, 900_000 if strict else 450_000))
+    extra_depth = (6 if undiscovered_alternative or (saturation_risk and grade_disagreement)
+                   else 4 if strict or grade_disagreement else 2)
+    minimum_depth = min(full_limit.depth, limit.depth + extra_depth)
+    early_pair = None
+    if (limit.depth == DEFAULT_REVIEW_DEPTH and seed.quality is not None
+            and seed.quality.tier == MoveTier.T3 and _wdl_saturated(seed.lines[0].expected_score)):
+        early_pair = _saturated_t3_gate(board, move, seed, neighbors, global_confirmed=True)
+    deep = _precision_root(engine, board, move, deep_limit, minimum_depth,
+                           verify_best_depth=max(minimum_depth, limit.depth + 4), paired_hint=hint,
+                           early_pair=early_pair,
+                           preview_seed=seed if limit.depth == DEFAULT_REVIEW_DEPTH else None)
+    if (not serious_risk and deep is not None and deep.quality is not None
+            and deep.quality.expected_loss >= 0.16 and deep_limit.nodes < full_limit.nodes):
+        deep = _precision_root(engine, board, move, full_limit, limit.depth + 4)
+    if deep is not None and deep.quality is not None:
+        return deep, True
+    # Do not silently present an unconfirmed shallow grade if a required
+    # precision search fails to produce a comparable pair.
+    available = (hint[1] if hint is not None else None) or first or seed
+    return replace(available, quality=None, uncertainty="refinement_inconclusive"), True
+
+
+def _needs_swing_confirmation(evaluation: _RootEvaluation) -> bool:
+    """Reserve the extra depth for plausible, not yet confirmed win-loss flips."""
+    q = evaluation.quality
+    if q is None or q.cp_loss is None or q.cp_loss < 220 or q.expected_loss < 0.55:
+        return False
+    best, played = evaluation.lines[0], evaluation.played
+    return (best.expected_score >= 0.90 and played.expected_score <= 0.45
+            and best.score.score() >= 125 and played.score.score() <= -50
+            and _decision_grade(best.score, played.score, best.expected_score, q) != MoveGrade.COLLAPSE)
+
+
+def _analyze_move(
+    engine: ReviewEngine,
     board: chess.Board,
-    color: chess.Color,
-    time_limit: float = 0.15,
-    top_n: int = 5,
-    depth: Optional[int] = None,
-) -> List[Tuple[str, str, int, int]]:
-    limit = chess.engine.Limit(depth=depth, time=time_limit)
-    try:
-        info = engine.analyse(board, limit, multipv=top_n)
-        results = []
-        for rank, pv_info in enumerate(info, 1):
-            try:
-                score = pv_info["score"].pov(color).score(mate_score=MATE_SCORE)
-                if "pv" in pv_info and pv_info["pv"]:
-                    mv = pv_info["pv"][0]
-                    results.append((mv.uci(), board.san(mv), score, rank))
-            except Exception:
-                continue
-        return results
-    except Exception:
-        try:
-            info = engine.analyse(board, limit)
-            score = _get_score_pov(info, color)
-            if score is not None:
-                best_move = info.get("pv", [None])[0] if "pv" in info else None
-                if best_move:
-                    return [(best_move.uci(), board.san(best_move), score, 1)]
-        except Exception:
-            pass
-        return []
+    move: chess.Move,
+    halfmove: int,
+    limit: chess.engine.Limit,
+    book: bool,
+    game_token: object | None = None,
+    refinement_max_nodes: int | None = None,
+    preview: AnalyzedMove | None = None,
+    preview_neighbors: _PreviewNeighbors = (None, None),
+) -> AnalyzedMove:
+    color = "white" if board.turn == chess.WHITE else "black"
+    fen_before = board.fen()
+    move_number = board.fullmove_number
+    san, uci = board.san(move), move.uci()
+    legal_count = board.legal_moves.count()
+    if refinement_max_nodes is not None and not book and legal_count > 1:
+        evaluation, refined = _review_root(engine, board, move, limit, legal_count, game_token,
+                                           refinement_max_nodes, preview, preview_neighbors)
+        if (limit.depth == DEFAULT_REVIEW_DEPTH and refinement_max_nodes > PRECISION_NODES[DEFAULT_REVIEW_DEPTH]
+                and _needs_swing_confirmation(evaluation)):
+            refined = True
+            checked = _independent_review_root(
+                engine, board, move, chess.engine.Limit(depth=26, nodes=min(refinement_max_nodes, PRECISION_NODES[18])),
+                evaluation,
+            )
+            if checked is not None and checked.quality is not None and checked.played.depth >= evaluation.played.depth:
+                evaluation = checked
+        # Only an unrestricted comparison can establish a unique good move or
+        # a sacrifice. Do the extra MultiPV work only for those candidates.
+        if evaluation.quality is not None and evaluation.quality.tier == MoveTier.T2:
+            payoff = (evaluation.played.expected_score >= 0.90
+                      and _delayed_sacrifice_payoff(board, evaluation.played))
+            # A restricted pair can establish the tactical payoff but cannot
+            # prove that the sacrifice is globally near-best. Discover both
+            # alternatives in an unrestricted search before awarding Insight.
+            needs_payoff = payoff and (evaluation.restricted or len(evaluation.lines) < 2
+                                       or evaluation.played.rank == 0)
+            needs_regular = not evaluation.restricted and evaluation.played.rank == 1 and len(evaluation.lines) == 1
+            if needs_payoff or needs_regular:
+                sacrifice_candidate = (_sacrifice_value(board, evaluation.played)
+                                       if evaluation.played.expected_score >= 0.45 else 0)
+                candidate_sacrifice = sacrifice_candidate >= 2
+                candidate_quiet = (preview is not None and preview.is_only_best and len(preview.top_moves) > 1
+                                   and _decisive_insight_choice(preview.top_moves[0], preview.top_moves[1], 250)
+                                   and _quiet_insight_candidate(board, evaluation.played))
+                if needs_payoff or candidate_sacrifice or (preview is not None and preview.is_only_best):
+                    refined = True
+                    alternative_limit = (_precision_limit(limit.depth, refinement_max_nodes)
+                                         if candidate_quiet or needs_payoff or (candidate_sacrifice and (
+                                             preview is None or preview.tier != MoveGrade.INSIGHT))
+                                         else limit)
+                    alternatives = _completed_rounds(engine, board, alternative_limit, 2, object())
+                    compared = _compare_rounds(board, move, alternatives, {})
+                    if (compared is not None and compared.quality.tier == MoveTier.T2
+                            and (compared.played.rank == 1 or (needs_payoff and compared.played.rank == 2))):
+                        evaluation = compared
+    else:
+        candidate_count = 3 if limit.depth == PREVIEW_DEPTH else 2
+        evaluation = _search_root(engine, board, move, limit, legal_count, game_token, candidate_count)
+        refined = False
+
+    lines, played, quality = evaluation.lines, evaluation.played, evaluation.quality
+    tier = None
+    only_best = False
+    sacrifice = 0
+    if quality is not None:
+        best = lines[0]
+        second = lines[1] if not evaluation.restricted and len(lines) > 1 and lines[1].rank == 2 else None
+        only_best = bool(played.rank == 1 and second is not None
+                         and best.expected_score - second.expected_score >= 0.12)
+        if legal_count == 1:
+            tier = MoveGrade.FORCED
+        elif book:
+            tier = MoveGrade.THEORY
+        else:
+            tier = _move_grade(board, best, played, quality)
+            if (tier == MoveGrade.BEST and played.expected_score >= 0.45
+                    and (played.rank == 1 or (played.rank == 2 and not evaluation.restricted
+                         and played.expected_score >= 0.90 and _delayed_sacrifice_payoff(board, played)))):
+                sacrifice = _sacrifice_value(board, played)
+                alternative = second if played.rank == 1 else (best if not evaluation.restricted else None)
+                if alternative is not None and _is_insight(board, played, alternative, sacrifice):
+                    tier = MoveGrade.INSIGHT
+
+    board.push(move)
+    return AnalyzedMove(
+        halfmove=halfmove, move_number=move_number, color=color, san=san, uci=uci,
+        fen_before=fen_before, fen_after=board.fen(), top_moves=lines, played=played,
+        tier=tier, expected_score_loss=quality.expected_loss if quality else None,
+        quality_loss=quality.quality_loss if quality else None, cp_loss=quality.cp_loss if quality else None,
+        is_only_best=only_best, sacrifice_value=sacrifice, uncertainty=evaluation.uncertainty, refined=refined,
+    )
 
 
-# ── 오프닝 이론 ────────────────────────────────────────────────────────────
+def _attribute_insight(move: AnalyzedMove, recent: dict[str, AnalyzedMove],
+                       moves: list[chess.Move]) -> AnalyzedMove:
+    """Credit a short, exactly predicted tactical sequence at its discovery."""
+    if move.tier != MoveGrade.INSIGHT:
+        return move
+    origin = recent.get(move.color)
+    if origin is not None and origin.played is not None:
+        offset = move.halfmove - origin.halfmove
+        if (offset in (2, 4) and len(origin.played.pv) > offset
+                and origin.played.pv[:offset + 1] == tuple(moves[origin.halfmove:move.halfmove + 1])):
+            return replace(move, tier=MoveGrade.BEST)
+    recent[move.color] = move
+    return move
 
-def _compute_opening_theory(pgn_str: str) -> dict:
-    try:
-        if not opening_db.is_loaded():
-            return {}
-        game = chess.pgn.read_game(io.StringIO(pgn_str))
-        if game is None:
-            return {}
 
-        eco_header    = (game.headers.get("ECO")     or "").strip().upper() or None
-        opening_header = (game.headers.get("Opening") or "").strip() or None
-
-        def key4(b: chess.Board) -> str:
-            return " ".join(b.fen().split()[:4])
-
-        board = game.board()
-        node = game
-        th_plies = 0
-        last_entry: Optional[dict] = None
-
-        while node.variations:
-            next_node = node.variations[0]
-            board.push(next_node.move)
-            entry = opening_db.get_entry_by_epd(key4(board))
+def _opening_info(game: chess.pgn.Game) -> dict:
+    eco = game.headers.get("ECO")
+    name = game.headers.get("Opening")
+    variation = game.headers.get("Variation")
+    if name and variation:
+        name = f"{name}: {variation}"
+    board = game.board()
+    th_plies = 0
+    last_entry = None
+    if opening_db.is_loaded() and board.fen() == chess.Board().fen():
+        for move in game.mainline_moves():
+            board.push(move)
+            entry = opening_db.get_entry_by_epd(" ".join(board.fen().split()[:4]))
             if not entry:
                 break
             th_plies += 1
             last_entry = entry
-            node = next_node
-
-        if not last_entry or th_plies == 0:
-            return {}
-
-        eco_out  = eco_header or last_entry.get("eco")
-        name_out = (
-            opening_header
-            or (opening_db.get_name_by_eco(eco_header) if eco_header else None)
-            or (opening_db.get_name_by_eco(last_entry.get("eco")) if last_entry.get("eco") else None)
-            or last_entry.get("name")
-        )
-        return {
-            "eco": eco_out,
-            "name": name_out,
-            "th_plies": th_plies,
-            "th_fullmoves": (th_plies + 1) // 2,
-        }
-    except Exception:
-        return {}
+    if last_entry:
+        eco = eco or last_entry.get("eco")
+        name = name or (opening_db.get_name_by_eco(eco) if eco else None) or last_entry.get("name")
+    return {key: value for key, value in {"eco": eco, "name": name,
+            "th_plies": th_plies, "th_fullmoves": (th_plies + 1) // 2}.items() if value}
 
 
-# ── 단일 수 분석 (FEN 포함, 스트리밍용) ────────────────────────────────────
-
-def _analyze_single_move_with_fen(
-    engine: chess.engine.SimpleEngine,
-    board: chess.Board,
-    move: chess.Move,
-    halfmove: int,
-    time_per_move: float = 0.15,
-    stockfish_depth: Optional[int] = None,
-    prev_multipv: Optional[List[chess.engine.InfoDict]] = None,
-) -> Tuple[Optional[AnalyzedMove], List[chess.engine.InfoDict]]:
-    moving_color = board.turn
-    color_str = "white" if moving_color == chess.WHITE else "black"
-    fen_before = board.fen()
-
-    # TF 판정
-    is_forced = False
-    try:
-        legal_moves = list(board.legal_moves)
-        if len(legal_moves) == 1:
-            is_forced = True
-        elif board.is_check() and len(legal_moves) <= 3:
-            def _opp_mate_in_one(mv: chess.Move) -> bool:
-                board.push(mv)
-                try:
-                    for reply in list(board.legal_moves):
-                        board.push(reply)
-                        try:
-                            if board.is_checkmate():
-                                return True
-                        finally:
-                            board.pop()
-                    return False
-                finally:
-                    board.pop()
-            safe = [mv for mv in legal_moves if not _opp_mate_in_one(mv)]
-            if len(safe) == 1 and safe[0] == move:
-                is_forced = True
-    except Exception:
-        is_forced = False
-
-    # Before 평가
-    if prev_multipv:
-        before_pv = prev_multipv
+def _refinement_priority(preview: AnalyzedMove) -> tuple[int, int]:
+    """Dispatch expensive search routes first; publish results in PGN order."""
+    quality = _preview_quality(preview)
+    tier = quality.tier if quality else None
+    if tier is None or tier == MoveTier.T4:
+        cost = 10
     else:
-        init_limit = chess.engine.Limit(depth=10, time=time_per_move)
-        before_pv = engine.analyse(board, init_limit, multipv=3)
-
-    cp_before: Optional[int] = None
-    try:
-        cp_before = before_pv[0]["score"].pov(moving_color).score(mate_score=MATE_SCORE)
-    except Exception:
-        pass
-
-    is_garbage_time = cp_before is not None and abs(cp_before) >= 700
-
-    target_depth = stockfish_depth
-    if target_depth is not None:
-        if is_forced:
-            target_depth = min(10, target_depth)
-        elif is_garbage_time:
-            target_depth = max(12, target_depth - 6)
-
-    # 방금 둔 수가 잡은 기물(교환된 기물) 가치 (Captured piece detection)
-    captured_piece = board.piece_at(move.to_square)
-    captured_value = 0
-    if captured_piece:
-        values_map = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9}
-        captured_value = values_map.get(captured_piece.piece_type, 0)
-    elif board.is_en_passant(move):
-        captured_value = 1
-
-    limit = chess.engine.Limit(depth=target_depth, time=time_per_move)
-
-    user_san = board.san(move)
-    user_uci = move.uci()
-
-    board.push(move)
-    fen_after = board.fen()
-    epd_after = " ".join(fen_after.split()[:4])
-
-    # TH 판정
-    is_th = False
-    try:
-        if opening_db.is_loaded():
-            entry = opening_db.get_entry_by_epd(epd_after)
-            if entry:
-                is_th = True
-    except Exception:
-        pass
-
-    if is_th and not is_forced:
-        th_limit = chess.engine.Limit(depth=8, time=0.03)
-        after_pv = engine.analyse(board, th_limit, multipv=3)
-    else:
-        if target_depth and target_depth >= 14:
-            exact_info = engine.analyse(board, limit)
-            shallow_time = time_per_move * 0.7 if time_per_move is not None else None
-            shallow_limit = chess.engine.Limit(depth=target_depth - 4, time=shallow_time)
-            after_pv = engine.analyse(board, shallow_limit, multipv=3)
-            if after_pv and "score" in exact_info:
-                after_pv[0]["score"] = exact_info["score"]
+        saturated = _wdl_saturated(preview.top_moves[0].expected_score)
+        loss = preview.expected_score_loss or 0
+        if tier == MoveTier.T2:
+            gap = _leading_cp_gap(preview.top_moves)
+            if saturated:
+                cost = 12 if preview.played.rank != 1 else 6 if gap is None or gap < 80 else 2
+            else:
+                cost = 1 if preview.played.rank == 1 else 3
+        elif tier == MoveTier.T3:
+            cost = 9 if saturated else 3
+        elif tier == MoveTier.T5:
+            cost = 6 if saturated or loss >= 0.16 else 4
         else:
-            after_pv = engine.analyse(board, limit, multipv=3)
-
-    is_sacrifice, sacrifice_value = _detect_sacrifice_on_best_reply(
-        board, move, moving_color,
-        after_pv if isinstance(after_pv, list) else [],
-        captured_value,
-    )
-
-    cp_after: Optional[int] = None
-    try:
-        cp_after = after_pv[0]["score"].pov(moving_color).score(mate_score=MATE_SCORE)
-    except Exception:
-        pass
-
-    board.pop()
-
-    cp_loss     = max(0, (cp_before or 0) - (cp_after or 0))
-    wpl_before  = _cp_to_win_pct(cp_before)
-    wpl_after   = _cp_to_win_pct(cp_after)
-    wpl_loss    = max(0.0, wpl_before - wpl_after)
-
-    # 순위 및 유일 최선 판정
-    top_moves_raw: List[Tuple[str, str, int, int]] = []
-    for rank, pv_info in enumerate(before_pv, 1):
-        try:
-            score = pv_info["score"].pov(moving_color).score(mate_score=MATE_SCORE)
-            if "pv" in pv_info and pv_info["pv"]:
-                mv = pv_info["pv"][0]
-                top_moves_raw.append((mv.uci(), board.san(mv), score, rank))
-        except Exception:
-            continue
-
-    user_rank    = 0
-    is_only_best = False
-    best_gap_cp  = 0
-
-    if top_moves_raw:
-        best_cp = top_moves_raw[0][2]
-        for uci, san, cp, rank in top_moves_raw:
-            if uci == user_uci:
-                user_rank = rank
-                break
-        if len(top_moves_raw) >= 2:
-            second_cp    = top_moves_raw[1][2]
-            best_gap_cp  = best_cp - second_cp
-            if best_gap_cp >= ONLY_BEST_MARGIN_CP and user_rank == 1:
-                is_only_best = True
-        elif len(top_moves_raw) == 1 and user_rank == 1:
-            is_only_best = True
-
-    cp_swing    = (cp_after or 0) - (cp_before or 0)
-    is_decisive = _is_decisive_swing(cp_before, cp_after)
-
-    tier = _determine_tier(cp_loss, wpl_loss, user_rank, is_only_best)
-    if is_th:
-        tier = MoveTier.TH
-    if is_forced:
-        tier = MoveTier.TF
-
-    top_moves_info = [
-        {"uci": uci, "san": san, "cp": cp, "rank": rank}
-        for uci, san, cp, rank in top_moves_raw[:3]
-    ]
-
-    board.push(move)
-
-    return AnalyzedMove(
-        halfmove=halfmove,
-        move_number=halfmove // 2 + 1,
-        color=color_str,
-        san=user_san,
-        uci=user_uci,
-        fen_before=fen_before,
-        fen_after=fen_after,
-        cp_before=cp_before,
-        cp_after=cp_after,
-        cp_loss=cp_loss,
-        win_pct_before=round(wpl_before, 2),
-        win_pct_after=round(wpl_after, 2),
-        win_pct_loss=round(wpl_loss, 2),
-        tier=tier,
-        top_moves=top_moves_info,
-        user_move_rank=user_rank,
-        is_only_best=is_only_best,
-        best_gap_cp=best_gap_cp,
-        cp_swing=cp_swing,
-        is_decisive=is_decisive,
-        is_sacrifice=is_sacrifice,
-        sacrifice_value=sacrifice_value,
-    ), after_pv
+            cost = 5 if loss < 0.6 else 2
+    # A shallow completed preview under the same node cap suggests a costly root.
+    return cost, -(preview.played.depth if preview.played else 0)
 
 
-def _analyzed_move_to_dict(m: AnalyzedMove) -> dict:
-    return {
-        "halfmove":       m.halfmove,
-        "move_number":    m.move_number,
-        "color":          m.color,
-        "san":            m.san,
-        "uci":            m.uci,
-        "fen_before":     m.fen_before,
-        "fen_after":      m.fen_after,
-        "cp_before":      m.cp_before,
-        "cp_after":       m.cp_after,
-        "cp_loss":        m.cp_loss,
-        "win_pct_before": m.win_pct_before,
-        "win_pct_after":  m.win_pct_after,
-        "win_pct_loss":   m.win_pct_loss,
-        "tier":           m.tier.value,
-        "top_moves":      m.top_moves,
-        "user_move_rank": m.user_move_rank,
-        "is_only_best":   m.is_only_best,
-        "best_gap_cp":    m.best_gap_cp,
-        "cp_swing":       m.cp_swing,
-        "is_decisive":    m.is_decisive,
-        "is_sacrifice":   m.is_sacrifice,
-        "sacrifice_value":m.sacrifice_value,
-    }
+def _preview_quality(preview: AnalyzedMove) -> _Quality | None:
+    if preview.tier is None or preview.played is None or not preview.top_moves:
+        return None
+    best = preview.top_moves[0]
+    return _assess_scores(best.score, preview.played.score, best.expected_score, preview.played.expected_score)
 
 
-# ── 스트리밍 분석 ──────────────────────────────────────────────────────────
+def _uses_review_neighbors(preview: AnalyzedMove) -> bool:
+    quality = _preview_quality(preview)
+    if quality is None:
+        return False
+    return ((quality.tier == MoveTier.T6 and quality.expected_loss >= 0.35)
+            or (quality.tier in (MoveTier.T2, MoveTier.T3)
+                and _wdl_saturated(preview.top_moves[0].expected_score)))
+
 
 def analyze_game_streaming(
     pgn_str: str,
     game_id: str = "",
-    stockfish_depth: Optional[int] = None,
-    on_init: Optional[Callable] = None,
-    on_move: Optional[Callable] = None,
-    cancel_event: Optional[threading.Event] = None,
-) -> Optional[BothPlayersAnalysisResult]:
-    time_per_move = 0.15 if not stockfish_depth else None
-
+    stockfish_depth: int = DEFAULT_REVIEW_DEPTH,
+    on_init: Callable[[dict], None] | None = None,
+    on_phase: Callable[[ReviewPhase, int], None] | None = None,
+    on_move: Callable[[dict], None] | None = None,
+    on_preview: Callable[[BothPlayersAnalysisResult], None] | None = None,
+    cancel_event: threading.Event | None = None,
+    engine_pool: ReviewEnginePool | None = None,
+) -> BothPlayersAnalysisResult | None:
+    if stockfish_depth not in REVIEW_DEPTHS:
+        raise ValueError("Unsupported review depth")
+    if not pgn_str.strip() or len(pgn_str) > MAX_PGN_LENGTH:
+        raise ValueError("Invalid PGN length")
     game = chess.pgn.read_game(io.StringIO(pgn_str))
-    if game is None:
-        logger.warning("Invalid PGN")
+    if game is None or game.errors:
+        raise ValueError("Invalid PGN")
+    starting_board = game.board()
+    if starting_board.uci_variant != "chess" or starting_board.chess960 or not starting_board.is_valid():
+        raise ValueError("Only valid standard chess games are supported")
+    moves = list(game.mainline_moves())
+    if not moves or len(moves) > MAX_GAME_PLIES:
+        raise ValueError("PGN must contain between 1 and 600 halfmoves")
+    opening = _opening_info(game)
+    white = game.headers.get("White", "White")
+    black = game.headers.get("Black", "Black")
+    stop = cancel_event if cancel_event is not None else threading.Event()
+    if stop.is_set():
         return None
-
-    white_player = game.headers.get("White", "White")
-    black_player = game.headers.get("Black", "Black")
-    opening_info = _compute_opening_theory(pgn_str)
-
-    total_moves = 0
-    tmp_node = game
-    while tmp_node.variations:
-        total_moves += 1
-        tmp_node = tmp_node.variations[0]
-
     if on_init:
-        on_init({
-            "total_moves":  total_moves,
-            "white_player": white_player,
-            "black_player": black_player,
-            "opening":      opening_info or {},
-        })
+        on_init({"total_moves": len(moves), "white_player": white, "black_player": black,
+                 "opening": opening, "depth": stockfish_depth, "preview_depth": PREVIEW_DEPTH})
 
-    white_moves: List[AnalyzedMove] = []
-    black_moves: List[AnalyzedMove] = []
-
-    try:
-        with chess.engine.SimpleEngine.popen_uci(STOCKFISH_PATH) as engine:
-            engine.configure({
-                "Threads": settings.STOCKFISH_THREADS,
-                "Hash":    settings.STOCKFISH_HASH_MB,
-            })
-
-            board    = game.board()
-            node     = game
-            halfmove = 0
-            prev_multipv: Optional[List[chess.engine.InfoDict]] = None
-
-            while node.variations:
-                if cancel_event is not None and cancel_event.is_set():
-                    logger.info("[Game Analysis] cancel_event set; stopping")
-                    return None
-
-                next_node    = node.variations[0]
-                move         = next_node.move
-                moving_color = board.turn
-
-                analyzed, prev_multipv = _analyze_single_move_with_fen(
-                    engine, board, move, halfmove,
-                    time_per_move, stockfish_depth,
-                    prev_multipv=prev_multipv,
-                )
-
-                if analyzed:
-                    if moving_color == chess.WHITE:
-                        white_moves.append(analyzed)
-                    else:
-                        black_moves.append(analyzed)
-                    if on_move:
-                        on_move(_analyzed_move_to_dict(analyzed))
-
-                node     = next_node
-                halfmove += 1
-
-    except FileNotFoundError:
-        logger.error(f"Stockfish not found: {STOCKFISH_PATH}")
-        return None
-    except Exception as exc:
-        logger.exception(f"Game analysis error: {exc}")
-        raise
-
-    # T1 승격 (게임 종료 후 일괄 처리)
-    promoted_list = _promote_t2_to_t1(white_moves, black_moves)
-    if on_move:
-        for promoted in promoted_list:
-            on_move(_analyzed_move_to_dict(promoted))
-
-    white_analysis = PlayerAnalysisResult(
-        username=white_player, color="white",
-        total_moves=len(white_moves), analyzed_moves=white_moves,
-    )
-    black_analysis = PlayerAnalysisResult(
-        username=black_player, color="black",
-        total_moves=len(black_moves), analyzed_moves=black_moves,
-    )
-
-    return BothPlayersAnalysisResult(
-        game_id=game_id,
-        white_player=white_player,
-        black_player=black_player,
-        white_analysis=white_analysis,
-        black_analysis=black_analysis,
-        opening=opening_info or {},
-    )
-
-
-# ── 동기 단일 게임 분석 ────────────────────────────────────────────────────
-
-def analyze_single_game_sync(
-    pgn_str: str,
-    username: str,
-    game_id: str = "",
-    time_per_move: float = 0.15,
-    time_per_multi: float = 0.10,
-) -> Optional[GameAnalysisResult]:
-    game = chess.pgn.read_game(io.StringIO(pgn_str))
-    if game is None:
-        logger.warning("Invalid PGN")
-        return None
-
-    white_player = game.headers.get("White", "").lower()
-    black_player = game.headers.get("Black", "").lower()
-    uname = username.lower()
-
-    if uname == white_player:
-        target_color, user_color = chess.WHITE, "white"
-    elif uname == black_player:
-        target_color, user_color = chess.BLACK, "black"
-    elif uname in white_player or white_player in uname:
-        target_color, user_color = chess.WHITE, "white"
-    elif uname in black_player or black_player in uname:
-        target_color, user_color = chess.BLACK, "black"
+    # Each root retains its complete move history (repetition/draw legality).
+    # Tasks reset their game token, so scheduling order and engine assignment
+    # cannot affect a one-thread search's result.
+    roots = []
+    board = starting_board.copy()
+    for move in moves:
+        roots.append(board.copy())
+        board.push(move)
+    threads, hash_mb = settings.STOCKFISH_THREADS, settings.STOCKFISH_HASH_MB
+    capacity = min(settings.STOCKFISH_REVIEW_WORKERS, max(1, (os.cpu_count() or 1) // threads))
+    workers = min(len(moves), capacity)
+    local = threading.local()
+    engines: list[ReviewEngine] = []
+    engine_lock = threading.Lock()
+    preview_moves: list[AnalyzedMove] = []
+    max_nodes = settings.STOCKFISH_REVIEW_MAX_NODES
+    book_plies = opening.get("th_plies", 0)
+    if engine_pool is not None:
+        pool_key = review_engine_key(STOCKFISH_PATH, threads, hash_mb, capacity)
+        borrowed = engine_pool.take(pool_key, workers)
     else:
-        logger.warning(f"User '{username}' not found in game ({white_player} vs {black_player})")
-        return None
+        pool_key = None
+        borrowed = []
+    reusable = False
+    network_dir: tempfile.TemporaryDirectory | None = None
+    spawn_kwargs = {}
 
-    analyzed_moves: List[AnalyzedMove] = []
+    def initialize_engine() -> None:
+        with engine_lock:
+            engine = borrowed.pop() if borrowed else None
+        if engine is None:
+            engine = ReviewEngine.popen_uci(STOCKFISH_PATH, **spawn_kwargs)
+            try:
+                if "UCI_ShowWDL" not in engine.options:
+                    raise ValueError("Stockfish with UCI_ShowWDL support is required")
+                engine.configure({"Threads": threads, "Hash": hash_mb, "UCI_ShowWDL": True})
+            except BaseException:
+                engine.close()
+                raise
+        with engine_lock:
+            engines.append(engine)
+        local.engine = engine
 
     try:
-        with chess.engine.SimpleEngine.popen_uci(STOCKFISH_PATH) as engine:
-            board    = game.board()
-            node     = game
-            halfmove = 0
+        if len(borrowed) < workers and sys.platform == "darwin" and os.uname().machine == "arm64":
+            # Share immutable networks only among newly created engines in this
+            # review. Borrowed processes already hold their read-only mappings.
+            network_dir = tempfile.TemporaryDirectory(prefix="foresight-stockfish-")
+            spawn_kwargs["env"] = {**os.environ, "SF_SHARED_NETWORK_DIR": network_dir.name}
+        executor = ThreadPoolExecutor(max_workers=workers, initializer=initialize_engine)
+        try:
+            for phase, depth in (("preview", PREVIEW_DEPTH), ("refining", stockfish_depth)):
+                if stop.is_set():
+                    return None
+                if on_phase:
+                    on_phase(phase, depth)
+                limit = _search_limit(depth, max_nodes)
+                white_moves: list[AnalyzedMove] = []
+                black_moves: list[AnalyzedMove] = []
+                recent_insights: dict[str, AnalyzedMove] = {}
 
-            while node.variations:
-                next_node    = node.variations[0]
-                move         = next_node.move
-                moving_color = board.turn
+                def analyze(halfmove: int) -> AnalyzedMove | None:
+                    if stop.is_set():
+                        return None
+                    prior = preview_moves[halfmove] if phase == "refining" else None
+                    if prior is not None and prior.tier in (MoveGrade.THEORY, MoveGrade.FORCED):
+                        return prior
+                    neighbors = (None, None)
+                    if (prior is not None and depth == DEFAULT_REVIEW_DEPTH
+                            and _uses_review_neighbors(prior)):
+                        neighbors = (preview_moves[halfmove - 1] if halfmove else None,
+                                     preview_moves[halfmove + 1] if halfmove + 1 < len(moves) else None)
+                    root = roots[halfmove]
+                    analyzed = _analyze_move(
+                        local.engine, root, moves[halfmove], halfmove, limit, halfmove < book_plies, object(),
+                        refinement_max_nodes=max_nodes if phase == "refining" else None, preview=prior,
+                        preview_neighbors=neighbors,
+                    )
+                    root.pop()
+                    return analyzed
 
-                if moving_color == target_color:
-                    # TF 판정
-                    try:
-                        lm = list(board.legal_moves)
-                        is_forced = len(lm) == 1
-                    except Exception:
-                        is_forced = False
-
-                    info_before = engine.analyse(board, chess.engine.Limit(time=time_per_move))
-                    cp_before   = _get_score_pov(info_before, moving_color)
-                    user_san    = board.san(move)
-                    user_uci    = move.uci()
-
-                    board.push(move)
-                    info_after = engine.analyse(board, chess.engine.Limit(time=time_per_move))
-                    cp_after   = _get_score_pov(info_after, moving_color)
-
-                    cp_loss  = max(0, (cp_before or 0) - (cp_after or 0))
-                    wpl_b    = _cp_to_win_pct(cp_before)
-                    wpl_a    = _cp_to_win_pct(cp_after)
-                    wpl_loss = max(0.0, wpl_b - wpl_a)
-
-                    board.pop()
-                    top_moves_raw = _get_top_moves(engine, board, moving_color, time_per_multi, top_n=5)
-                    board.push(move)
-
-                    user_rank    = 0
-                    is_only_best = False
-                    best_gap_cp  = 0
-
-                    if top_moves_raw:
-                        best_cp = top_moves_raw[0][2]
-                        for uci, san, cp, rank in top_moves_raw:
-                            if uci == user_uci:
-                                user_rank = rank
-                                break
-                        if len(top_moves_raw) >= 2:
-                            second_cp   = top_moves_raw[1][2]
-                            best_gap_cp = best_cp - second_cp
-                            if best_gap_cp >= ONLY_BEST_MARGIN_CP and user_rank == 1:
-                                is_only_best = True
-                        elif len(top_moves_raw) == 1 and user_rank == 1:
-                            is_only_best = True
-
-                    cp_swing    = (cp_after or 0) - (cp_before or 0)
-                    is_decisive = _is_decisive_swing(cp_before, cp_after)
-                    tier        = _determine_tier(cp_loss, wpl_loss, user_rank, is_only_best)
-                    if is_forced:
-                        tier = MoveTier.TF
-
-                    top_moves_info = [
-                        {"uci": uci, "san": san, "cp": cp, "rank": rank}
-                        for uci, san, cp, rank in top_moves_raw[:5]
-                    ]
-
-                    analyzed_moves.append(AnalyzedMove(
-                        halfmove=halfmove,
-                        move_number=halfmove // 2 + 1,
-                        color="white" if moving_color == chess.WHITE else "black",
-                        san=user_san, uci=user_uci,
-                        cp_before=cp_before, cp_after=cp_after, cp_loss=cp_loss,
-                        win_pct_before=round(wpl_b, 2),
-                        win_pct_after=round(wpl_a, 2),
-                        win_pct_loss=round(wpl_loss, 2),
-                        tier=tier,
-                        top_moves=top_moves_info,
-                        user_move_rank=user_rank,
-                        is_only_best=is_only_best,
-                        best_gap_cp=best_gap_cp,
-                        cp_swing=cp_swing,
-                        is_decisive=is_decisive,
-                    ))
+                if phase == "preview":
+                    results = executor.map(analyze, range(len(moves)))
                 else:
-                    board.push(move)
-
-                node     = next_node
-                halfmove += 1
-
-    except FileNotFoundError:
-        logger.error(f"Stockfish not found: {STOCKFISH_PATH}")
-        return None
-    except Exception as exc:
-        logger.exception(f"Game analysis error: {exc}")
-        return None
-
-    # T1 승격
-    _promote_t2_to_t1(analyzed_moves, [])
-
-    return GameAnalysisResult(
-        game_id=game_id,
-        username=username,
-        user_color=user_color,
-        total_moves=len(analyzed_moves),
-        analyzed_moves=analyzed_moves,
-    )
+                    # Start the first unfinished root in play order to expose
+                    # progress, then front-load expensive routes to reduce the tail.
+                    # Fixed preview results do not occupy an engine task.
+                    indices = [i for i, prior in enumerate(preview_moves) if prior.tier not in (MoveGrade.THEORY, MoveGrade.FORCED)]
+                    order = indices[:1] + sorted(indices[1:], key=lambda i: _refinement_priority(preview_moves[i]), reverse=True)
+                    futures = {i: executor.submit(analyze, i) for i in order}
+                    results = (futures[i].result() if i in futures else prior for i, prior in enumerate(preview_moves))
+                for analyzed in results:
+                    if stop.is_set() or analyzed is None:
+                        return None
+                    analyzed = _attribute_insight(analyzed, recent_insights, moves)
+                    if phase == "preview":
+                        preview_moves.append(analyzed)
+                    (white_moves if analyzed.color == "white" else black_moves).append(analyzed)
+                    if on_move:
+                        on_move(analyzed.to_dict())
+                if stop.is_set():
+                    return None
+                budget = limit.nodes if phase == "preview" else _precision_limit(depth, max_nodes).nodes
+                result = BothPlayersAnalysisResult(game_id, depth,
+                    PlayerAnalysisResult(white, "white", white_moves),
+                    PlayerAnalysisResult(black, "black", black_moves), opening, engines[0].id.get("name", "Stockfish"), int(budget))
+                if phase == "preview":
+                    if on_preview:
+                        on_preview(result)
+                else:
+                    reusable = True
+                    return result
+        except BaseException:
+            stop.set()
+            raise
+        finally:
+            executor.shutdown(wait=True, cancel_futures=True)
+    finally:
+        try:
+            engines.extend(borrowed)
+            if reusable and not stop.is_set() and engine_pool is not None:
+                assert pool_key is not None
+                engine_pool.release(pool_key, engines, capacity)
+            else:
+                for engine in engines:
+                    engine.close()
+        finally:
+            if network_dir is not None:
+                network_dir.cleanup()
+    return None

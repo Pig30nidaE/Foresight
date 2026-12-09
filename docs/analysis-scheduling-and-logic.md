@@ -1,184 +1,136 @@
-# 분석 스케줄링 및 분석 로직 상세
+# 개별 게임 리뷰
 
-Foresight **개별 게임 분석**의 **요청 스케줄링**(동시성·캐시·SSE)과 **Stockfish 기반 분석 로직**을 코드 기준으로 정리한 문서입니다.
+개별 완성 대국의 **Game Review**를 제공한다. 개인별 이력 학습과 자유 분석은 별도 기능이다. 리뷰는 로그인 계정에 무료로 제공하며, 분석 티켓이나 게시판 참여 조건이 없다.
 
-> 현재 분석 API는 **SSE `POST /api/v1/game-analysis/game/stream`** 입니다.
+## 요청과 진행 상태
 
----
+`POST /api/v1/game-analysis/game/stream` (`text/event-stream`)
 
-## 1. 엔드포인트와 파일 맵
+| 필드 | 의미 |
+|---|---|
+| `pgn` | 표준 체스 PGN, 최대 200,000자 및 600반수 |
+| `game_id` | 대국 식별자, 최대 120자 |
+| `stockfish_depth` | 정밀 탐색 목표 깊이 12, 18, 24 (기본 12) |
 
-| 구분 | 내용 |
-|------|------|
-| HTTP | `POST /api/v1/game-analysis/game/stream` |
-| 응답 | `text/event-stream` (SSE) |
-| 라우트·스케줄링·캐시 | [`backend/app/api/routes/game_analysis.py`](../backend/app/api/routes/game_analysis.py) |
-| 분석 알고리즘 | [`backend/app/ml/game_analyzer.py`](../backend/app/ml/game_analyzer.py) |
-| 프론트 스트림 소비 | [`frontend/src/shared/lib/api.ts`](../frontend/src/shared/lib/api.ts) — `streamGameAnalysis` |
-| UI 상태·진행률 | [`frontend/src/features/dashboard/components/GameHistorySection.tsx`](../frontend/src/features/dashboard/components/GameHistorySection.tsx) — `useAnalysisStream` |
-| SSE 이벤트 타입 | [`frontend/src/shared/types/index.ts`](../frontend/src/shared/types/index.ts) — `AnalysisSSEEvent` |
-
-라우터 등록: [`backend/app/main.py`](../backend/app/main.py) — `prefix="/api/v1/game-analysis"`.
-
----
-
-## 2. SSE 이벤트 스펙
-
-클라이언트는 `data: {JSON}\n\n` 라인을 파싱합니다.
-
-| `type` | 의미 | 비고 |
-|--------|------|------|
-| `queued` | 대기 상태 알림 | 캐시 히트 시에도 동일하게 먼저 전송 |
-| `init` | PGN 파싱·총 수·플레이어·오프닝 메타 | `total_moves`, `white_player`, `black_player`, `opening` |
-| `move` | 반수 1개 분석 완료 | `data`에 `AnalyzedMove`와 동일 필드 (JSON) |
-| `complete` | 전체 종료 + 요약 | `white` / `black`: `accuracy`, `tier_counts`, `tier_percentages`, `avg_cp_loss`, `total_moves`, `username`, `color` 등 |
-| `error` | 실패 | `message` |
-
-Keepalive: 이벤트가 0.5초 동안 없으면 `: keepalive\n\n` 전송.
-
-응답 헤더: `Cache-Control: no-cache`, `X-Accel-Buffering: no`, `Connection: keep-alive` (Nginx 버퍼링 완화).
-
----
-
-## 3. 백엔드 스케줄링 상세
-
-### 3.1 요청 처리 순서
-
-1. **PGN 검증** — 비어 있으면 즉시 `error` 이벤트만 담은 스트림.
-2. **캐시 키** — `_cache_key(game_id, pgn, stockfish_depth)`  
-   - `game_id`가 비어 있으면 `sha1(pgn)[:16]`을 uid로 사용.
-3. **캐시 조회** (`_cache_get`)  
-   - **히트**: Semaphore를 거치지 않고, 저장된 `init` → 모든 `move` → `complete`를 즉시 재생.
-   - **미스**: 아래 4번으로 진행.
-4. **스트림 생성** (`event_generator`)
-   - 즉시 `queued` 전송.
-   - `async with _analysis_semaphore:` 로 **슬롯 획득** (아래 3.2).
-   - `ThreadPoolExecutor`(기본)에서 `_run_analysis` 실행.
-   - 동기 스레드가 `queue.Queue`에 이벤트를 넣고, async 쪽은 `run_in_executor`로 `q.get(timeout=0.5)`를 반복해 SSE로 flush.
-   - `None` 수신 시 루프 종료 후 `future` await.
-
-### 3.2 동시성: `STOCKFISH_CONCURRENT` (선택적 Semaphore)
-
-```python
-# STOCKFISH_CONCURRENT > 0 일 때만 asyncio.Semaphore 사용. 0(기본)이면 세마포어 없음.
+```mermaid
+flowchart TD
+    Q[queued] --> I[init]
+    I --> P[phase preview · depth 8]
+    P --> M[move × N]
+    M --> V[preview_complete]
+    V --> R[phase refining]
+    R --> D[move × N]
+    D --> C[complete]
+    I --> E[error]
+    R --> E
 ```
 
-- **의미**: **레플리카(프로세스)당** 동시 Stockfish 분석 상한을 둘지 여부.
-  - **0(기본)**: 앱 레벨에서 유저끼리 **서로 끝날 때까지 기다리지 않음** — 요청마다 즉시 `_run_analysis` 스레드가 돈다. 같은 1 vCPU 박스에 여러 분석이 겹치면 CPU는 공유되어 각각 느려질 수 있음.
-  - **1 이상**: 그 개수만큼만 병렬, 나머지는 `async with` 에서 대기 (저사양 단일 인스턴스 보호).
-- **캐시 히트**는 Semaphore를 사용하지 않음 (즉시 재생).
-- **Azure Container Apps**: `STOCKFISH_CONCURRENT=0` 이면 **HTTP 스케일·max replicas**로 사용자를 여러 레플리카에 나누는 것이 “독립 실행”에 가깝다.
-- **운영 영향**
-  - CPU·메모리 보호에 유리.
-  - 동시 요청이 많으면 나머지는 `queued` 이후 **슬롯이 날 때까지 대기** (asyncio 세마포어 대기 큐 순서, 일반적으로 선입선출에 가깝음).
-  - **깊은 depth·긴 대국**이 먼저 슬롯을 잡으면 뒤쪽 사용자의 **분석 시작 시각**이 크게 밀릴 수 있음 (head-of-line blocking). depth·예상 시간 기준 우선순위 큐는 **현재 없음**.
+- 각 단계의 `move`는 `halfmove`(0부터 시작)로 식별된다. 프론트는 단계가 바뀌면 진행률 및 수별 수집 버퍼를 초기화한다.
+- `preview_complete`는 빠른 분석의 전체 결과다. 리뷰 화면에서 탐색할 수 있으나 잠정 결과로 명시한다. 정밀 분석이 끝나면 일괄 교체한다. 잠정 결과는 완료 이력으로 저장하지 않는다.
+- 캐시 적중 시 `queued → init → phase refining → move × N → complete`로 최종 결과만 재생한다.
+- `init`은 총 반수, 플레이어, 오프닝, 목표 깊이를 알린다. 각 단계의 완료 이벤트는 양측 요약 통계, 목표 깊이, 실제 엔진 이름, WDL/정책 버전 및 노드 예산을 반환한다.
+- 서버 대기 중에도 0.5초 간격으로 keepalive를 전송한다. 비정상 종료는 프론트에서 실패로 표시하며 재시도 가능하다.
 
-### 3.3 인메모리 캐시 (SSE 재생용)
+## 분석 정책 (`app/ml/game_analyzer.py`)
 
-| 항목 | 값 |
-|------|-----|
-| 구조 | `OrderedDict[(uid, depth), _StreamCacheEntry]` |
-| 엔트리 | `init_event`, `move_events[]`, `complete_event`, 타임스탬프 |
-| TTL | `_CACHE_TTL_SEC = 3600` (1시간) |
-| 최대 개수 | `_CACHE_MAXSIZE = 50` (LRU: 초과 시 가장 오래된 항목 제거) |
-| 동기화 | `_cache_lock` (`threading.Lock`) — executor 스레드의 `_cache_set`과 async 경로의 `_cache_get` 모두 보호 |
+`review-v17`은 v14의 국면별 완전한 대국 이력, 독립 게임 토큰 및 정확도 공식을 유지하며 공개 등급에 전술적 결과, 물질 투자 및 같은 수순의 발견과 실행을 반영한다. WDL에 민감하거나 CP·Mate 비교가 불확실한 국면에서는 전체 합법수의 발견과 같은 깊이의 후보 쌍 비교를 각각 독립적으로 수행한다. 강하게 포화된 국면의 기존 자연 종료된 전체 합법수 검색은 같은 국면의 후속 후보 쌍에 해시를 재사용할 수 있다. 조기 종료된 검색의 상태나 다른 국면의 해시는 재사용하지 않는다. 단계별 수 이벤트는 기보 순서로 반환한다. T2~T6은 검색 안정성 확인에만 쓰는 내부 구간이며 공개 등급과 분리한다.
 
-**저장 시점**: `_run_analysis`에서 Stockfish 분석이 성공하고 `complete` 이벤트를 큐에 넣은 뒤, 동일 내용을 `_cache_set`으로 저장. **실패 시 캐시하지 않음**.
+1. 기보 및 수의 합법성을 검증하고 빠른 단계에서 최대 3개 후보를 탐색한다. 정밀 단계에서는 빠른 후보를 활용하되 필요한 경우 전체 합법수에서 단일 PV로 최선수를 새로 발견한다.
+2. UCI 스트림에서 모든 후보가 같은 깊이에 도달하여 bound가 없는 완료 반복만 비교한다. 실제 수가 후보 밖이면 같은 루트에서 실제 수와 발견한 최선수를 비교한다. 큰 실수는 충분히 우월한 합법 대안 하나로도 확인할 수 있지만, 그 쌍을 전체 합법수 순위로 취급하지 않는다.
+3. CP, Mate, 깊이, WDL, PV(UCI 및 SAN)를 각각 보존한다. `played`는 실제 수의 평가이며 `top_moves`는 해당 비교에서 확인된 추천 수순이다. 모든 평가는 수를 둔 색의 관점이다.
+4. WDL은 Stockfish의 `UCI_ShowWDL`로 얻은 실제 엔진 탐색 결과를 사용한다. 해당 옵션을 지원하는 엔진이 필요하다. 기대점수는 `P(win) + 0.5 × P(draw)`이고 보드 그래프에서는 백 관점으로 변환한다. 실제 플레이어의 레이팅별 승률 예측이 아니다.
+5. 기본 Depth 12에서는 실제 수와 빠른 최선수 중 하나라도 기대점수가 0.5%~99.5%의 내부 범위에 있거나 CP·Mate 혼합, 판정 불가 또는 포화 T2의 상위 두 수 CP 차이가 20 이하이면 독립 정밀 검증한다. WDL 민감 국면의 전체 합법수 발견은 최대 900,000노드로 시작할 수 있으나, 빠른 대안과 다른 근소한 판정, 포화 CP 동률 및 Mate 혼합은 처음부터 전체 정밀 상한을 사용한다. 발견 단축에는 빠른 최선수와 연속 네 완료 반복의 일치 및 CP 변동폭 35·기대점수 변동폭 2.5%p 이하를 요구한다(최소 Depth 16, 실제 수가 빠른 최선수이고 CP 차이 40 이상인 경우 14). 실제 수가 발견한 최선수가 아니면 독립적으로 초기화한 두 후보의 정확한 완료 반복을 정밀 상한(기본 1,200,000노드·D22)까지 비교한다. 단축 발견의 대안이 근소한 차이·불안정한 비교를 만들거나 빠른 다른 대안을 뒤집으면 전체 상한의 독립 발견으로 재검증한다. 두 점수가 모두 강하게 포화된 경우에만 기존 단축 경로를 유지하며 그 결과가 포화에서 벗어나거나 비교 불가하면 독립 정밀 검증한다. 유일한 좋은 수와 희생수 판정에는 제한 없는 대안 탐색이 필요하다. 더 높은 목표 깊이에는 기존 독립 추가 탐색을 적용하고 비교 불가 시 판정을 보류한다. `refined`는 별도 정밀 검증을 수행한 수를 포함한다.
+6. 합법수가 하나뿐이면 강제수, 알려진 오프닝의 연속 국면에 한해 이론수로 분류한다. 정밀 단계에서는 이미 판정된 이론수·강제수의 빠른 탐색 결과를 재사용한다. 그 외에는 아래의 수 분류를 적용한다.
+7. 실제 수가 즉시 체크메이트라면 이미 확정된 최선수이므로 추가 검색하지 않는다.
 
-**한계**: 프로세스 로컬 캐시이므로 **워커/인스턴스가 여러 개**이면 인스턴스마다 별도 캐시. 스티키 세션이 없으면 히트율이 낮아질 수 있음.
+강하게 포화된 국면에 남아 있는 기존 단축 경로에서만 아래의 빠른 근거를 적용한다. 기본 Depth 12의 WDL 포화 T2에서 빠른 검색과 현재 전체 합법수 검색 모두 실제 수를 최선수로 선택한 경우, 연속 3~4개 완료 반복의 최선수·WDL 포화 방향·CP 변동을 확인한다. 빠른 상위 두 수의 CP 차이에 따라 최소 Depth 14(40CP 이상), 15(25CP 이상), 17(그 미만 또는 차이를 계산할 수 없는 경우)에서 종료할 수 있다. 차이가 80CP 이상이거나 40CP 이상이면서 이전 실제 수순이 현재 수를 추천한 경우에는 최소 Depth 13부터 검증한다. 이전 추천 응수와 다음 국면의 빠른 CP·WDL 평가가 동시에 일치할 때 또는 연속 여섯 완료 반복에서 최선수·WDL 포화 방향이 동일하고 CP 변동폭이 90 이내인 경우에도 최소 Depth 13의 현재 루트 확인을 요구한다.
 
-### 3.4 `_run_analysis` (워커 스레드)
+실제 수가 빠른 검색의 1위가 아닌 포화 T2에서는 실제 수를 조기에 최선수로 확정하지 않는다. 빠른 추천 대안이 독립 전체 합법수 검색에서도 연속 네 완료 반복에서 안정적이면 Depth 16~18 이후 대안 판정을 단축할 수 있다. 후속 현재 루트 후보 쌍은 T3 경계 내부의 CP 손실과 연속 완료 반복 및 이웃 국면의 근거를 확인한다. 단축 검색 후 결과가 T3가 아니라면 전체 합법수의 독립 상한 검색으로 복귀한다. 포화 T3의 일부 정밀 후보 쌍도 동일한 안정성 근거에서 조기 종료한다. 이웃 국면의 정보는 조기 종료 조건으로만 사용하며 현재 점수나 등급으로 복사하지 않는다. 독립 검색당 노드 상한, 품질 감점 공식 및 T1 판정 조건은 유지한다.
 
-- `on_init` / `on_move` 콜백으로 큐에 이벤트 적재 + `move_events` 버퍼 축적.
-- `analyze_game_streaming(...)` 호출.
-- 성공 시 `complete` 적재 후 `_StreamCacheEntry` 구성 및 `_cache_set`.
-- `finally`: 큐에 `None` (스트림 종료 신호).
+기존 후보를 확인하는 전체 합법수 검색에서 Depth 16 이상, 연속 네 완료 반복의 대안 일치, CP 변동폭 40 이하 및 기대점수 변동폭 3.5%p 이하를 충족하면 발견 단계를 단축할 수 있다. 후보 쌍의 현재·이전 완료 비교가 같은 비T2 등급을 뒷받침하지 않으면 기존 독립 검색으로 복귀하고, 다른 대안이 확인되면 해당 대안과 다시 비교한다. 별도의 독립 전체 합법수 검색에서 Depth 14 이상으로 발견한 대안에는 연속 다섯 완료 반복의 T3 확인을 적용할 수 있다. 최근 세 반복의 CP 손실은 35~100, 기대점수 손실은 1% 이하이고 CP·기대점수의 변동폭이 제한되어야 한다. 독립 발견 점수 또는 빠른 T3 평가의 근거가 함께 맞아야 하며, 단축된 발견 단계 자체는 이 추가 조기 종료의 근거로 쓰지 않는다. 최종 등급과 점수는 여전히 동일 루트의 정확한 완료 후보 쌍에서 계산한다.
 
----
+v11은 기존 전체 합법수 발견을 단축하지 않은 정밀 비교 및 빠른 후보 밖 T4의 독립 발견 이후에 한해 추가 조기 종료를 허용한다. Depth 14 이상의 독립 발견에서 확인한 동일 대안과 현재 후보 쌍의 최선수·CP(25 이내)·기대점수(3.5%p 이내)가 일치하고, Depth 13(T4는 Depth 15) 이상의 연속 세 완료 반복이 같은 T3~T5 등급의 경계 안쪽을 확인해야 한다. 발견 깊이가 20 미만이면 빠른 평가 역시 등급 경계 안쪽이어야 하고 품질 감점·기대점수 및 포화 CP 손실이 함께 가까워야 한다. 단순 근소한 차이(T2), 큰 실수(T6), 단축된 발견 또는 불일치에는 이 단축을 적용하지 않는다. 기존 T2·T6·T1 검증과 검색당 정밀 상한은 유지한다.
 
-## 4. 분석 로직 상세 (`game_analyzer.py`)
+v12에서는 빠른 단계부터 기대점수 손실이 35% 이상인 T6에서 동일 대안의 연속 네 정확한 후보 쌍 비교(최소 Depth 14), 손실 변동폭 5%p 이하, 빠른 대안과 현재 최선 평가의 일치 및 다음 국면의 독립적인 3후보 빠른 평가(또는 강제수)와 실제 수 평가의 일치(CP 65 이내·반대 관점 기대점수 3.5%p 이내)를 요구하여 단축할 수 있다. 다음 국면의 결과가 없거나 일치하지 않으면 기존 깊은 검색을 유지한다. 다음 국면의 평가는 현재 점수나 등급으로 복사하지 않는다.
 
-### 4.1 진입점: `analyze_game_streaming`
+v13은 v12의 독립 탐색 경로, 조기 종료 기준, 노드 상한 및 등급·점수 계산을 그대로 유지한다. 새 정밀 탐색 단축 후보는 등급이 같더라도 실제 기대점수 및 품질 감점의 기준 오차가 증가하는 경우 채택하지 않는다.
 
-- PGN 파싱, 플레이어 이름, `_compute_opening_theory`, **총 반수** 계산 후 `on_init(...)`.
-- `SimpleEngine.popen_uci(STOCKFISH_PATH)` 로 **요청당 Stockfish 프로세스 1개** (context manager 종료 시 종료).
-- `engine.configure({"Threads": 2, "Hash": 256})` — 탐색 병렬화 및 해시 테이블.
-- 메인 루프: PGN의 각 변화를 따라가며 `_analyze_single_move_with_fen` 호출 → `on_move(_analyzed_move_to_dict(...))`.
-- 종료 후 `PlayerAnalysisResult`(백/흑) 및 `BothPlayersAnalysisResult` 생성.
+`app/ml/review_engine.py`는 UCI의 완료·취소·대국 이력 관리를 기존 python-chess에 맡긴다. 탐색 반복은 엔진 이벤트 루프에서 직접 수집하여 반복별 스레드 간 왕복을 없애고, 각 반복의 첫 수는 즉시 검증하되 전체 PV의 합법성 검증과 해석은 최종 선택 시 수행한다. 반환 PV와 SAN, 완료 반복 비교 및 등급 계산의 의미는 유지한다.
 
-`time_per_move` / `time_per_multi`는 스트리밍 경로에서 고정 상수로 전달됨 (depth 미지정 시 시간 제한에 사용).
+### Foresight 수 분류
 
-### 4.2 반수 단위: `_analyze_single_move_with_fen`
+공개 등급은 수의 품질과 국면에 끼친 영향을 표현한다. 기존 T1~T6 코드는 더 이상 리뷰 화면 또는 응답에 사용하지 않는다.
 
-1. **TF(강제수)**: 합법수 1개, 또는 특정 체크 상황에서 안전한 수가 유저 수 하나뿐이면 TF.
-2. **단일 PV 평가 limit**
-   - `stockfish_depth`가 있으면 `Limit(depth=stockfish_depth)` 만 사용 (시간 제한 없음 → 기기 속도와 무관하게 목표 depth까지).
-   - 없으면 `Limit(time=time_per_move)`.
-3. **`cp_before`**: 직전 수의 `info_after`(`prev_info_after`)가 있으면 **재사용**해 `engine.analyse` 1회 절약.
-4. 수 적용 후 **`cp_after`** — `engine.analyse(board_after, limit)`.
-5. `cp_loss`, 승률 손실 등 계산.
-6. **MultiPV** (`_get_top_moves`): 보드를 수 전으로 되돌린 뒤 실행.
-   - `top_n=3`
-   - `multi_depth = max(10, stockfish_depth - 6)` (depth 지정 시), 아니면 시간 제한 모드.
-7. **티어** `_determine_tier` → 브릴리언트 후보 시 T1 상향 → 오프닝 DB 일치 시 TH → TF 최우선.
-8. 반환: `(AnalyzedMove, info_after)` — 다음 반수에서 `prev_info_after`로 전달.
+| ID | 등급 | 기준 |
+|---|---|---|
+| `theory` | 이론수 | 오프닝 DB와 연속 일치 |
+| `forced` | 강제수 | 합법수가 하나 |
+| `insight` | 통찰수 | 결정적 희생 또는 대안이 놓치는 승리·방어를 지키는 비강제 전술적 발견 |
+| `best` | 최선수 | 최선 평가와 동일하거나 CP 차이 ≤ 20, 기대점수 손실 ≤ 1%p |
+| `precise` | 정밀수 | 품질 감점 ≤ 2.5%, 상위 등급 제외 |
+| `solid` | 안정수 | 품질 감점 ≤ 5%, 상위 등급 제외 |
+| `slip` | 부정확수 | 품질 감점 ≤ 12% 또는 경쟁 국면에서 CP 손실 ≥ 80 |
+| `mistake` | 실수 | 품질 감점 > 12% 또는 경쟁 국면에서 CP 손실 ≥ 150 |
+| `collapse` | 치명적 실수 | 승리·방어 가능한 국면을 극단적인 열세 또는 강제 패배로 바꾸는 수 |
+| `null` | 판정 보류 | 신뢰할 수 없는 비교 |
 
-### 4.3 `_get_top_moves`
+통찰수와 치명적 실수는 경기당 개수 제한 또는 강제 배정 없이 국면별 증거로 독립 판정한다.
 
-- `engine.analyse(board, limit, multipv=top_n)`.
-- `limit`은 인자 `depth`가 있으면 depth 전용, 없으면 `time=time_limit`.
+치명적 실수는 다른 감점 등급보다 우선하며, 다음 중 하나를 충족해야 한다.
 
-### 4.4 정확도·통계: `PlayerAnalysisResult.__post_init__`
+- CP 급락에 의한 승패 역전: 최선 기대점수 ≥ 90%, 실제 기대점수 ≤ 20%, 기대점수 손실 ≥ 75%p, CP 손실 ≥ 300, 최선 ≥ +125CP 및 실제 ≤ -100CP.
+- 방어 가능 국면의 극단적인 붕괴: 최선 기대점수 ≥ 45%, 실제 기대점수 ≤ 5%, CP 손실 ≥ 550, 실제 ≤ -450CP.
+- 새 패배 메이트: 기존 최선수가 패배 메이트가 아니며 최선 기대점수 ≥ 35%에서 3수 이내의 패배 메이트에 진입하거나, 최선 기대점수 ≥ 90%에서 패배 메이트에 진입.
+- 확정 승리 메이트를 놓치고 실제 CP ≤ -250 및 기대점수 ≤ 5%가 된 경우.
+- 결정적 전술 허용: 최선 기대점수 ≥ 35%, 실제 기대점수 ≤ 2%, 기대점수 손실 ≥ 35%p, CP 손실 ≥ 150 및 실제 ≤ -200CP이며, 실제 수의 엔진 PV에서 상대의 즉각적 포획·체크로 시작하는 희생 또는 구체적인 기물 획득이 확인되는 경우.
 
-- 티어별 개수·비율, 평균 `cp_loss`.
-- `accuracy = _compute_accuracy(analyzed_moves)` — 주석상 **Lichess식 per-move 조화평균**, **TH(이론수) 제외**.
+승리에서 무승부로 바뀌거나 이미 패배에 가까운 국면에서 평가가 더 악화된 수도 일반 실수로 분류할 수 있다. CP 차이가 80 미만인 경우 WDL의 급격한 변화만으로 일반 실수를 부여하지 않으며 부정확수 이하로 제한한다. 반대로 80CP 이상 손실은 WDL 포화 여부와 무관하게 최소 부정확수다. 기본 Depth 12에서 아직 치명적 실수로 확인되지 않은 명백한 승패 역전 후보(최선 기대점수 ≥ 90%, 실제 ≤ 45%, 기대점수 손실 ≥ 55%p, CP 손실 ≥ 220, 최선 ≥ +125CP·실제 ≤ -50CP)는 독립 상한 D26·2M노드 내에서 한 번 더 비교한다. 기존 비교와 같거나 더 깊은 정확한 평가를 채택하며, 확인된 등급 방향과 무관하게 그 점수로 정확도를 계산한다.
 
-### 4.5 결정론·변동 요인 (운영 시 이해용)
+통찰수는 기대점수 ≥ 45%인 1위 최선수이며 제한 없는 탐색에서 2위 대안과 비교할 수 있어야 한다. 단, 구체적인 지연 회수 전술이 확인되면 최선과 거의 동등한 2위 수(20CP 및 기대점수 1%p 이내)도 인정한다.
 
-- **메인 라인**은 depth 고정 시 재현성이 높게 설계되어 있으나, **`Threads: 2`** 는 Stockfish 특성상 **완전 결정론을 보장하지 않을 수 있음**.
-- **MultiPV**는 메인 depth보다 얕은 depth를 쓰는 경우가 있어, 경계 구간에서 순위·티어가 미세하게 달라질 여지가 있음.
-- **`stockfish_depth`가 None**이면 시간 제한 기반이라 **부하에 따라 결과가 달라질 수 있음**.
+- 결정적 희생: 폰 2개 가치 이상의 순희생이 확인되고, 2위 기대점수 ≤ 80% 및 1·2위 기대점수 차이 ≥ 20%p여야 한다. 두 평가가 CP라면 차이 ≥ 100CP, Mate 혼합이면 최선 승리 메이트 또는 2위 패배 메이트여야 한다.
+- 큰 기물 희생으로 완성한 짧은 메이트: 순희생 ≥ 5, 최선 5수 이내 승리 메이트, 2위에는 승리 메이트가 없고 2위 CP < 300 또는 패배 메이트. 대안의 WDL이 포화된 경우에도 인정한다.
+- 큰 기물 희생을 통한 지연 회수: 순희생 ≥ 4, 최선 기대점수 ≥ 90%, 룩 또는 퀸이 포획된 뒤 다음 비포획 수로 체크 또는 상대 주요 기물의 절대 핀을 만들고 6반수 이내의 같은 PV에서 순물질을 회복한다. 대안이 비슷하게 강하더라도 실제 전술적 회수가 확인되면 인정한다.
+- 비강제 전술적 발견: 최선 기대점수 ≥ 90%·2위 ≤ 55% 또는 최선 ≥ 45%·2위 ≤ 10%, CP 차이 ≥ 250(또는 위 Mate 혼합 조건), 실제 PV 최소 5반수, 체크 중인 국면·체크·포획·승격·캐슬링·공격받는 기물의 단순 회피는 제외한다. 기물 희생이 없어도 인정한다.
 
----
+순희생은 상대 응수 뒤 본인의 다음 수까지 지속된 순물질 손실 또는 거부된 합법적인 기물 포획 뒤 즉시 회복 가능한 물질을 제외한 순손실이다. 폰을 부분 회수하더라도 비폰 기물 손실이 남아 있으면 희생을 인정한다. 새 희생 후보·지연 회수·결정적 비강제수 후보의 대안 비교에는 독립 정밀 예산을 사용한다. 같은 색의 통찰수 PV에서 처음 3~5반수를 실제 기보가 정확히 따라가면 이어지는 통찰수 후보는 최선수로 귀속하여 하나의 전술 발견을 중복 집계하지 않는다. 상대의 응수 또는 전술이 바뀌면 독립 판정하며 대국별 개수 제한은 없다. 모든 인간의 탁월한 수를 판정하는 기준은 아니며, 다른 서비스의 Brilliant/Blunder와 동일함을 주장하지 않는다.
 
-## 5. 프론트엔드 스트리밍·UI
+`expected_score_loss`는 실제 엔진 WDL의 기대점수 손실이다. 정확도에 사용되는 `quality_loss` 공식은 그대로 유지한다. CP 비교가 가능한 경우 품질 감점은 기대점수 손실과 $\min(0.25,\max(0,\Delta CP-50)/1500)$ 중 큰 값이다. CP로 평가된 최선수 대신 패배 메이트에 진입하면 최소 0.15의 감점을 적용한다. 등급에는 이 품질 감점 외에 국면별 CP·메이트 조건을 추가 적용하므로 같은 감점의 수도 등급이 다를 수 있다. CP 보정은 실제 승률 손실을 의미하지 않는다.
 
-### 5.1 `streamGameAnalysis` (`api.ts`)
+정확도는 이론수, 강제수 및 판정 보류를 제외한 품질 감점 평균 $d$에 독자적인 지수 감점식 $100(e^{-4d}-e^{-4})/(1-e^{-4})$을 적용한다. 평가할 수가 없다면 `null`(UI에 `—`)이다. 수 등급 비율의 분모는 판정이 완료된 수이고, 판정 보류 개수는 별도로 표시한다. 메이트와 CP는 합산하지 않으며 평균 CP 손실은 유효한 CP 비교에만 계산한다.
 
-- `fetch(POST .../game/stream, { body: JSON, signal })`.
-- `response.body.getReader()`로 청크 수신, `\n\n` 단위로 분리, `data: ` 접두어 JSON 파싱 후 `AsyncGenerator`로 `yield`.
-- HTTP 오류 시 `{ type: "error", message }` 한 번 yield.
+## 자원 및 저장 정책
 
-### 5.2 `useAnalysisStream` (`GameHistorySection.tsx`)
+| 설정 | 기본값 |
+|---|---:|
+| `STOCKFISH_THREADS` | 1 |
+| `STOCKFISH_HASH_MB` | 128 |
+| `STOCKFISH_REVIEW_WORKERS` | 8 |
+| `STOCKFISH_REVIEW_IDLE_SECONDS` | 30 |
+| `STOCKFISH_CONCURRENT` | 1 |
+| `STOCKFISH_REVIEW_MAX_NODES` | 2,000,000 |
 
-- `useReducer`로 `idle | queued | streaming | complete | error` 관리.
-- `start()` 시 `AbortController`로 이전 요청 취소 후 `streamGameAnalysis` 소비.
-- **설정의 `stockfishDepth` 변경** 시: 훅 내부에서 이전 depth와 다르면 abort + `RESET` (결과 무효화).
-- `complete` 시 서버 요약과 수집한 `move[]`로 `BothPlayersAnalysis` 형태 조합 → `GameAnalysisPanel`에 전달.
-- 진행률: `streaming`이고 `total_moves > 0`이면 `currentMove / total_moves` 기반 퍼센트 바.
+Depth 8/12/18/24의 기본 검색당 노드 예산은 각각 20K/100K/600K/2M이다. 독립 추가 검색의 상한은 `max(22, 목표 깊이 + 4)` 및 각각 1.2M/2M/2M노드이다. Depth 12의 근소한 수 확인 경로는 단일 PV 150K 또는 240K, 필요한 후속 후보 쌍 220K 또는 350K를 사용한다. T4~T6의 최초 비교에는 350K 또는 위험도에 따른 상위 예산을 적용한다. 확인되지 않은 국면의 기존 독립 탐색 경로는 450K/900K 및 상위 예산을 사용한다. 모든 검색에 설정 상한을 적용한다. 최종 결과의 `nodes_budget`은 검색당 상한이며 전체 대국의 합계가 아니다. 기본 목표보다 깊거나 얕은 결과가 반환될 수 있어 후보별 실제 `depth`를 표시한다.
 
----
+동일 사용자의 실행은 직렬화하며 프로세스별 동시 리뷰 상한을 적용한다. 리뷰당 엔진 수는 반수, `STOCKFISH_REVIEW_WORKERS`, 논리 CPU 수를 `STOCKFISH_THREADS`로 나눈 값 중 가장 작은 값이다(최소 1개). 정밀 단계에서 이미 확정된 이론수·강제수는 엔진 작업으로 다시 제출하지 않는다. 첫 미완료 수를 먼저 시작하고, 나머지는 빠른 단계에서 예상되는 추가 검색 경로와 완료 깊이를 기준으로 비용이 큰 국면부터 배정한다. 수 이벤트는 여전히 기보 순서로 반환한다. `STOCKFISH_HASH_MB`는 엔진당 예산으로, 기본 설정에서는 리뷰당 최대 1GiB 해시와 별도의 엔진 메모리가 필요하다. 연결이 끊기면 남은 작업을 취소하고 실행 중인 제한된 국면 검색이 끝난 뒤 엔진과 슬롯을 반환한다. 이는 티켓이나 사용자별 유료 한도가 아닌 공유 CPU 용량 제어다.
 
-## 6. 장점·한계 요약
+정상 완료된 리뷰의 엔진 프로세스는 기본 30초 동안 한 프로세스당 최대 리뷰 엔진 수만큼 유휴 풀에 보존한다. 동일 실행 파일(파일 식별자 포함), Threads, Hash 및 용량 설정일 때 다음 리뷰가 독점적으로 빌려 쓰며, 모든 국면은 새 게임 토큰으로 검색 상태를 초기화한다. 최종 결과 캐시와 별개다. 연결 취소·분석 실패 시 현재 리뷰 엔진을 종료하고, 유휴 만료·설정/실행 파일 변경·서버 종료 시 유휴 엔진을 종료한다. `STOCKFISH_REVIEW_IDLE_SECONDS=0`으로 비활성화할 수 있다. 보존 중에도 Hash 및 NNUE 메모리를 사용한다.
 
-| 장점 | 한계 |
-|------|------|
-| 긴 분석도 중간 이벤트로 연결 유지·진행률 표시 | `STOCKFISH_CONCURRENT>0` 이거나 스케일 지연 시 한 인스턴스에 몰려 대기·CPU 공유 |
-| 동일 게임·depth 재요청은 캐시로 Stockfish 미실행 | 인메모리·단일 인스턴스 기준 캐시 (스케일 아웃 시 히트율 분산) |
-| depth 고정 시 기기 속도와 분리된 목표 depth 탐색 | 멀티스레드·MultiPV 정책으로 “완전 동일 숫자” 보장은 어려울 수 있음 |
+Stockfish 18은 `backend/scripts/build-stockfish.sh`에서 공식 소스·두 NNUE의 SHA-256을 확인하고 대상 CPU에 맞춰 `profile-build`로 빌드한다. 로컬 백엔드는 `.cache/stockfish/stockfish`를 우선 선택하며 `STOCKFISH_PATH`로 명시적으로 덮어쓸 수 있다. Docker 백엔드 이미지는 같은 빌드 경로를 사용하고 Compose의 `/dev/shm` 상한은 512MiB이다. Linux Stockfish의 불변 NNUE 공유 공간을 확보하기 위한 설정이며, 엔진별 독립 해시와 검색 상태는 그대로 유지한다. 운영 CPU에서의 처리량 및 메모리 사용량은 별도 검증이 필요하다.
 
----
+Apple Silicon에서는 해시 클러스터의 지연 초기화와 읽기 전용 NNUE 매핑을 적용한 Stockfish 18을 빌드한다. 단일 스레드에서만 해시 초기화를 지연하며 할당·세대 순환·다중 스레드에서는 기존 초기화를 유지한다. 기본 NNUE를 먼저 로드해 초기 빈 네트워크의 중복 복제를 제거하고, 큰 불변 버퍼의 내용 식별 및 무결성 검사에는 CommonCrypto의 하드웨어 가속 SHA-256을 사용한다. 새 엔진은 리뷰별 비공개 임시 디렉터리에서 검증된 동일 네트워크를 공유하고, 리뷰 종료 후 파일을 제거한다. 이미 매핑된 유휴 엔진은 재사용할 수 있다. 네트워크 내용이나 탐색 상한은 바꾸지 않는다. `STOCKFISH_DARWIN_REVIEW_OPTIMIZATIONS=0`으로 수정 없는 공식 빌드를 선택할 수 있으며, 독립 평가에서는 `--baseline-engine`과 `--reference-engine`으로 그 공식 빌드를 지정한다. Linux 빌드는 변경하지 않는다.
 
-## 7. 운영 체크리스트 (현 코드 기준)
+- 서버: 최종 결과만 50개, 1시간 TTL. 대국 ID, PGN SHA-256, 깊이, 평가 정책 버전, 자원 설정을 캐시 키로 사용한다.
+- 클라이언트: 버전이 있는 계정별 localStorage에 최종 결과를 최대 8개 보존한다. 플랫폼/대국/깊이로 구분하고 현재 PGN과 비교한다. 저장 공간이 부족하면 현재 탭의 결과는 유지한다.
+- DB: 기존 분석 완료 이력 메타데이터만 저장한다. 실제 결과를 다른 기기로 영구 동기화하는 저장소는 아직 없다. 티켓 잔액과 보상 쿨다운 컬럼은 `20260429_0023` 마이그레이션에서 폐지한다.
 
-1. vCPU·비용에 맞춰 `STOCKFISH_CONCURRENT`·`Threads`/`Hash`와 Container Apps **HTTP 스케일·max replicas** 검토 ([azure-deployment.md](./azure-deployment.md) 동시 분석 절).
-2. `queued` 대기 시간·캐시 히트율·평균 분석 시간 로깅/메트릭.
-3. 리버스 프록시 앞단에서 SSE 버퍼링 비활성화 (`X-Accel-Buffering: no`는 이미 응답에 포함).
-4. 트래픽 증가 시 **외부 작업 큐**(Redis 등) + 전용 워커로 확장 검토.
-5. 사용자별·IP별 동시 분석 제한(레이트 리밋)으로 장시간 독점 완화 검토.
+현재는 로컬 개발 환경에서 검증한다. 운영 서버는 중단되어 있으며 AWS 이관 전까지 클라우드 인스턴스 비용, CPU당 노드 처리량 및 p95 대기/분석시간을 실제 측정해야 한다. 향후 정밀 분석 실행 정책과 영구 저장소는 이 측정값을 바탕으로 결정한다.
 
----
+## 주요 파일
 
-## 8. 관련 문서
-
-- [azure-deployment.md](./azure-deployment.md) — Vercel(프론트) + Azure for Students(API)
+- `backend/app/ml/game_analyzer.py`: 평가 및 등급
+- `backend/app/ml/review_engine.py`: UCI 완료 반복 수집과 PV 해석
+- `backend/app/api/routes/game_analysis.py`: SSE, 취소, 캐시
+- `frontend/src/features/dashboard/contexts/AnalysisQueueContext.tsx`: 단계별 결과 및 계정별 큐
+- `frontend/src/app/game-analysis/page.tsx`: 리뷰 진입점
+- `frontend/src/features/dashboard/components/GameAnalysisPanel.tsx`: 등급 표시, 평가 그래프, 기보/추천 PV 탐색, 주요 국면

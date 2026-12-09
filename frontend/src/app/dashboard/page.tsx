@@ -2,8 +2,8 @@
 
 import { useSearchParams, useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
-import { getPlayerProfile } from "@/lib/api";
-import type { Platform, TimeClass } from "@/types";
+import { getPlayerProfile } from "@/shared/lib/api";
+import type { Platform, TimeClass } from "@/shared/types";
 import { Suspense, useState, useEffect } from "react";
 import GameHistorySection from "@/features/dashboard/components/GameHistorySection";
 import AnalysisSection from "@/features/dashboard/components/AnalysisSection";

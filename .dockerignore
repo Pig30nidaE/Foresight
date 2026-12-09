@@ -1,0 +1,15 @@
+research-local/
+experiments/player_analysis/
+docs/player-analysis-*.md
+.env
+**/.env
+**/.env.local
+deploy/oracle/.env.oracle
+.artifacts/
+.cache/
+.git/
+**/__pycache__/
+**/.pytest_cache/
+**/.venv/
+**/node_modules/
+**/.next/

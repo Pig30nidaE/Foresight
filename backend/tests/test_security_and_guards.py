@@ -12,11 +12,33 @@ from app.api.deps import (
     get_optional_token_payload,
     get_token_payload,
 )
-from app.core.config import settings
-from app.core.security import decode_access_token, parse_uuid
+from app.core.config import Settings, settings
+from app.core.security import create_access_token, decode_access_token, parse_uuid
 
 
 class TokenValidationTests(unittest.TestCase):
+    def test_created_token_round_trips_and_rejects_other_algorithms(self):
+        secret = "test-secret-that-is-long-enough-for-hs256"
+        with patch.object(settings, "JWT_SECRET", secret), \
+             patch.object(settings, "BRIDGE_JWT_SECRET", ""), \
+             patch.object(settings, "JWT_ISSUER", "test-issuer"), \
+             patch.object(settings, "JWT_ALGORITHM", "HS256"):
+            token = create_access_token(
+                sub="user-1", provider="test", provider_account_id="123",
+                email=None, name=None, picture=None,
+            )
+            self.assertEqual(decode_access_token(token)["iss"], "test-issuer")
+            with patch.object(settings, "JWT_ALGORITHM", "HS384"):
+                with self.assertRaises(HTTPException) as ctx:
+                    decode_access_token(token)
+                self.assertEqual(ctx.exception.status_code, 503)
+                with self.assertRaises(HTTPException) as ctx:
+                    create_access_token(
+                        sub="user-1", provider="test", provider_account_id="123",
+                        email=None, name=None, picture=None,
+                    )
+                self.assertEqual(ctx.exception.status_code, 503)
+
     def test_bridge_token_validation(self):
         secret = "test-bridge-secret-that-is-long-enough-for-hs384-validation"
         now = datetime.now(timezone.utc)
@@ -102,6 +124,13 @@ class SecurityGuardTests(unittest.IsolatedAsyncioTestCase):
         user = SimpleNamespace(signup_completed=True, role="admin")
         result = await get_current_admin(user=user)
         self.assertEqual(result.role, "admin")
+
+    def test_cors_origins_ignore_wildcard_with_credentials(self):
+        settings = Settings(
+            _env_file=None,
+            FORESIGHT_CORS_ORIGINS="*,https://app.example.com",
+        )
+        self.assertEqual(settings.ALLOWED_ORIGINS, ["https://app.example.com"])
 
 
 if __name__ == "__main__":

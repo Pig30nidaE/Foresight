@@ -1,6 +1,6 @@
 "use client";
 
-import type { BestWorstOpenings } from "@/types";
+import type { BestWorstOpenings } from "@/features/dashboard/types";
 import { useTranslation } from "@/shared/lib/i18n";
 
 interface Props {
