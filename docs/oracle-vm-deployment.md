@@ -2,6 +2,8 @@
 
 이 문서는 **프론트엔드는 Vercel**, **FastAPI 백엔드와 PostgreSQL은 Oracle Cloud Infrastructure Always Free VM** 한 대에서 Docker Compose로 운영하는 구성을 기준으로 합니다.
 
+> Oracle 이전은 계획 단계였으며 실제 운영 전환은 하지 않았습니다. 현재 비용상의 이유로 운영 서버가 중단되어 있고 향후 AWS 이전을 계획합니다. 이 문서는 Oracle 배포 예시로만 보존합니다.
+
 Oracle Always Free의 Compute VM과 Block Volume은 홈 리전에 묶입니다. PostgreSQL 관리형 Always Free 서비스가 따로 있는 것이 아니라, 이 프로젝트에서는 VM 내부의 Postgres 컨테이너와 Docker named volume을 사용합니다.
 
 ## 0. 구조

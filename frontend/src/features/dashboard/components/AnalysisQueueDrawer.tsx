@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { useAnalysisQueue } from "../contexts/AnalysisQueueContext";
 import type { QueueItemStatus } from "../contexts/AnalysisQueueContext";
 import { useTranslation } from "@/shared/lib/i18n";
@@ -35,6 +36,7 @@ function statusLabel(status: QueueItemStatus, t: (k: string) => string) {
 
 export default function AnalysisQueueDrawer() {
   const { t } = useTranslation();
+  const router = useRouter();
   const { items, remove, clearCompleted } = useAnalysisQueue();
   const [open, setOpen] = useState(false);
 
@@ -76,27 +78,16 @@ export default function AnalysisQueueDrawer() {
 
           <div className="overflow-y-auto flex-1 divide-y divide-chess-border/30">
             {items.map((item) => (
-              <div
-                key={item.id}
-                onClick={() => {
-                  const canOpen = item.status === "complete";
-                  if (!canOpen || !item.gameId) return;
-
-                  const href = buildGameAnalysisHrefFromDashboard(item.dashboardHref, item.gameId);
-                  window.open(href, "_blank", "noopener");
+              <div key={item.id} className="flex items-center gap-2 px-3 py-2">
+                <button type="button" onClick={() => {
+                  router.push(buildGameAnalysisHrefFromDashboard(item.dashboardHref, item.gameId, item.depth));
                   setOpen(false);
-                }}
-                className={`flex items-center gap-2 px-3 py-2 transition-colors ${
-                  item.status === "complete"
-                    ? "hover:bg-chess-surface/50 dark:hover:bg-chess-elevated/50 cursor-pointer"
-                    : "cursor-default opacity-85"
-                }`}
-              >
-                <div className="shrink-0">{statusIcon(item.status)}</div>
-                <div className="flex-1 min-w-0">
+                }} className="flex flex-1 min-w-0 items-center gap-2 text-left hover:text-chess-accent">
+                  <span className="shrink-0">{statusIcon(item.status)}</span>
+                  <div className="flex-1 min-w-0">
                   <p className="text-xs text-chess-primary truncate">{item.label}</p>
                   <p className="text-[10px] text-chess-muted">
-                    {statusLabel(item.status, t as (k: string) => string)}
+                    {item.status === "analyzing" && item.phase ? t(item.phase === "preview" ? "review.previewProgress" : "review.refineProgress") : statusLabel(item.status, t as (k: string) => string)}
                     {item.status === "analyzing" && item.totalMoves > 0 && (
                       <span className="ml-1">
                         ({item.progress}/{item.totalMoves})
@@ -112,12 +103,10 @@ export default function AnalysisQueueDrawer() {
                     </div>
                   )}
                 </div>
+                </button>
                 <button
                   type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    remove(item.id);
-                  }}
+                  onClick={() => remove(item.id)}
                   className="shrink-0 text-chess-muted hover:text-chess-loss transition-colors p-0.5"
                   title={t("queue.remove")}
                 >

@@ -1,6 +1,5 @@
 import uuid
-import math
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, select, update
@@ -25,7 +24,6 @@ from app.shared.protected_admin import is_protected_admin_email
 
 _PREVIEW_LEN = 280
 _REPORTS_AUTO_THRESHOLD = 10
-_TICKET_REWARD_COOLDOWN = timedelta(minutes=5)
 
 
 def _is_admin_user(user: User) -> bool:
@@ -45,57 +43,6 @@ def _can_edit_post(me: User, post: Post) -> bool:
 
 def _is_protected_account(user: User) -> bool:
     return is_protected_admin_email(user.email)
-
-
-def _grant_tickets_with_cooldown(me: User | None, amount: int) -> int:
-    if me is None or amount <= 0 or not hasattr(me, "analysis_tickets"):
-        return 0
-
-    now = datetime.now(timezone.utc)
-    last = getattr(me, "last_ticket_earned_at", None)
-    if isinstance(last, datetime):
-        if last.tzinfo is None:
-            last = last.replace(tzinfo=timezone.utc)
-        if now < last + _TICKET_REWARD_COOLDOWN:
-            return 0
-
-    me.analysis_tickets = (me.analysis_tickets or 0) + amount
-    me.last_ticket_earned_at = now
-    return amount
-
-
-def _ticket_cooldown_remaining_seconds(me: User | None) -> int:
-    if me is None or not hasattr(me, "last_ticket_earned_at"):
-        return 0
-
-    last = getattr(me, "last_ticket_earned_at", None)
-    if not isinstance(last, datetime):
-        return 0
-
-    if last.tzinfo is None:
-        last = last.replace(tzinfo=timezone.utc)
-
-    now = datetime.now(timezone.utc)
-    remaining = (last + _TICKET_REWARD_COOLDOWN - now).total_seconds()
-    if remaining <= 0:
-        return 0
-    return int(math.ceil(remaining))
-
-
-async def _lock_ticket_reward_user(db: AsyncSession, me: User | None) -> User | None:
-    if me is None:
-        return None
-
-    uid = getattr(me, "id", None)
-    if uid is None:
-        return me
-
-    locked_user = (
-        await db.execute(
-            select(User).where(User.id == uid).with_for_update()
-        )
-    ).scalar_one_or_none()
-    return locked_user or me
 
 
 async def _assert_not_protected_content(
@@ -183,16 +130,11 @@ async def create_post(*, db: AsyncSession, me: User | None, body: PostCreate) ->
         thumbnail_image_url=body.thumbnail_image_url.strip() if body.thumbnail_image_url else None,
     )
     db.add(post)
-    ticket_user = await _lock_ticket_reward_user(db, me)
-    tickets_earned = _grant_tickets_with_cooldown(ticket_user, 2)
-    ticket_cooldown_seconds = _ticket_cooldown_remaining_seconds(ticket_user)
     await db.commit()
     await db.refresh(post)
     return {
         "id": str(post.id),
         "public_id": post.public_id,
-        "tickets_earned": tickets_earned,
-        "ticket_cooldown_seconds": ticket_cooldown_seconds,
     }
 
 
@@ -219,16 +161,11 @@ async def create_board_post(*, db: AsyncSession, me: User | None, body: BoardPos
         thumbnail_image_url=None,
     )
     db.add(post)
-    ticket_user = await _lock_ticket_reward_user(db, me)
-    tickets_earned = _grant_tickets_with_cooldown(ticket_user, 2)
-    ticket_cooldown_seconds = _ticket_cooldown_remaining_seconds(ticket_user)
     await db.commit()
     await db.refresh(post)
     return {
         "id": str(post.id),
         "public_id": post.public_id,
-        "tickets_earned": tickets_earned,
-        "ticket_cooldown_seconds": ticket_cooldown_seconds,
     }
 
 
@@ -340,15 +277,10 @@ async def add_comment(*, db: AsyncSession, me: User | None, post_id: str, body: 
         parent_comment_id=parent_id,
     )
     db.add(c)
-    ticket_user = await _lock_ticket_reward_user(db, me)
-    tickets_earned = _grant_tickets_with_cooldown(ticket_user, 1)
-    ticket_cooldown_seconds = _ticket_cooldown_remaining_seconds(ticket_user)
     await db.commit()
     await db.refresh(c)
     return {
         "id": str(c.id),
-        "tickets_earned": tickets_earned,
-        "ticket_cooldown_seconds": ticket_cooldown_seconds,
     }
 
 

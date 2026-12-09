@@ -59,7 +59,6 @@ export type MeSummary = {
   id?: string;
   signup_completed?: boolean;
   role?: string;
-  analysis_tickets?: number;
 };
 
 export type ForumCommentItem = {
@@ -119,10 +118,6 @@ export type CreateForumCommentPayload = {
   parent_comment_id?: string;
 };
 
-export type TicketRewardResponse = {
-  tickets_earned?: number;
-  ticket_cooldown_seconds?: number;
-};
 
 export type CreateForumReportPayload = {
   post_id?: string;
@@ -150,8 +145,8 @@ export const getMeSummary = async (token: string): Promise<MeSummary> => {
 export const createForumPost = async (
   token: string | null | undefined,
   payload: CreateForumPostPayload,
-): Promise<{ id: string; public_id?: string } & TicketRewardResponse> => {
-  const { data } = await api.post<{ id: string; public_id?: string } & TicketRewardResponse>("/forum/posts", payload, {
+): Promise<{ id: string; public_id?: string }> => {
+  const { data } = await api.post<{ id: string; public_id?: string }>("/forum/posts", payload, {
     headers: authHeaders(token ?? undefined),
   });
   return data;
@@ -160,8 +155,8 @@ export const createForumPost = async (
 export const createBoardPost = async (
   token: string | null | undefined,
   payload: CreateBoardPostPayload,
-): Promise<{ id: string; public_id?: string } & TicketRewardResponse> => {
-  const { data } = await api.post<{ id: string; public_id?: string } & TicketRewardResponse>("/forum/board/posts", payload, {
+): Promise<{ id: string; public_id?: string }> => {
+  const { data } = await api.post<{ id: string; public_id?: string }>("/forum/board/posts", payload, {
     headers: authHeaders(token ?? undefined),
   });
   return data;
@@ -194,8 +189,8 @@ export const createForumComment = async (
   postId: string,
   token: string | null | undefined,
   payload: CreateForumCommentPayload,
-): Promise<{ id: string } & TicketRewardResponse> => {
-  const { data } = await api.post<{ id: string } & TicketRewardResponse>(
+): Promise<{ id: string }> => {
+  const { data } = await api.post<{ id: string }>(
     `/forum/posts/${postId}/comments`,
     payload,
     { headers: authHeaders(token ?? undefined) },

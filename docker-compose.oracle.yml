@@ -19,6 +19,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    shm_size: "512m"
     restart: unless-stopped
     environment:
       PYTHONUNBUFFERED: "1"

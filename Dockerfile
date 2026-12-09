@@ -1,17 +1,24 @@
+FROM python:3.11-slim AS stockfish-builder
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+COPY backend/scripts/build-stockfish.sh /tmp/build-stockfish.sh
+ARG STOCKFISH_ARCH=native
+RUN STOCKFISH_ARCH="$STOCKFISH_ARCH" sh /tmp/build-stockfish.sh /usr/games/stockfish
+
 FROM python:3.11-slim
 
 WORKDIR /app
 
 ENV PYTHONPATH=/app \
     PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    STOCKFISH_PATH=/usr/games/stockfish
 
-# stockfish: Debian apt → /usr/games/stockfish
-# game_analyzer.py 의 _find_stockfish() 가 /usr/games/stockfish 를 먼저 찾습니다.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends stockfish libmagic1 \
-    && rm -rf /var/lib/apt/lists/* \
-    && /usr/games/stockfish --version 2>/dev/null || true
+    && apt-get install -y --no-install-recommends libmagic1 libstdc++6 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=stockfish-builder /usr/games/ /usr/games/
 
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \

@@ -32,6 +32,19 @@ make logs
 - Backend API: <http://localhost:8000>
 - Health: <http://localhost:8000/health>
 
+### Stockfish 최적화 빌드
+
+Docker 백엔드 이미지는 Stockfish 18을 대상 CPU에서 프로파일 최적화(PGO) 빌드합니다. 배포할 CPU와 다른 환경에서 이미지를 빌드할 때는 해당 CPU가 지원하는 `STOCKFISH_ARCH` 빌드 인자를 지정하세요.
+Compose는 엔진 간 NNUE 공유에 필요한 `/dev/shm` 상한을 512MiB로 설정합니다. 리뷰 작업자 수는 `STOCKFISH_REVIEW_WORKERS`로 조정할 수 있으며, 실제 처리시간과 메모리 사용량은 배포 CPU에서 검증해야 합니다. 완료된 게임 리뷰의 엔진 프로세스는 기본 30초 동안 재사용할 수 있으며, `STOCKFISH_REVIEW_IDLE_SECONDS=0`으로 유휴 엔진 보존을 끌 수 있습니다.
+
+Docker 없이 로컬 백엔드를 실행한다면 macOS의 Xcode Command Line Tools 또는 Linux의 C++ 컴파일러, Make, curl을 준비한 뒤 다음 명령을 실행합니다.
+
+```bash
+sh backend/scripts/build-stockfish.sh
+```
+
+기본 설치 위치는 `.cache/stockfish/stockfish`이며 백엔드를 다시 시작하면 자동으로 사용됩니다. `STOCKFISH_PATH` 환경 변수로 다른 실행 파일을 명시할 수 있습니다. 공식 Stockfish 소스와 NNUE의 SHA-256을 검증하며, GPL 라이선스와 소스 아카이브를 바이너리와 함께 보존합니다. Apple Silicon 로컬 빌드는 동일한 엔진 평가를 유지하는 해시 초기화·불변 NNUE 공유 최적화와 그 소스 패치를 포함합니다. 독립 검증용 수정 없는 엔진은 `STOCKFISH_DARWIN_REVIEW_OPTIMIZATIONS=0 sh backend/scripts/build-stockfish.sh .cache/stockfish/stockfish-official`로 빌드할 수 있습니다.
+
 ## Windows / Make 미사용 환경
 
 아래 커맨드로 동일하게 실행할 수 있습니다.
@@ -61,9 +74,9 @@ make db-migrate
 make clean
 ```
 
-## Oracle VM 운영 배포
+## Oracle VM 배포 예시 (미전환)
 
-프론트는 Vercel에 두고, 백엔드와 PostgreSQL은 Oracle Cloud Always Free VM의 Docker Compose 스택으로 실행합니다.
+Oracle VM 이전은 계획으로만 검토했습니다. 현재 운영 서버는 비용 문제로 중단되어 있으며 향후 AWS로 이전할 예정입니다. 아래는 Oracle을 선택했을 때의 참고 절차입니다.
 
 ```bash
 make oracle-env

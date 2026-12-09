@@ -1,0 +1,306 @@
+--- a/src/tt.h
++++ b/src/tt.h
+@@ -103,6 +103,7 @@
+     Cluster* table = nullptr;
+ 
+     uint8_t generation8 = 0;  // Size must be not bigger than TTEntry::genBound8
++    uint16_t clearEpoch = 0;  // Independent-game invalidation, not search aging.
+ };
+ 
+ }  // namespace Stockfish
+--- a/src/tt.cpp
++++ b/src/tt.cpp
+@@ -141,7 +141,7 @@
+ 
+ struct Cluster {
+     TTEntry entry[ClusterSize];
+-    char    padding[2];  // Pad to 32 bytes
++    uint16_t clearEpoch;  // Reuse the original two padding bytes.
+ };
+ 
+ static_assert(sizeof(Cluster) == 32, "Suboptimal Cluster size");
+@@ -163,16 +163,21 @@
+         exit(EXIT_FAILURE);
+     }
+ 
++    clearEpoch = UINT16_MAX;  // Force initialization of newly allocated storage.
+     clear(threads);
+ }
+ 
+ 
+-// Initializes the entire transposition table to zero,
+-// in a multi-threaded way.
++// One-thread reviews clear a cluster on its first probe after ucinewgame.
++// Preserve the original eager reset for allocation, wraparound and SMP.
+ void TranspositionTable::clear(ThreadPool& threads) {
+     generation8              = 0;
+     const size_t threadCount = threads.num_threads();
++    if (threadCount == 1 && ++clearEpoch != 0)
++        return;
++    clearEpoch = 0;
+ 
++
+     for (size_t i = 0; i < threadCount; ++i)
+     {
+         threads.run_on_thread(i, [this, i, threadCount]() {
+@@ -197,9 +202,10 @@
+     int maxAgeInternal = maxAge << GENERATION_BITS;
+     int cnt            = 0;
+     for (int i = 0; i < 1000; ++i)
+-        for (int j = 0; j < ClusterSize; ++j)
+-            cnt += table[i].entry[j].is_occupied()
+-                && table[i].entry[j].relative_age(generation8) <= maxAgeInternal;
++        if (table[i].clearEpoch == clearEpoch)
++            for (int j = 0; j < ClusterSize; ++j)
++                cnt += table[i].entry[j].is_occupied()
++                    && table[i].entry[j].relative_age(generation8) <= maxAgeInternal;
+ 
+     return cnt / ClusterSize;
+ }
+@@ -222,7 +228,13 @@
+ // TTEntry t2 if its replace value is greater than that of t2.
+ std::tuple<bool, TTData, TTWriter> TranspositionTable::probe(const Key key) const {
+ 
+-    TTEntry* const tte   = first_entry(key);
++    Cluster* const cluster = &table[mul_hi64(key, clusterCount)];
++    if (cluster->clearEpoch != clearEpoch)
++    {
++        std::memset(cluster, 0, sizeof(Cluster));
++        cluster->clearEpoch = clearEpoch;
++    }
++    TTEntry* const tte   = cluster->entry;
+     const uint16_t key16 = uint16_t(key);  // Use the low 16 bits as key inside the cluster
+ 
+     for (int i = 0; i < ClusterSize; ++i)
+--- a/src/shm.h
++++ b/src/shm.h
+@@ -74,6 +74,12 @@
+ #if defined(__APPLE__)
+     #include <mach-o/dyld.h>
+     #include <sys/syslimits.h>
++    #include <cstdlib>
++    #include <fcntl.h>
++    #include <sys/file.h>
++    #include <sys/mman.h>
++    #include <sys/stat.h>
++    #include <unistd.h>
+ 
+ #elif defined(__sun)
+     #include <stdlib.h>
+@@ -446,6 +452,134 @@
+     std::optional<shm::SharedMemory<T>> shm1;
+ };
+ 
++#elif defined(__APPLE__)
++
++// Share immutable network bytes only inside an explicitly supplied private
++// directory. A missing, unsafe or mismatching mapping falls back to local memory.
++template<typename T>
++class SharedMemoryBackend {
++   public:
++    SharedMemoryBackend() = default;
++
++    SharedMemoryBackend(const std::string& name, const T& value) {
++        const char* dir = std::getenv("SF_SHARED_NETWORK_DIR");
++        if (!dir || !*dir)
++            return;
++        int directory = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++        struct stat directoryStat;
++        if (directory < 0)
++            return;
++        if (fstat(directory, &directoryStat) != 0 || !S_ISDIR(directoryStat.st_mode)
++            || directoryStat.st_uid != geteuid() || (directoryStat.st_mode & 077) != 0)
++        {
++            close(directory);
++            return;
++        }
++
++        const auto validFile = [](int fd, bool checkSize) {
++            struct stat st;
++            return fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode)
++                && st.st_uid == geteuid() && (st.st_mode & 077) == 0
++                && (!checkSize || st.st_size == static_cast<off_t>(mappingSize));
++        };
++        constexpr int readFlags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
++        const auto lockName = name + ".lock";
++        int lock = openat(directory, lockName.c_str(),
++                          O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
++        if (!validFile(lock, false))
++        {
++            if (lock >= 0)
++                close(lock);
++            close(directory);
++            return;
++        }
++        void* data = MAP_FAILED;
++        if (flock(lock, LOCK_EX) == 0)
++        {
++            int fd = openat(directory, name.c_str(), readFlags);
++            if (!validFile(fd, true))
++            {
++                if (fd >= 0)
++                    close(fd);
++                fd = -1;
++                const auto temporary = name + "." + std::to_string(getpid()) + ".tmp";
++                int writer = openat(directory, temporary.c_str(),
++                                    O_CREAT | O_EXCL | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
++                if (writer >= 0)
++                {
++                    bool written = false;
++                    if (ftruncate(writer, mappingSize) == 0)
++                    {
++                        void* dest = mmap(nullptr, mappingSize, PROT_READ | PROT_WRITE, MAP_SHARED, writer, 0);
++                        if (dest != MAP_FAILED)
++                        {
++                            std::memcpy(dest, &value, sizeof(T));
++                            const auto checksum = hash_bytes(static_cast<const char*>(dest), sizeof(T));
++                            std::memcpy(static_cast<char*>(dest) + sizeof(T), &checksum, sizeof(checksum));
++                            munmap(dest, mappingSize);
++                            written = true;
++                        }
++                    }
++                    close(writer);
++                    if (written && renameat(directory, temporary.c_str(), directory, name.c_str()) == 0)
++                        fd = openat(directory, name.c_str(), readFlags);
++                    else
++                        unlinkat(directory, temporary.c_str(), 0);
++                }
++            }
++            if (validFile(fd, true))
++                data = mmap(nullptr, mappingSize, PROT_READ, MAP_SHARED, fd, 0);
++            if (fd >= 0)
++                close(fd);
++            flock(lock, LOCK_UN);
++        }
++        close(lock);
++        close(directory);
++        if (data != MAP_FAILED)
++        {
++            // The filename contains the full semantic network hash. Validate
++            // the published byte representation before interpreting it as T.
++            uint64_t checksum;
++            std::memcpy(&checksum, static_cast<const char*>(data) + sizeof(T), sizeof(checksum));
++            if (checksum == hash_bytes(static_cast<const char*>(data), sizeof(T)))
++                mapping = data;
++            else
++                munmap(data, mappingSize);
++        }
++    }
++
++    SharedMemoryBackend(const SharedMemoryBackend&) = delete;
++    SharedMemoryBackend& operator=(const SharedMemoryBackend&) = delete;
++    SharedMemoryBackend(SharedMemoryBackend&& other) noexcept : mapping(std::exchange(other.mapping, nullptr)) {}
++    SharedMemoryBackend& operator=(SharedMemoryBackend&& other) noexcept {
++        if (this != &other)
++        {
++            reset();
++            mapping = std::exchange(other.mapping, nullptr);
++        }
++        return *this;
++    }
++    ~SharedMemoryBackend() { reset(); }
++    void* get() const { return mapping; }
++    bool is_valid() const { return mapping != nullptr; }
++    SystemWideSharedConstantAllocationStatus get_status() const {
++        return mapping ? SystemWideSharedConstantAllocationStatus::SharedMemory
++                       : SystemWideSharedConstantAllocationStatus::NoAllocation;
++    }
++    std::optional<std::string> get_error_message() const {
++        return mapping ? std::nullopt : std::optional<std::string>("Private network mapping unavailable");
++    }
++
++   private:
++    static constexpr size_t mappingSize = sizeof(T) + sizeof(uint64_t);
++    void reset() {
++        if (mapping)
++            munmap(mapping, mappingSize);
++        mapping = nullptr;
++    }
++    void* mapping = nullptr;
++};
++
+ #else
+ 
+ // For systems that don't have shared memory, or support is troublesome.
+--- a/src/nnue/nnue_feature_transformer.h
++++ b/src/nnue/nnue_feature_transformer.h
+@@ -218,10 +218,19 @@
+ 
+     std::size_t get_content_hash() const {
+         std::size_t h = 0;
++
+         hash_combine(h, get_raw_data_hash(biases));
+         hash_combine(h, get_raw_data_hash(weights));
+         hash_combine(h, get_raw_data_hash(psqtWeights));
++
++        if constexpr (UseThreats)
++        {
++            hash_combine(h, get_raw_data_hash(threatWeights));
++            hash_combine(h, get_raw_data_hash(threatPsqtWeights));
++        }
++
+         hash_combine(h, get_hash_value());
++
+         return h;
+     }
+ 
+--- a/src/misc.h
++++ b/src/misc.h
+@@ -37,6 +37,10 @@
+ #include <type_traits>
+ #include <vector>
+ 
++#if defined(__APPLE__) && defined(__aarch64__)
++    #include <CommonCrypto/CommonDigest.h>
++#endif
++
+ #define stringify2(x) #x
+ #define stringify(x) stringify2(x)
+ 
+@@ -307,6 +311,18 @@
+ }
+ 
+ inline std::uint64_t hash_bytes(const char* data, std::size_t size) {
++#if defined(__APPLE__) && defined(__aarch64__)
++    // Large immutable NNUE buffers dominate identity/integrity hashing.
++    // CommonCrypto uses the CPU digest instructions; retain the 64-bit interface.
++    if (size >= 4096 && size <= UINT32_MAX)
++    {
++        unsigned char digest[CC_SHA256_DIGEST_LENGTH];
++        CC_SHA256(data, static_cast<CC_LONG>(size), digest);
++        std::uint64_t result;
++        std::memcpy(&result, digest, sizeof(result));
++        return result;
++    }
++#endif
+     // FNV-1a 64-bit
+     const char*   p = data;
+     std::uint64_t h = 14695981039346656037ull;
+--- a/src/engine.cpp
++++ b/src/engine.cpp
+@@ -64,9 +64,14 @@
+     states(new std::deque<StateInfo>(1)),
+     threads(),
+     networks(numaContext,
+-             // Heap-allocate because sizeof(NN::Networks) is large
+-             std::make_unique<NN::Networks>(NN::EvalFile{EvalFileDefaultNameBig, "None", ""},
+-                                            NN::EvalFile{EvalFileDefaultNameSmall, "None", ""})) {
++             [&] {
++                 auto source = std::make_unique<NN::Networks>(
++                   NN::EvalFile{EvalFileDefaultNameBig, "None", ""},
++                   NN::EvalFile{EvalFileDefaultNameSmall, "None", ""});
++                 source->big.load(binaryDirectory, EvalFileDefaultNameBig);
++                 source->small.load(binaryDirectory, EvalFileDefaultNameSmall);
++                 return source;
++             }()) {
+ 
+     pos.set(StartFEN, false, &states->back());
+ 
+@@ -147,7 +152,6 @@
+           return std::nullopt;
+       }));
+ 
+-    load_networks();
+     resize_threads();
+ }
+ 

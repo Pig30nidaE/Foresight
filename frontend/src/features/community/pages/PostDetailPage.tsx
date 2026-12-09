@@ -59,7 +59,6 @@ import { apiErrorDetail } from "@/shared/lib/apiErrorDetail";
 import { useTranslation } from "@/shared/lib/i18n";
 import { formatPostDateTime } from "@/shared/lib/formatLocaleDate";
 import { isForumAdminAuthor } from "@/features/community/components/AuthorName";
-import { emitTicketToast } from "@/shared/lib/ticketToast";
 
 type EditChessSnapshot = {
   pgnText: string | null;
@@ -234,23 +233,10 @@ export default function ForumPostDetailPage() {
     setBusy(true);
     try {
       const token = await getBackendJwt().catch(() => null);
-      const result = await createForumComment(post.id, token, {
+      await createForumComment(post.id, token, {
         body: commentBody,
         ...(replyingTo ? { parent_comment_id: replyingTo.id } : {}),
       });
-      const earned = (result as Record<string, unknown> | undefined)?.tickets_earned;
-      const cooldownSeconds = (result as Record<string, unknown> | undefined)?.ticket_cooldown_seconds;
-      if (typeof earned === "number" && earned > 0) {
-        emitTicketToast({
-          message: t("ticket.earn.comment"),
-          cooldownSeconds: typeof cooldownSeconds === "number" ? cooldownSeconds : 0,
-        });
-      } else if (typeof cooldownSeconds === "number" && cooldownSeconds > 0) {
-        emitTicketToast({
-          message: t("ticket.cooldown.active"),
-          cooldownSeconds,
-        });
-      }
       setCommentBody("");
       setReplyingTo(null);
       await load();

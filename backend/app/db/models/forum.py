@@ -30,12 +30,6 @@ class User(Base):
     signup_completed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     terms_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     profile_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    analysis_tickets: Mapped[int] = mapped_column(
-        Integer(), nullable=False, default=5, server_default="5"
-    )
-    last_ticket_earned_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

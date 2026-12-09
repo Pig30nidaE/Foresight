@@ -21,6 +21,7 @@ export interface BuildGameAnalysisHrefOptions {
   username?: string;
   timeClass?: TimeClass;
   autoStart?: boolean;
+  depth?: number;
 }
 
 export function buildGameAnalysisHref({
@@ -29,6 +30,7 @@ export function buildGameAnalysisHref({
   username,
   timeClass,
   autoStart,
+  depth,
 }: BuildGameAnalysisHrefOptions): string {
   const params = new URLSearchParams();
   params.set("gameId", gameId);
@@ -36,14 +38,16 @@ export function buildGameAnalysisHref({
   if (username) params.set("username", username);
   if (timeClass) params.set("timeClass", timeClass);
   if (autoStart) params.set("autostart", "1");
+  if (depth !== undefined && [12, 18, 24].includes(depth)) params.set("depth", String(depth));
   return `/game-analysis?${params.toString()}`;
 }
 
 export function buildGameAnalysisHrefFromDashboard(
   dashboardHref: string | null | undefined,
   gameId: string,
+  depth?: number,
 ): string {
-  if (!dashboardHref) return buildGameAnalysisHref({ gameId });
+  if (!dashboardHref) return buildGameAnalysisHref({ gameId, depth });
 
   try {
     const parsed = new URL(dashboardHref, "https://foresight.local");
@@ -52,8 +56,9 @@ export function buildGameAnalysisHrefFromDashboard(
       platform: parsePlatform(parsed.searchParams.get("platform")),
       username: parsed.searchParams.get("username") ?? undefined,
       timeClass: parseTimeClass(parsed.searchParams.get("timeClass")),
+      depth,
     });
   } catch {
-    return buildGameAnalysisHref({ gameId });
+    return buildGameAnalysisHref({ gameId, depth });
   }
 }

@@ -48,7 +48,11 @@ async def lifespan(_app: FastAPI):
     # 미완료 가입자 자동 정리 스케줄러 시작
     _app.state.incomplete_signup_cleanup_task = await start_incomplete_signup_cleanup_task()
     
-    yield
+    game_analysis.start_review_engines()
+    try:
+        yield
+    finally:
+        game_analysis.stop_review_engines()
     
     # shutdown: 스케줄러 task 정리
     try:

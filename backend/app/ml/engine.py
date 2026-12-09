@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import io
 import math
-import shutil
 import logging
 from dataclasses import dataclass
 from typing import List, Optional
@@ -23,15 +22,12 @@ import chess
 import chess.pgn
 import chess.engine
 
+from app.ml.stockfish import find_stockfish
+
 logger = logging.getLogger(__name__)
 
 # ── Stockfish 경로 자동 탐색 ──────────────────────────────
-STOCKFISH_PATH: str = (
-    shutil.which("stockfish")
-    or "/opt/homebrew/bin/stockfish"
-    or "/usr/local/bin/stockfish"
-    or "/usr/bin/stockfish"
-)
+STOCKFISH_PATH = find_stockfish()
 
 # 메이트 점수 대체값 (센티폰)
 MATE_SCORE = 10_000

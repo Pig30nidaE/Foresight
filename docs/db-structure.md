@@ -4,7 +4,7 @@ This is the functional schema after the 2026-04-28 cleanup. The goal is to keep 
 
 ## Core Tables
 
-- `users`: OAuth-backed account row, public profile settings, role, signup state, avatar preference, analysis tickets, and ticket reward cooldown.
+- `users`: OAuth-backed account row, public profile settings, role, signup state, and avatar preference.
 - `posts`: community/forum/board content. `board_category = NULL` is the chess forum, while `notice`, `free`, and `patch` are board posts.
 - `comments`: one-level threaded comments through `parent_comment_id`.
 - `post_likes`: many-to-many post likes keyed by `(user_id, post_id)`.
@@ -23,6 +23,8 @@ The email-code signup flow now returns `410 Gone`, so these unused `users` colum
 - `signup_email_verify_attempts`
 
 The response fields `needs_email_verification` and `email_verified` remain in the API for frontend compatibility, but they are computed constants instead of persisted state.
+
+The analysis ticket system was removed in `20260429_0023`; `users.analysis_tickets` and `users.last_ticket_earned_at` are no longer part of the schema or profile response.
 
 ## Integrity Guards
 

@@ -164,7 +164,6 @@ async def _me_response(db: AsyncSession, me: User) -> MeResponse:
         profile_public=me.profile_public,
         display_name_changed_at=me.display_name_changed_at,
         display_name_change_available_at=_display_name_change_available_at(me),
-        analysis_tickets=getattr(me, "analysis_tickets", 5),
         email_conflict=email_conflict,
         masked_conflict_email=masked_conflict,
         needs_email_verification=needs_email_verification,

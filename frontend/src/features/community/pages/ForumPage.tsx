@@ -40,7 +40,6 @@ import { PixelChatGlyph, PixelHeartGlyph } from "@/shared/components/ui/PixelGly
 import { useTranslation } from "@/shared/lib/i18n";
 import { formatPostDate } from "@/shared/lib/formatLocaleDate";
 import { forumPostHref } from "@/shared/lib/forumPostHref";
-import { emitTicketToast } from "@/shared/lib/ticketToast";
 
 function resetComposeState(setters: {
   setCreateTitle: (v: string) => void;
@@ -294,19 +293,6 @@ export default function ForumPage() {
         setThumbnailImageUrl,
       });
       setCreating(false);
-      const earned = (data as Record<string, unknown>)?.tickets_earned;
-      const cooldownSeconds = (data as Record<string, unknown>)?.ticket_cooldown_seconds;
-      if (typeof earned === "number" && earned > 0) {
-        emitTicketToast({
-          message: t("ticket.earn.post"),
-          cooldownSeconds: typeof cooldownSeconds === "number" ? cooldownSeconds : 0,
-        });
-      } else if (typeof cooldownSeconds === "number" && cooldownSeconds > 0) {
-        emitTicketToast({
-          message: t("ticket.cooldown.active"),
-          cooldownSeconds,
-        });
-      }
       await loadPosts(false);
       const slug = (data as { public_id?: string; id?: string })?.public_id ?? data?.id;
       if (slug) {
