@@ -112,9 +112,11 @@ export default function VariationBoard({ rootFen, summaries, selectedMove, color
           showAnimations: !reduced,
           animationDurationInMs: 220,
           boardStyle: { width: "100%", aspectRatio: "1" },
+          lightSquareStyle: { backgroundColor: "#e7dec6" },
+          darkSquareStyle: { backgroundColor: "#879578" },
           squareStyles: lastMove ? {
-            [lastMove.from]: { backgroundColor: "rgba(20,85,30,0.25)" },
-            [lastMove.to]: { backgroundColor: "rgba(20,85,30,0.35)" },
+            [lastMove.from]: { backgroundColor: "#e5c477" },
+            [lastMove.to]: { backgroundColor: "#a58946" },
           } : {},
         }} />
         <svg className={styles.arrows} viewBox="0 0 100 100" aria-hidden="true">

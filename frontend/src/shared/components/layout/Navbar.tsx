@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
-import { Menu, X, Search } from "lucide-react";
+import { Menu, X, Search, Settings } from "lucide-react";
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { signOut, useSession } from "next-auth/react";
@@ -13,13 +14,17 @@ import {
   disposeAnalysisQueueForUserKey,
 } from "@/features/dashboard/contexts/AnalysisQueueContext";
 import AvatarThumb from "@/shared/components/ui/AvatarThumb";
-import { PixelPawnGlyph } from "@/shared/components/ui/PixelGlyphs";
+import SettingsModal from "@/shared/components/settings/SettingsModal";
+import { useSettings } from "@/shared/components/settings/SettingsContext";
 
 const NAV_ITEMS = [
   { href: "/opening-tier", labelKey: "nav.openingTier" as const },
   { href: "/arena", labelKey: "nav.arena" as const },
+  { href: "/arena/compare", labelKey: null },
+  { href: "/game-analysis", labelKey: "ga.page.title" as const },
   { href: "/dashboard", labelKey: "nav.dashboard" as const },
   { href: "/forum", labelKey: "nav.forum" as const },
+  { href: "/design/screens", labelKey: null },
   { href: "/board", labelKey: "nav.board" as const },
 ];
 
@@ -27,10 +32,13 @@ export default function Navbar() {
   const pathname = usePathname();
   const router = useRouter();
   const [username, setUsername] = useState("");
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuOpenPath, setMenuOpenPath] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const menuOpen = menuOpenPath === pathname;
   const [forumDisplayName, setForumDisplayName] = useState<string | null>(null);
   const [forumAvatarUrl, setForumAvatarUrl] = useState<string | null | undefined>(undefined);
   const { t } = useTranslation();
+  const { language } = useSettings();
   const { status: authStatus, data: session } = useSession();
   const drawerRef = useRef<HTMLDivElement>(null);
   const menuToggleRef = useRef<HTMLButtonElement>(null);
@@ -43,11 +51,6 @@ export default function Navbar() {
     void signOut({ callbackUrl: "/" });
   };
 
-  // 경로 변경 시 드로어 닫기
-  useEffect(() => {
-    setMenuOpen(false);
-  }, [pathname]);
-
   // 바깥 클릭 / ESC로 닫기
   useEffect(() => {
     if (!menuOpen) return;
@@ -55,11 +58,11 @@ export default function Navbar() {
       const target = e.target as Node;
       if (menuToggleRef.current?.contains(target)) return;
       if (drawerRef.current && !drawerRef.current.contains(target)) {
-        setMenuOpen(false);
+        setMenuOpenPath(null);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenuOpen(false);
+      if (e.key === "Escape") setMenuOpenPath(null);
     };
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("touchstart", onPointerDown, { passive: true });
@@ -119,11 +122,11 @@ export default function Navbar() {
     if (!username.trim()) return;
     router.push(`/dashboard?platform=chess.com&username=${encodeURIComponent(username.trim())}`);
     setUsername("");
-    setMenuOpen(false);
+    setMenuOpenPath(null);
   };
 
-  const openMenu = () => setMenuOpen(true);
-  const closeMenu = () => setMenuOpen(false);
+  const openMenu = () => setMenuOpenPath(pathname);
+  const closeMenu = () => setMenuOpenPath(null);
 
   const closeMenuAndNavigate = (href: string) => {
     closeMenu();
@@ -132,45 +135,33 @@ export default function Navbar() {
 
   return (
     <>
-      <header className="border-b-2 border-chess-border/60 dark:border-chess-border/80 bg-chess-bg/95 dark:bg-chess-bg sticky top-0 z-[60] pt-[env(safe-area-inset-top,0px)] dark:shadow-[0_1px_0_0_rgba(255,255,255,0.04)]">
-        {/* 모바일/태블릿은 동일한 틀, 데스크톱(lg 이상)에서만 좌측 정렬이 되도록 wrapper를 분리 */}
+      <header className="border-b border-chess-border bg-chess-bg sticky top-0 z-[60] pt-[env(safe-area-inset-top,0px)]">
         <div className="max-w-screen-2xl mx-auto px-4 sm:px-6 h-14 flex items-center gap-3">
-          {/* 좌측 영역: 로고 + (xl 이상에서만) 네비 — 태블릿·iPad 는 모바일 드로어 */}
-          <div className="flex items-center gap-3 flex-1 min-w-0">
-            {/* 로고 */}
-            <Link
-              href="/"
-              className="font-pixel flex items-center gap-1.5 shrink-0 select-none px-1 py-0.5 hover:brightness-[1.03]"
-            >
-              <span className="inline-flex" aria-hidden>
-                <PixelPawnGlyph className="text-chess-primary" size={18} />
-              </span>
-              <span className="text-sm font-bold tracking-wide leading-none whitespace-nowrap">
-                <span className="text-chess-primary">foresight</span>
-                <span className="text-chess-accent">-chess</span>
+          <div className="flex items-center gap-4 flex-1 min-w-0">
+            <Link href="/" className="flex items-center gap-2 shrink-0 select-none text-chess-primary" aria-label="Foresight Chess">
+              <Image src="/foresight.svg" alt="" width={28} height={28} />
+              <span className="text-xl tracking-tight whitespace-nowrap" style={{ fontFamily: 'Baskerville, "Iowan Old Style", Georgia, serif' }}>
+                <strong>foresight</strong> chess
               </span>
             </Link>
 
-            {/* ── 데스크톱 전용 (xl 이상, 1280px+) ── */}
-            <nav className="hidden xl:flex items-center gap-1 text-sm shrink-0">
+            <nav aria-label="Primary" className="hidden 2xl:flex items-center gap-1 text-sm shrink-0">
               {NAV_ITEMS.map(({ href, labelKey }) => {
-                const active =
-                  href === "/forum"
-                    ? pathname.startsWith("/forum")
-                    : href === "/board"
-                      ? pathname.startsWith("/board")
-                      : pathname.startsWith(href);
+                const active = href === "/arena"
+                  ? pathname === "/arena"
+                  : pathname === href || pathname.startsWith(`${href}/`);
                 return (
                   <Link
                     key={href}
                     href={href}
-                    className={`font-pixel px-3 py-1.5 text-sm font-medium whitespace-nowrap transition-colors pixel-btn ${
+                    aria-current={active ? "page" : undefined}
+                    className={`px-2 py-2 text-sm font-medium whitespace-nowrap border-b-2 transition-colors ${
                       active
-                        ? "bg-chess-accent text-white dark:bg-chess-accent/22 dark:text-chess-accent"
-                        : "text-chess-muted hover:text-chess-primary bg-transparent"
+                        ? "border-chess-accent text-chess-accent"
+                        : "border-transparent text-chess-muted hover:text-chess-primary"
                     }`}
                   >
-                    {t(labelKey)}
+                    {labelKey ? t(labelKey) : href === "/arena/compare" ? (language === "ko" ? "AI 비교" : "AI Compare") : (language === "ko" ? "디자인 갤러리" : "Design Gallery")}
                   </Link>
                 );
               })}
@@ -178,7 +169,7 @@ export default function Navbar() {
           </div>
 
           {/* ── 데스크톱 검색 + 설정 (xl 이상) ── */}
-          <div className="hidden xl:flex items-center gap-3 shrink-0">
+          <div className="hidden 2xl:flex items-center gap-3 shrink-0">
             {authStatus === "authenticated" ? (
               <div className="flex items-center gap-1">
                 <Link
@@ -216,6 +207,7 @@ export default function Navbar() {
             <form onSubmit={handleSearch} className="flex items-center gap-1.5">
               <input
                 type="text"
+                aria-label={t("nav.searchPlaceholder")}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder={t("nav.searchPlaceholder")}
@@ -223,15 +215,20 @@ export default function Navbar() {
               />
               <button
                 type="submit"
-                className="font-pixel pixel-btn bg-chess-accent hover:bg-chess-accent/85 text-white font-semibold px-3 py-1.5 text-sm"
+                className="font-pixel pixel-btn bg-chess-accent hover:bg-chess-accent/85 text-white dark:text-chess-bg font-semibold px-3 py-1.5 text-sm"
               >
                 {t("nav.analyze")}
               </button>
             </form>
+            <button type="button" onClick={() => setSettingsOpen(true)} aria-label={t("settings.title")} className="p-2 text-chess-muted hover:text-chess-accent">
+              <Settings size={19} />
+            </button>
           </div>
 
-          {/* ── 모바일·태블릿 우측 아이콘 (xl 미만) ── */}
-          <div className="flex xl:hidden items-center gap-1 shrink-0">
+          <div className="flex 2xl:hidden items-center gap-1 shrink-0">
+            <button type="button" onClick={() => { closeMenu(); setSettingsOpen(true); }} aria-label={t("settings.title")} className="p-2.5 text-chess-muted hover:text-chess-accent">
+              <Settings size={20} />
+            </button>
             <button
               ref={menuToggleRef}
               type="button"
@@ -248,7 +245,7 @@ export default function Navbar() {
         {/* ── 모바일·태블릿: 헤더 바로 아래로 펼쳐지는 패널 (전체 화면 오버레이 아님) ── */}
         <div
           ref={drawerRef}
-          className={`xl:hidden fixed inset-x-0 top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-[70] overflow-hidden border-chess-border/50 bg-chess-bg/98 transition-[max-height] duration-300 ease-out motion-reduce:transition-none ${
+          className={`2xl:hidden fixed inset-x-0 top-[calc(3.5rem+env(safe-area-inset-top,0px))] z-[70] overflow-hidden border-chess-border/50 bg-chess-bg transition-[max-height] duration-300 ease-out motion-reduce:transition-none ${
             menuOpen
               ? "max-h-[calc(100dvh-3.5rem-env(safe-area-inset-top,0px))] border-t-2 shadow-[0_6px_24px_rgba(0,0,0,0.18)]"
               : "max-h-0 border-t-0 pointer-events-none"
@@ -288,7 +285,7 @@ export default function Navbar() {
               ) : (
                 <Link
                   href="/api/auth/signin?callbackUrl=%2Fpost-login"
-                  className="w-full text-center py-3 pixel-btn bg-chess-accent text-white text-sm font-semibold border-chess-accent"
+                  className="w-full text-center py-3 pixel-btn bg-chess-accent text-white dark:text-chess-bg text-sm font-semibold border-chess-accent"
                   onClick={() => closeMenu()}
                 >
                   {t("nav.signIn")}
@@ -306,6 +303,7 @@ export default function Navbar() {
                 <input
                   ref={mobileSearchRef}
                   type="search"
+                  aria-label={t("nav.searchPlaceholder")}
                   enterKeyHint="search"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
@@ -315,7 +313,7 @@ export default function Navbar() {
               </div>
               <button
                 type="submit"
-                className="font-pixel pixel-btn min-h-[44px] w-full shrink-0 bg-chess-accent px-4 py-2.5 text-base font-semibold text-white hover:bg-chess-accent/85 sm:w-auto sm:min-h-0 sm:text-sm"
+                className="font-pixel pixel-btn min-h-[44px] w-full shrink-0 bg-chess-accent px-4 py-2.5 text-base font-semibold text-white dark:text-chess-bg hover:bg-chess-accent/85 sm:w-auto sm:min-h-0 sm:text-sm"
               >
                 {t("nav.analyze")}
               </button>
@@ -324,12 +322,9 @@ export default function Navbar() {
             {/* 네비 링크 */}
             <nav className="space-y-1">
               {NAV_ITEMS.map(({ href, labelKey }) => {
-                const active =
-                  href === "/forum"
-                    ? pathname.startsWith("/forum")
-                    : href === "/board"
-                      ? pathname.startsWith("/board")
-                      : pathname.startsWith(href);
+                const active = href === "/arena"
+                  ? pathname === "/arena"
+                  : pathname === href || pathname.startsWith(`${href}/`);
                 return (
                   <button
                     key={href}
@@ -341,7 +336,7 @@ export default function Navbar() {
                         : "text-chess-muted hover:text-chess-primary bg-transparent"
                     }`}
                   >
-                    {t(labelKey)}
+                    {labelKey ? t(labelKey) : href === "/arena/compare" ? (language === "ko" ? "AI 비교" : "AI Compare") : (language === "ko" ? "디자인 갤러리" : "Design Gallery")}
                   </button>
                 );
               })}
@@ -349,6 +344,7 @@ export default function Navbar() {
           </div>
         </div>
       </header>
+      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </>
   );
 }

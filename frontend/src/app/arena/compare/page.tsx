@@ -6,6 +6,7 @@ import { isAxiosError } from "axios";
 import api from "@/shared/lib/api";
 import DrawnOpening, { type OpeningDraw } from "../DrawnOpening";
 import { type ArenaConfig, timeControlLabel } from "../config";
+import styles from "../arena.module.css";
 
 type Mode = "paired" | "position";
 type Metrics = {
@@ -39,7 +40,8 @@ export default function ComparePage() {
   const generation = useRef(0);
 
   useEffect(() => {
-    setId(new URLSearchParams(window.location.search).get("study") || "");
+    const initialStudy = new URLSearchParams(window.location.search).get("study") || "";
+    if (initialStudy) queueMicrotask(() => setId(initialStudy));
     api.get<ArenaConfig>("/arena/config").then(({ data }) => {
       setConfig(data);
       const enabled = data.models.filter((m) => m.enabled);
@@ -93,13 +95,15 @@ export default function ComparePage() {
   }
 
   const field = "w-full rounded border border-chess-muted/40 bg-transparent px-3 py-2 text-sm focus:outline-2 focus:outline-chess-primary";
-  return <main className="mx-auto max-w-5xl space-y-8 px-4 py-8 text-chess-primary">
-    <header className="space-y-2">
-      <Link href="/arena" className="text-sm underline">대국장으로</Link>
-      <h1 className="text-3xl font-bold">모델 비교</h1>
-      <p className="max-w-3xl text-sm text-chess-muted">같은 시작 위치에서 두 모델을 비교합니다. 대국 결과와 한 수 실험은 서로 합산하지 않습니다.</p>
+  return <main className={`${styles.page} ${styles.compare}`}>
+    <header className={styles.heading}>
+      <div><p className={styles.kicker}>ARENA / MODEL COMPARISON</p>
+      <h1>모델 비교</h1>
+      <p>같은 시작 위치에서 두 모델을 비교합니다. 대국 결과와 한 수 실험은 서로 합산하지 않습니다.</p></div>
+      <nav aria-label="대국 메뉴"><Link href="/arena" className={styles.link}>대국 관전실로 →</Link></nav>
     </header>
-    <form onSubmit={start} className="pixel-frame pixel-hud-fill space-y-5 p-5">
+    <form onSubmit={start} className={`${styles.compareForm} space-y-5`}>
+      <h2>비교 설정</h2>
       <fieldset className="space-y-2"><legend className="font-bold">비교 방식</legend>
         <div className="flex flex-wrap gap-5 text-sm">
           <label><input type="radio" name="mode" checked={mode === "paired"} onChange={() => setMode("paired")} /> 색을 바꾼 대국</label>
@@ -123,11 +127,13 @@ export default function ComparePage() {
       {mode === "paired" && <label className="block max-w-xs space-y-1 text-sm"><span>한 판당 최대 호출 수</span><input className={field} type="number" min={1} max={config?.max_calls || 200} value={calls} onChange={(e) => setCalls(Number(e.target.value))} required /></label>}
       <p className="text-sm">최대 유료 호출: {(!randomPair && openings.trim() ? openings.trim().split("\n").length : 1) * 2 * (mode === "position" ? 1 : calls)}회 (각 위치당 두 판)</p>
       <button className="rounded bg-chess-primary px-5 py-2 font-bold text-chess-bg disabled:opacity-50" disabled={!config?.start_allowed || starting || !white || !black || white === black}>{starting ? "시작 중…" : randomPair ? "오프닝 추첨하고 두 판 시작" : "비교 시작"}</button>
-      {config && !config.start_allowed && <p className="text-sm text-chess-muted">현재 이 환경에서는 새 비교를 시작할 수 없습니다. 기존 결과는 볼 수 있습니다.</p>}
+      {!config && !error && <p className={styles.muted}>비교 설정을 불러오는 중입니다.</p>}
+      {config && !config.start_allowed && <p className={styles.error}>{config.models.some((model) => model.reason?.includes("OPENAI_API_KEY")) ? <>API 키가 없습니다. 프로젝트 루트의 <code>.env</code>에 <code>OPENAI_API_KEY</code>를 설정하고 서버를 다시 시작하세요. 키를 브라우저에 입력하지 마세요.</> : "현재 이 환경에서는 새 비교를 시작할 수 없습니다. 서버의 모델 허용 목록과 대국 설정을 확인하세요."} 기존 결과는 볼 수 있습니다.</p>}
     </form>
     {error && <p role="alert" className="text-sm text-chess-loss">{error}</p>}
     {id && !study && !error && <p>결과를 불러오는 중입니다.</p>}
-    {study && <section className="space-y-5" aria-live="polite">
+    {!id && !study && <section className={styles.compareEmpty}><p className={styles.kicker}>RESULTS / 비교 결과</p><h2>아직 비교 결과가 없습니다</h2><p>비교 방식을 설정하고 시작하면 대국 결과와 모델별 지표를 여기에서 볼 수 있습니다.</p></section>}
+    {study && <section className={`${styles.compareResults} space-y-5`} aria-live="polite">
       <div><h2 className="text-2xl font-bold">{study.mode === "paired" ? "색을 바꾼 대국 결과" : "같은 위치 한 수 결과"}</h2><p className="mt-1 text-sm text-chess-muted">비교 ID: {study.id}</p></div>
       {study.matches[0]?.opening_draw && <DrawnOpening draw={study.matches[0].opening_draw} moves={study.matches[0].moves} />}
       <div className="overflow-x-auto"><table className="w-full min-w-[500px] text-left text-sm"><thead><tr className="border-b border-chess-muted/40"><th className="py-2">항목</th>{Object.keys(study.stats.models).map((model) => <th className="px-3 py-2" key={model}>{model}</th>)}</tr></thead><tbody>

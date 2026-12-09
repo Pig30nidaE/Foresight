@@ -20,6 +20,7 @@ import {
   PixelPawnGlyph,
 } from "@/shared/components/ui/PixelGlyphs";
 import { DEFAULT_AVATAR_PATH, resolveAvatarUrl } from "@/shared/lib/avatarUrl";
+import "@/features/dashboard/review-editorial.css";
 
 const TIME_CLASSES: TimeClass[] = ["bullet", "blitz", "rapid", "classical"];
 
@@ -47,7 +48,7 @@ function parseTimeClass(value: string | null): TimeClass | null {
 function DashboardContent() {
   const params = useSearchParams();
   const router = useRouter();
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const initUsername = params.get("username") || "";
   const initPlatform = (params.get("platform") || "chess.com") as Platform;
   const initTimeClass = parseTimeClass(params.get("timeClass")) ?? "blitz";
@@ -93,14 +94,17 @@ function DashboardContent() {
     if (urlUsername && urlUsername !== submitted) {
       const urlPlatform = (params.get("platform") || "chess.com") as Platform;
       const urlTimeClass = parseTimeClass(params.get("timeClass"));
-      setUsername(urlUsername);
-      setPlatform(urlPlatform);
-      setSubmitted(urlUsername);
-      setSubmittedPlatform(urlPlatform);
-      if (urlTimeClass) {
-        setTimeClass(urlTimeClass);
-        setDraftTimeClass(urlTimeClass);
-      }
+      const timer = window.setTimeout(() => {
+        setUsername(urlUsername);
+        setPlatform(urlPlatform);
+        setSubmitted(urlUsername);
+        setSubmittedPlatform(urlPlatform);
+        if (urlTimeClass) {
+          setTimeClass(urlTimeClass);
+          setDraftTimeClass(urlTimeClass);
+        }
+      }, 0);
+      return () => window.clearTimeout(timer);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params]);
@@ -119,7 +123,9 @@ function DashboardContent() {
   useEffect(() => {
     if (params.get("timeClass")) return;
     if (profile?.preferred_time_class) {
-      setTimeClass(profile.preferred_time_class as TimeClass);
+      const nextTimeClass = profile.preferred_time_class as TimeClass;
+      const timer = window.setTimeout(() => setTimeClass(nextTimeClass), 0);
+      return () => window.clearTimeout(timer);
     }
   }, [profile?.preferred_time_class, params]);
 
@@ -150,8 +156,12 @@ function DashboardContent() {
   );
 
   return (
-    <div className="relative space-y-5 sm:space-y-8">
-
+    <div className="review-editorial review-records relative space-y-5 sm:space-y-8">
+      <header className="review-heading">
+        <span className="review-eyebrow">{language === "en" ? "PLAYER RECORDS" : "플레이어 전적"}</span>
+        <h1>{language === "en" ? "Games worth a closer look." : "다시 보고 싶은 대국들."}</h1>
+        <p>{language === "en" ? "Search a player, explore recent records, and choose a game to review." : "플레이어를 검색하고 최근 전적에서 복기할 대국을 골라보세요."}</p>
+      </header>
       {/* Lichess 배너 */}
       {platform === "lichess" && (
         <div className="pixel-frame flex items-start gap-3 px-4 py-3 bg-chess-surface border-amber-600/50">

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useRef } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { signIn, useSession } from "next-auth/react";
 
@@ -13,6 +13,54 @@ import { useSettings } from "@/shared/components/settings/SettingsContext";
 import { PixelChartGlyph, PixelHourglassGlyph, PixelTargetGlyph } from "@/shared/components/ui/PixelGlyphs";
 import { useTranslation } from "@/shared/lib/i18n";
 import type { Platform, TimeClass } from "@/shared/types";
+import "@/features/dashboard/review-editorial.css";
+
+function ReviewEntry() {
+  const { language } = useTranslation();
+  const router = useRouter();
+  const [username, setUsername] = useState("");
+  const [timeClass, setTimeClass] = useState<TimeClass>("blitz");
+  const en = language === "en";
+
+  return (
+    <section className="review-editorial review-entry">
+      <header className="review-heading">
+        <span className="review-eyebrow">{en ? "THE REVIEW" : "대국 복기"}</span>
+        <h1>{en ? "Every game has a story." : "한 판의 이야기를 다시 보다."}</h1>
+        <p>{en ? "Find a recent game, then explore its turning points move by move." : "최근 대국을 찾아 한 수씩 돌아보고, 승부를 바꾼 순간을 살펴보세요."}</p>
+      </header>
+      <div className="review-entry-grid">
+        <div>
+          <span className="review-eyebrow">01 / {en ? "FIND A GAME" : "대국 찾기"}</span>
+          <h2>{en ? "Start with a player." : "플레이어부터 찾아보세요."}</h2>
+          <p>{en ? "Search Chess.com records and choose a game from the live history. Sign in to start the engine review." : "Chess.com 전적을 검색하고 최근 대국에서 복기할 게임을 고르세요. 엔진 분석을 시작하려면 로그인이 필요합니다."}</p>
+        </div>
+        <form className="review-search" onSubmit={(event) => {
+          event.preventDefault();
+          const name = username.trim();
+          if (name) router.push(`/dashboard?${new URLSearchParams({ platform: "chess.com", username: name, timeClass }).toString()}`);
+        }}>
+          <label htmlFor="review-username">{en ? "Chess.com username" : "Chess.com 사용자 이름"}</label>
+          <input id="review-username" value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" required placeholder={en ? "Enter a username" : "사용자 이름 입력"} />
+          <label htmlFor="review-time-class">{en ? "Time control" : "대국 방식"}</label>
+          <select id="review-time-class" value={timeClass} onChange={(event) => setTimeClass(event.target.value as TimeClass)}>
+            <option value="bullet">{en ? "Bullet" : "불릿"}</option>
+            <option value="blitz">{en ? "Blitz" : "블리츠"}</option>
+            <option value="rapid">{en ? "Rapid" : "래피드"}</option>
+            <option value="classical">{en ? "Classical" : "클래시컬"}</option>
+          </select>
+          <button type="submit" disabled={!username.trim()}>{en ? "Find games" : "대국 찾기"} <span aria-hidden="true">→</span></button>
+        </form>
+      </div>
+    </section>
+  );
+}
+
+function GameAnalysisRoute() {
+  const params = useSearchParams();
+  return params.get("gameId")?.trim() ? <GameAnalysisPageContent /> : <ReviewEntry />;
+}
+
 
 function GameAnalysisPageContent() {
   const { t, language } = useTranslation();
@@ -88,8 +136,12 @@ function GameAnalysisPageContent() {
   const orientation = whitePlayer?.toLowerCase() === username.toLowerCase() ? "white" : "black";
 
   return (
-    <section className="mx-auto w-full max-w-6xl space-y-4 sm:space-y-6">
-      {!gameId && <div className="pixel-frame p-4 text-sm text-chess-loss">{t("ga.page.missingGameId")}</div>}
+    <section className="review-editorial review-detail mx-auto w-full max-w-6xl space-y-4 sm:space-y-6">
+      {!analysisData && <header className="review-heading">
+        <span className="review-eyebrow">{language === "en" ? "THE REVIEW" : "대국 복기"}</span>
+        <h1>{queueLabel || (language === "en" ? "Game review" : "대국 복기")}</h1>
+        <Link href={dashboardHref} className="review-back">{language === "en" ? "← Back to records" : "← 전적으로 돌아가기"}</Link>
+      </header>}
       {gameId && !username && <div className="pixel-frame p-4 text-sm text-chess-loss">{t("ga.page.missingSearchContext")}</div>}
       {gameId && username && isLoading && !queueItem && <div className="pixel-frame p-4 text-sm text-chess-muted">{t("ga.page.loadingGame")}</div>}
       {gameId && username && isError && !queueItem && (
@@ -137,5 +189,5 @@ function GameAnalysisPageContent() {
 }
 
 export default function GameAnalysisPage() {
-  return <Suspense fallback={<div className="pixel-frame p-4 text-sm text-chess-muted">Loading...</div>}><GameAnalysisPageContent /></Suspense>;
+  return <Suspense fallback={<div className="pixel-frame p-4 text-sm text-chess-muted">Loading...</div>}><GameAnalysisRoute /></Suspense>;
 }

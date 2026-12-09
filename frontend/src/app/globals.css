@@ -1,202 +1,72 @@
 @import "tailwindcss";
 
-/* 한글·라틴 공통 픽셀 폰트 (파일: noonfonts 배포본, CDN) */
-@font-face {
-  font-family: "NeoDunggeunmo";
-  src: url("https://cdn.jsdelivr.net/gh/projectnoonnu/noonfonts_2108@1.1/NeoDunggeunmo.woff") format("woff");
-  font-weight: normal;
-  font-style: normal;
-  font-display: swap;
-}
-
-/* ── Chess 커스텀 팔레트 ───────────────────────────────────
-   라이트: 크림·웜 그레이
-   다크: 쿨 차콜 계층 + 구리색 액센트 (저채도, 가독성 우선)
-*/
+/* Editorial palette shared by the live application pages. */
 @theme {
-  --color-chess-bg: #fbfbf4;
-  --color-chess-surface: #f0f0e8;
-  --color-chess-elevated: #e8e8e0;
-  /* 라이트: 본문·보조 글자 한층 진하게 (가독성↑) */
-  --color-chess-border: #b9bdb4;
-  --color-chess-muted: #454039;
-  --color-chess-primary: #1a1714;
-  --color-chess-accent: #8f6630;
-  /* 버튼·칩 등 어두운 면 (라이트에서 primary와 동일 역할) */
-  --color-chess-inverse: #1a1714;
-  --color-chess-piece-w: #d8d8d0;
-  --color-chess-piece-b: #2e2a27;
-  /* 라이트: 승·패 등 의미색 — 순녹/순적에 가깝게 */
-  --color-chess-win: #16a34a;
-  --color-chess-loss: #dc2626;
-  /* 주의·무승부 등 (앰버 계열, 라이트/다크 모두 가독성) */
-  --color-chess-warn: #a16207;
-  /* 첫 수 분포 스택 바 — 라이트: 밝은 초록/회색/밝은 적색 (크림 배경에서 덜 묻히게) */
-  --color-fm-bar-win: #4ade80;
-  --color-fm-bar-draw: #9eb6cc;
-  --color-fm-bar-loss: #fb8f8f;
+  --color-chess-bg: #f5f2e9;
+  --color-chess-surface: #ebe6d8;
+  --color-chess-elevated: #e2dccd;
+  --color-chess-border: #bdb9aa;
+  --color-chess-muted: #53564c;
+  --color-chess-primary: #1e211b;
+  --color-chess-accent: #9a3225;
+  --color-chess-inverse: #1e211b;
+  --color-chess-piece-w: #e7dec6;
+  --color-chess-piece-b: #3b4a39;
+  --color-chess-win: #267443;
+  --color-chess-loss: #b43c32;
+  --color-chess-warn: #94600b;
+  --color-fm-bar-win: #72966d;
+  --color-fm-bar-draw: #a9a99c;
+  --color-fm-bar-loss: #c8796b;
 }
 
-/* ── 기본 색상 변수 ─────────────────────────────────────── */
 :root {
-  --background: #fbfbf4;
-  --foreground: #1a1714;
-  /* Pixel / arcade chrome. Keep local fallbacks so production builds do not fetch Google Fonts. */
-  --font-pixel: "NeoDunggeunmo", ui-monospace, monospace;
-  --font-pixel-legacy: ui-monospace, monospace;
-  --pixel-border-w: 2px;
-  --pixel-radius: 0px;
-  /* Checker dither (2×2) */
-  --pixel-dither: repeating-conic-gradient(
-    var(--color-chess-bg) 0% 25%,
-    color-mix(in srgb, var(--foreground) 9%, var(--color-chess-bg)) 0% 50%,
-    var(--color-chess-bg) 0% 75%,
-    color-mix(in srgb, var(--foreground) 6%, var(--color-chess-bg)) 0% 100%
-  );
+  --background: #f5f2e9;
+  --foreground: #1e211b;
+  --font-pixel: "Helvetica Neue", Arial, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --font-pixel-legacy: "Helvetica Neue", Arial, sans-serif;
+  --pixel-border-w: 1px;
+  --pixel-radius: 2px;
+  --pixel-dither: none;
 }
 
 html {
   overflow-x: hidden;
-  /* rem 기준 살짝 키움 — 영문·숫자·Tailwind text-* 전반 가독성 */
-  font-size: 103%;
-}
-
-/* PC에서 전체 폰트를 한 단계 더 키워 가독성 확보 */
-@media (min-width: 1024px) {
-  html {
-    font-size: 112%;
-  }
-}
-
-/* 영어 UI: 라틴·픽셀 폰트 상대적으로 작게 느껴질 때 rem 기준 추가 상향 */
-html[data-ui-lang="en"] {
-  font-size: 108%;
-}
-@media (min-width: 1024px) {
-  html[data-ui-lang="en"] {
-    font-size: 118%;
-  }
 }
 
 body {
   overflow-x: hidden;
-  background-color: var(--background);
+  background: var(--background);
   color: var(--foreground);
-  font-size: 18px;
-  line-height: 1.68;
-  /* 기본 본문: 한글은 네오둥근모 유지, 영문 보조는 로컬 monospace fallback 사용 */
-  font-family: "NeoDunggeunmo", var(--font-pixel-legacy, ui-monospace), ui-monospace, monospace;
-  /* 한글: 브라우저 기본(서브픽셀) 스무딩 — 전역 antialiased/none 강제보다 윤곽이 덜 흐릿한 경우가 많음 */
-  text-rendering: geometricPrecision;
-  /* Layered scan + checker dither (no smooth gradients) */
-  background-image:
-    var(--pixel-dither),
-    repeating-linear-gradient(
-      0deg,
-      transparent 0px,
-      transparent 3px,
-      color-mix(in srgb, var(--foreground) 4%, transparent) 3px,
-      color-mix(in srgb, var(--foreground) 4%, transparent) 4px
-    ),
-    repeating-linear-gradient(
-      90deg,
-      transparent 0px,
-      transparent 3px,
-      color-mix(in srgb, var(--foreground) 3%, transparent) 3px,
-      color-mix(in srgb, var(--foreground) 3%, transparent) 4px
-    );
-  background-size:
-    4px 4px,
-    auto,
-    auto;
-  background-blend-mode: multiply, normal, normal;
+  font-family: var(--font-pixel);
+  font-size: 16px;
+  line-height: 1.5;
 }
 
-/* Dark Mode — 계층: bg < surface < elevated, 테두리는 낮은 대비로 구분 */
+.site-content:not(:has(> .foresight-app)) {
+  @apply relative z-0 max-w-screen-2xl mx-auto px-4 py-6 sm:px-6 sm:py-10;
+}
+
+/* Keep the same hierarchy and readable contrast in the user's chosen theme. */
 html.dark {
-  /* 베이스: 순검정 대신 쿨 그레이 차콜 (눈부심↓, 계층은 유지) */
-  --background: #1a1b22;
-  --foreground: #e8eaef;
-
-  --color-chess-bg: #1a1b22;
-  --color-chess-surface: #23242e;
-  --color-chess-elevated: #2b2d38;
-  --color-chess-border: #3a3d4a;
-  --color-chess-muted: #8b95a8;
-  --color-chess-primary: #e8eaef;
-  --color-chess-accent: #c4a574;
-  --color-chess-inverse: #454a5c;
-  --color-chess-piece-w: #c9b896;
-  --color-chess-piece-b: #5c4033;
-  --color-chess-win: #4ade80;
-  --color-chess-loss: #f87171;
-  --color-chess-warn: #fbbf24;
-  /* 다크: 진한 대비 유지 (초록 vs 붉은색) */
-  --color-fm-bar-win: #4ade80;
-  --color-fm-bar-draw: #94a3b8;
-  --color-fm-bar-loss: #f87171;
-}
-
-html.dark {
-  --pixel-dither: repeating-conic-gradient(
-    var(--color-chess-bg) 0% 25%,
-    rgba(255, 255, 255, 0.045) 0% 50%,
-    var(--color-chess-bg) 0% 75%,
-    rgba(0, 0, 0, 0.35) 0% 100%
-  );
-}
-
-html.dark body {
-  background-color: var(--background);
-  background-image:
-    var(--pixel-dither),
-    repeating-linear-gradient(
-      0deg,
-      transparent 0px,
-      transparent 3px,
-      rgba(255, 255, 255, 0.03) 3px,
-      rgba(255, 255, 255, 0.03) 4px
-    ),
-    repeating-linear-gradient(
-      90deg,
-      transparent 0px,
-      transparent 3px,
-      rgba(255, 255, 255, 0.025) 3px,
-      rgba(255, 255, 255, 0.025) 4px
-    );
-  background-size:
-    4px 4px,
-    auto,
-    auto;
-  background-blend-mode: soft-light, normal, normal;
-}
-
-/* CRT scanlines — minimal; disabled when reduced motion */
-body::after {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 9998;
-  opacity: 0.04;
-  background: repeating-linear-gradient(
-    0deg,
-    transparent,
-    transparent 2px,
-    color-mix(in srgb, var(--foreground) 12%, transparent) 2px,
-    color-mix(in srgb, var(--foreground) 12%, transparent) 3px
-  );
-}
-
-html.dark body::after {
-  opacity: 0.045;
-  background: repeating-linear-gradient(
-    0deg,
-    transparent,
-    transparent 2px,
-    rgba(0, 0, 0, 0.35) 2px,
-    rgba(0, 0, 0, 0.35) 3px
-  );
+  --background: #1d211c;
+  --foreground: #eeeade;
+  --color-chess-bg: #1d211c;
+  --color-chess-surface: #292e27;
+  --color-chess-elevated: #343a31;
+  --color-chess-border: #596052;
+  --color-chess-muted: #b9beaf;
+  --color-chess-primary: #eeeade;
+  --color-chess-accent: #e38b79;
+  --color-chess-inverse: #454c40;
+  --color-chess-piece-w: #e7dec6;
+  --color-chess-piece-b: #879578;
+  --color-chess-win: #80c893;
+  --color-chess-loss: #f08d82;
+  --color-chess-warn: #e6bd6e;
+  --color-fm-bar-win: #80c893;
+  --color-fm-bar-draw: #a9afa2;
+  --color-fm-bar-loss: #e58d80;
 }
 
 /* ── 커스텀 스크롤바 ─────────────────────────────────────── */
@@ -206,18 +76,14 @@ html.dark body::after {
 }
 ::-webkit-scrollbar-track {
   background: var(--color-chess-bg);
-  border: 2px solid var(--color-chess-border);
-  box-shadow: inset 2px 2px 0 color-mix(in srgb, black 12%, transparent);
 }
 ::-webkit-scrollbar-thumb {
   background: var(--color-chess-border);
-  border-radius: 0;
-  border: 2px solid var(--color-chess-primary);
-  box-shadow: inset 1px 1px 0 color-mix(in srgb, white 25%, transparent);
+  border: 2px solid var(--color-chess-bg);
+  border-radius: 8px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--color-chess-accent);
-  border-color: var(--color-chess-primary);
+  background: var(--color-chess-muted);
 }
 
 /* ── 텍스트 선택 ─────────────────────────────────────────── */
@@ -322,9 +188,6 @@ html.dark .dot-grid {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  body::after {
-    display: none;
-  }
   .animate-fade-in {
     animation: none;
     opacity: 1;
@@ -335,114 +198,36 @@ html.dark .dot-grid {
   }
 }
 
-/* ── Pixel UI utilities (16-bit HUD / RPG window) ───────── */
+/* Existing feature components use these utility names. */
 .font-pixel {
-  font-family: var(--font-pixel), "NeoDunggeunmo", ui-monospace, monospace;
-  /* 영문 픽셀 UI 전반 가독성 상향 */
-  font-size: 1.18em;
-  line-height: 1.55;
-  letter-spacing: 0.035em;
-  -webkit-font-smoothing: none;
-  -moz-osx-font-smoothing: unset;
-  text-shadow:
-    1px 0 0 color-mix(in srgb, var(--color-chess-bg) 55%, transparent),
-    0 1px 0 color-mix(in srgb, black 22%, transparent);
-}
-
-html.dark .font-pixel {
-  text-shadow:
-    1px 0 0 color-mix(in srgb, var(--color-chess-bg) 40%, transparent),
-    0 1px 0 rgba(0, 0, 0, 0.65);
+  font-family: var(--font-pixel);
 }
 
 .pixel-frame {
   position: relative;
   border: var(--pixel-border-w) solid var(--color-chess-border);
   border-radius: var(--pixel-radius);
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--color-chess-primary) 35%, transparent),
-    inset 2px 2px 0 color-mix(in srgb, white 32%, transparent),
-    inset -3px -3px 0 color-mix(in srgb, black 14%, transparent),
-    4px 4px 0 color-mix(in srgb, var(--color-chess-primary) 22%, transparent);
 }
 
-html.dark .pixel-frame {
-  box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.08),
-    inset 2px 2px 0 color-mix(in srgb, white 10%, transparent),
-    inset -3px -3px 0 color-mix(in srgb, black 55%, transparent),
-    4px 4px 0 rgba(0, 0, 0, 0.65);
-}
-
-/* Dithered panel fill inside HUD windows */
 .pixel-hud-fill {
-  background-color: var(--color-chess-surface);
-  background-image: var(--pixel-dither);
-  background-size: 4px 4px;
-  background-blend-mode: multiply;
-}
-
-html.dark .pixel-hud-fill {
-  background-color: color-mix(in srgb, var(--color-chess-surface) 88%, black);
-  background-blend-mode: soft-light;
+  background: var(--color-chess-surface);
 }
 
 /* First-move stacked bar textures */
-.fm-texture-win {
-  background-color: var(--color-fm-bar-win);
-  background-image: repeating-linear-gradient(
-    45deg,
-    transparent,
-    transparent 2px,
-    color-mix(in srgb, black 18%, transparent) 2px,
-    color-mix(in srgb, black 18%, transparent) 3px
-  );
-}
-.fm-texture-draw {
-  background-color: var(--color-fm-bar-draw);
-  background-image: repeating-linear-gradient(
-    -45deg,
-    transparent,
-    transparent 2px,
-    color-mix(in srgb, black 14%, transparent) 2px,
-    color-mix(in srgb, black 14%, transparent) 3px
-  );
-}
-.fm-texture-loss {
-  background-color: var(--color-fm-bar-loss);
-  background-image: repeating-linear-gradient(
-    90deg,
-    transparent,
-    transparent 2px,
-    color-mix(in srgb, black 16%, transparent) 2px,
-    color-mix(in srgb, black 16%, transparent) 3px
-  );
-}
+.fm-texture-win { background-color: var(--color-fm-bar-win); }
+.fm-texture-draw { background-color: var(--color-fm-bar-draw); }
+.fm-texture-loss { background-color: var(--color-fm-bar-loss); }
 
 .pixel-btn {
   border: var(--pixel-border-w) solid var(--color-chess-border);
   border-radius: var(--pixel-radius);
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, white 22%, transparent),
-    2px 2px 0 color-mix(in srgb, var(--color-chess-primary) 15%, transparent);
-}
-
-.pixel-btn:active {
-  box-shadow: inset 2px 2px 0 color-mix(in srgb, black 15%, transparent);
-  transform: translate(1px, 1px);
-}
-
-html.dark .pixel-btn {
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, white 6%, transparent),
-    2px 2px 0 rgba(0, 0, 0, 0.5);
 }
 
 .pixel-input {
   border: var(--pixel-border-w) solid var(--color-chess-border);
   border-radius: var(--pixel-radius);
   background: var(--color-chess-surface);
-  box-shadow: inset 2px 2px 0 color-mix(in srgb, black 8%, transparent);
+  box-shadow: none;
   line-height: 1.5;
 }
 
@@ -479,83 +264,19 @@ html.dark .pixel-input:focus {
   font-size: 11px;
   line-height: 1;
   padding: 4px 6px;
-  border: 2px solid var(--color-chess-primary);
-  background: var(--color-chess-warn);
-  color: var(--color-chess-inverse);
-  image-rendering: pixelated;
-  box-shadow:
-    inset 1px 1px 0 color-mix(in srgb, white 35%, transparent),
-    2px 2px 0 color-mix(in srgb, black 35%, transparent);
+  border: 1px solid var(--color-chess-border);
+  background: var(--color-chess-surface);
+  color: var(--color-chess-primary);
   display: inline-flex;
   align-items: center;
   gap: 4px;
 }
 
-html.dark .pixel-sticker {
-  color: #1a1b22;
-  box-shadow:
-    inset 1px 1px 0 rgba(255, 255, 255, 0.2),
-    2px 2px 0 rgba(0, 0, 0, 0.7);
-}
-
-@keyframes pixel-glitch-text {
-  0%,
-  92%,
-  100% {
-    filter: none;
-    transform: translate(0, 0);
-  }
-  93% {
-    text-shadow:
-      2px 0 var(--color-chess-accent),
-      -1px 0 var(--color-chess-loss),
-      0 0 0 var(--color-chess-primary);
-    transform: translate(-1px, 0);
-  }
-  94% {
-    text-shadow:
-      -1px 0 var(--color-chess-accent),
-      1px 0 var(--color-chess-warn);
-    transform: translate(1px, 0);
-  }
-  95% {
-    text-shadow: 1px 1px 0 color-mix(in srgb, var(--color-chess-accent) 50%, transparent);
-    transform: translate(0, 0);
-  }
-}
-
-.pixel-glitch-title {
-  animation: pixel-glitch-text 8s steps(1, end) infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .pixel-glitch-title {
-    animation: none;
-  }
-  .pixel-btn:active {
-    transform: none;
-  }
-}
-
 /* Insufficient-data overlay: no backdrop blur */
 .pixel-lock-overlay {
-  background: color-mix(in srgb, var(--color-chess-bg) 82%, var(--color-chess-muted));
-  background-image: repeating-linear-gradient(
-    45deg,
-    transparent,
-    transparent 4px,
-    color-mix(in srgb, var(--foreground) 6%, transparent) 4px,
-    color-mix(in srgb, var(--foreground) 6%, transparent) 5px
-  );
+  background: color-mix(in srgb, var(--color-chess-bg) 90%, var(--color-chess-muted));
 }
 
 html.dark .pixel-lock-overlay {
-  background: color-mix(in srgb, var(--color-chess-bg) 75%, black);
-  background-image: repeating-linear-gradient(
-    45deg,
-    transparent,
-    transparent 4px,
-    rgba(255, 255, 255, 0.04) 4px,
-    rgba(255, 255, 255, 0.04) 5px
-  );
+  background: color-mix(in srgb, var(--color-chess-bg) 90%, black);
 }

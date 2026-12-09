@@ -97,14 +97,18 @@ function Arena() {
   const creatingRef = useRef(false);
   const [createError, setCreateError] = useState("");
   const [match, setMatch] = useState<Match | null>(null);
-  const [loadError, setLoadError] = useState("");
-  const [connection, setConnection] = useState("불러오는 중");
-  const [selected, setSelected] = useState<number | null>(null);
-  const [now, setNow] = useState(Date.now());
+  const [loadErrorState, setLoadErrorState] = useState<{ id: string; message: string } | null>(null);
+  const [connectionState, setConnectionState] = useState<{ id: string; status: string } | null>(null);
+  const [selectedState, setSelectedState] = useState<{ id: string | null; index: number | null }>({ id: null, index: null });
+  const [now, setNow] = useState(0);
+  const loadError = loadErrorState?.id === matchId ? loadErrorState.message : "";
+  const connection = connectionState?.id === matchId ? connectionState.status : "불러오는 중";
+  const selected = selectedState.id === matchId ? selectedState.index : null;
+  const setSelected = useCallback((index: number | null) => setSelectedState({ id: matchId, index }), [matchId]);
 
   const loadConfig = useCallback(() => {
-    setConfigError("");
     api.get<ArenaConfig>("/arena/config").then(({ data }) => {
+      setConfigError("");
       setConfig(data);
       const enabled = data.models.filter((m) => m.enabled);
       setWhite((value) => value || enabled[0]?.id || data.models[0]?.id || "");
@@ -114,7 +118,7 @@ function Arena() {
   }, []);
   useEffect(() => { if (!matchId) loadConfig(); }, [loadConfig, matchId]);
   useEffect(() => {
-    if (!matchId) { setMatch(null); setLoadError(""); setSelected(null); return; }
+    if (!matchId) return;
     let active = true;
     let source: EventSource | undefined;
     let frame = 0;
@@ -126,17 +130,16 @@ function Arena() {
       pending = [];
       setMatch((current) => current?.id === matchId ? { ...current, events: current.events.concat(batch) } : current);
     }
-    setMatch(null); setLoadError(""); setSelected(null); setConnection("불러오는 중");
     api.get<Match>(`/arena/matches/${encodeURIComponent(matchId)}`).then(({ data }) => {
       if (!active) return;
       const events = [...data.events].sort((a, b) => a.seq - b.seq);
       setMatch({ ...data, events });
       let cursor = events.at(-1)?.seq ?? 0;
-      if (events.at(-1)?.type === "finished") { setConnection("종료됨"); return; }
+      if (events.at(-1)?.type === "finished") { setConnectionState({ id: matchId, status: "종료됨" }); return; }
       const base = String(api.defaults.baseURL || "").replace(/\/+$/, "");
       source = new EventSource(`${base}/arena/matches/${encodeURIComponent(matchId)}/stream?after=${cursor}`);
-      source.onopen = () => { if (active) setConnection("실시간 연결됨"); };
-      source.onerror = () => { if (active) setConnection("연결이 끊겼습니다. 자동으로 다시 연결합니다."); };
+      source.onopen = () => { if (active) setConnectionState({ id: matchId, status: "실시간 연결됨" }); };
+      source.onerror = () => { if (active) setConnectionState({ id: matchId, status: "연결이 끊겼습니다. 자동으로 다시 연결합니다." }); };
       source.onmessage = (message) => {
         let event: Event;
         try { event = JSON.parse(message.data) as Event; } catch { return; }
@@ -144,12 +147,17 @@ function Arena() {
         cursor = event.seq;
         pending.push(event);
         if (event.type === "finished") {
-          source?.close(); cancelAnimationFrame(frame); flush(); setConnection("종료됨");
+          source?.close(); cancelAnimationFrame(frame); flush(); setConnectionState({ id: matchId, status: "종료됨" });
         } else if (!frame) {
           frame = requestAnimationFrame(flush);
         }
       };
-    }).catch((error) => { if (active) { setLoadError(errorMessage(error)); setConnection("연결 실패"); } });
+    }).catch((error) => {
+      if (active) {
+        setLoadErrorState({ id: matchId, message: errorMessage(error) });
+        setConnectionState({ id: matchId, status: "연결 실패" });
+      }
+    });
     return () => { active = false; source?.close(); cancelAnimationFrame(frame); };
   }, [matchId]);
 
@@ -196,9 +204,12 @@ function Arena() {
   const turnActive = turn && !finished && !events.some((event) => event.seq > turn.seq && (event.type === "attempt" || event.type === "move" || event.type === "finished"));
   useEffect(() => {
     if (!turnActive) return;
-    setNow(Date.now());
+    const immediate = window.setTimeout(() => setNow(Date.now()), 0);
     const timer = window.setInterval(() => setNow(Date.now()), 250);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearTimeout(immediate);
+      window.clearInterval(timer);
+    };
   }, [turnActive]);
   const visibleIndex = replay ? Math.min(selected ?? replay.moves.length, replay.moves.length) : 0;
   const selectedPly = replay && visibleIndex > 0 ? replay.moves[visibleIndex - 1].ply : null;
@@ -246,11 +257,11 @@ function Arena() {
   const missingKey = config?.models.some((model) => model.reason?.includes("OPENAI_API_KEY"));
 
   return <div className={styles.page}>
-    <header className={styles.heading}><div><p className={styles.kicker}>FORESIGHT / AI CHESS</p><h1>AI 대국 관전실</h1><p>모델의 대국과 엔진 분석을 한 수씩 살펴보세요.</p></div>
+    <header className={styles.heading}><div><p className={styles.kicker}>ARENA / AI CHESS</p><h1>AI 대국 관전실</h1><p>모델의 대국과 엔진 분석을 한 수씩 살펴보세요.</p></div>
       <nav aria-label="대국 메뉴">{matchId && <Link href="/arena" className={styles.link}>새 대국 설정</Link>}<Link href="/arena/compare" className={styles.link}>오프닝 추첨 · 색 교환 두 판</Link></nav></header>
     <div className={matchId ? styles.watchLayout : styles.layout}>
       {!matchId && <section className={styles.setup} aria-labelledby="setup-title"><h2 id="setup-title">새 대국</h2>
-        {configError && <p role="alert" className={styles.error}>{configError} <button type="button" onClick={loadConfig}>다시 시도</button></p>}
+        {configError && <p role="alert" className={styles.error}>{configError} <button type="button" onClick={() => { setConfigError(""); loadConfig(); }}>다시 시도</button></p>}
         {!config && !configError && <p>설정을 불러오는 중입니다.</p>}
         {config && <form onSubmit={create}>
           {([ ["백", white, setWhite], ["흑", black, setBlack] ] as const).map(([label, value, set]) => <label key={label}>{label} 모델<select value={value} onChange={(e) => set(e.target.value)}>{liveModels.map((model) => <option key={model.id} value={model.id} disabled={!model.enabled}>{model.id}{!model.enabled ? ` (${modelReason(model.reason)})` : ""}</option>)}</select></label>)}
@@ -265,7 +276,7 @@ function Arena() {
         </form>}
       </section>}
       <section className={styles.match} aria-label="대국 관전">
-        {!matchId && <div className={styles.empty}><h2>관전할 대국이 없습니다</h2><p>왼쪽에서 모델을 선택해 대국을 시작하세요. 대국 주소를 저장하면 나중에 다시 볼 수 있습니다.</p></div>}
+        {!matchId && <div className={styles.empty}><p className={styles.kicker}>MATCH / 대국 관전</p><h2>관전할 대국이 없습니다</h2><p>대국 설정에서 모델을 선택해 시작하세요. 대국 주소를 저장하면 나중에 다시 볼 수 있습니다.</p><Link href="/arena/compare" className={styles.link}>같은 위치에서 모델 비교하기 →</Link></div>}
         {matchId && loadError && <div role="alert" className={styles.empty}><h2>대국을 불러올 수 없습니다</h2><p>{loadError}</p><button onClick={() => window.location.reload()}>다시 불러오기</button></div>}
         {matchId && (!match || match.id !== matchId) && !loadError && <p>대국을 불러오는 중입니다.</p>}
         {matchId && match?.id === matchId && <><div className={styles.matchHead}><div><h2>{match.white} <span>vs</span> {match.black}</h2><p>대국 ID: {match.id}</p></div><div role="status" className={styles.status}>{connection}</div></div>

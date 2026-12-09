@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { connection } from "next/server";
 import "./globals.css";
 import Providers from "@/shared/components/layout/Providers";
 import Navbar from "@/shared/components/layout/Navbar";
@@ -12,9 +13,8 @@ export const viewport: Viewport = {
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://fsight.app"),
-  title: "foresight-chess",
-  description:
-    "Chess.com / Lichess 전적 검색",
+  title: { default: "Foresight Chess", template: "%s · Foresight Chess" },
+  description: "AI 체스 대국을 관전하고, 내 기보를 Stockfish로 복기하고, 포럼에서 국면을 토론하세요.",
   keywords: [
     "chess",
     "체스",
@@ -50,9 +50,7 @@ export const metadata: Metadata = {
     images: ["/images/foresight-chess-thumbnail.png"],
   },
   icons: {
-    icon: "/images/foresight-chess-thumbnail.png",
-    shortcut: "/images/foresight-chess-thumbnail.png",
-    apple: "/images/foresight-chess-thumbnail.png",
+    icon: "/foresight.svg",
   },
   robots: {
     index: true,
@@ -67,11 +65,13 @@ export const metadata: Metadata = {
   },
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  // Next must render the document with the same per-request nonce as the CSP.
+  await connection();
   const apiBaseUrl = resolveApiBaseUrl();
 
   return (
@@ -82,7 +82,7 @@ export default function RootLayout({
       <body className="min-h-screen bg-[var(--background)] text-[var(--foreground)]">
         <Providers apiBaseUrl={apiBaseUrl}>
           <Navbar />
-          <main className="relative z-0 max-w-screen-2xl mx-auto px-4 py-6 sm:px-6 sm:py-10">
+          <main id="main-content" className="site-content">
             {children}
           </main>
           <AnalysisQueueDrawer />

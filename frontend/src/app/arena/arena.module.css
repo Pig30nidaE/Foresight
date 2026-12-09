@@ -69,3 +69,45 @@
 @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } .setup form { grid-template-columns: repeat(2, minmax(0, 1fr)); } .setup details, .setup .primary, .setup .error { grid-column: 1 / -1; } }
 @media (max-width: 650px) { .stations { grid-template-columns: 1fr; } }
 @media (max-width: 600px) { .page { padding: 1.4rem .75rem 3rem; } .heading { align-items: start; flex-direction: column; } .setup form, .boardLayout { grid-template-columns: 1fr; } .setup details, .setup .primary, .setup .error { grid-column: auto; } .matchHead { flex-direction: column; } .status { text-align: left; } }
+
+/* The arena shares the editorial palette across light and dark themes. */
+.page {
+  max-width: 1200px;
+  padding: 24px 0 5rem;
+  width: 100%;
+  color: var(--color-chess-primary);
+}
+.heading { border-bottom: 1px solid var(--color-chess-primary); padding-bottom: 30px; margin-bottom: 30px; }
+.heading h1 { font: 400 clamp(42px, 6vw, 70px)/1.04 Baskerville, "Iowan Old Style", Georgia, serif; letter-spacing: -.045em; margin: 12px 0 11px; }
+.heading p:not(.kicker) { color: var(--color-chess-muted); }
+.kicker { font: 600 11px/1.45 ui-monospace, "SFMono-Regular", Consolas, monospace; letter-spacing: .09em; color: var(--color-chess-accent); }
+.link { color: var(--color-chess-accent); font-size: .875rem; text-decoration-color: var(--color-chess-border); white-space: normal; }
+.link:hover { text-decoration-color: currentColor; }
+.layout { grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); gap: clamp(24px, 4vw, 48px); }
+.setup, .match { border: 0; border-top: 1px solid var(--color-chess-primary); background: transparent; padding: 1rem 0; }
+.setup h2, .match h2, .compare h2 { font: 400 29px/1.2 Baskerville, "Iowan Old Style", Georgia, serif; letter-spacing: -.035em; }
+.setup input, .setup select, .compareForm select, .compareForm textarea, .compareForm input:not([type="radio"]) { border: 1px solid var(--color-chess-border); border-radius: 0; background: var(--color-chess-bg); color: var(--color-chess-primary); }
+.setup input, .setup select { padding: .7rem; }
+.setup details { border-color: color-mix(in srgb, var(--color-chess-border) 65%, var(--color-chess-bg)); }
+.primary, .compareForm button { border: 1px solid var(--color-chess-primary); border-radius: 0; background: var(--color-chess-primary); color: var(--color-chess-bg); min-height: 44px; }
+.primary:not(:disabled):hover, .compareForm button:not(:disabled):hover { background: var(--color-chess-accent); border-color: var(--color-chess-accent); color: var(--color-chess-bg); }
+.empty { max-width: 42rem; padding: 3rem 0; }
+.empty h2, .compareEmpty h2 { margin: .8rem 0; }
+.empty p:not(.kicker), .compareEmpty p:not(.kicker) { color: var(--color-chess-muted); line-height: 1.6; margin-bottom: 1.2rem; }
+.error { color: var(--color-chess-accent); }
+.page button:focus-visible, .page a:focus-visible, .page input:focus-visible, .page select:focus-visible, .page textarea:focus-visible, .page summary:focus-visible { outline: 2px solid var(--color-chess-accent); outline-offset: 3px; }
+.matchHead h2 { font-size: clamp(1.5rem, 3vw, 2.2rem); }
+.board h3, .moves h3, .analysis h3 { font-family: Baskerville, "Iowan Old Style", Georgia, serif; font-size: 1.35rem; font-weight: 400; }
+.compare { max-width: 1200px; }
+.compareForm { border-top: 1px solid var(--color-chess-primary); border-bottom: 1px solid var(--color-chess-border); padding: 1rem 0 2rem; }
+.compareForm h2 { margin: 0 0 1.5rem; }
+.compareForm fieldset { border: 0; padding: 0; min-width: 0; }
+.compareForm legend { margin-bottom: .5rem; }
+.compareForm input[type="radio"] { accent-color: var(--color-chess-accent); }
+.compareEmpty, .compareResults { border-top: 1px solid var(--color-chess-primary); margin-top: 2rem; padding-top: 1rem; }
+.compareEmpty { padding-bottom: 2rem; }
+.compareResults table { border-collapse: collapse; }
+.compareResults th, .compareResults td { border-color: color-mix(in srgb, var(--color-chess-border) 65%, var(--color-chess-bg)); vertical-align: top; }
+.compareResults a { color: var(--color-chess-accent); text-underline-offset: .2em; }
+@media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+@media (max-width: 600px) { .page { padding: 12px 0 3rem; } .heading { padding-bottom: 22px; margin-bottom: 22px; } .empty { padding: 1.5rem 0; } }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import ChessBoard from "@/features/dashboard/components/ChessBoard";
+import { Chessboard } from "react-chessboard";
 import { validateVariation } from "./variations.mjs";
 import styles from "./arena.module.css";
 
@@ -15,7 +15,19 @@ export default function MatchBoard({ fen, rootFen, lastMove, pv }: Props) {
   const move = index === null ? lastMove : index > 0 ? line[index - 1].uci : undefined;
   return <section aria-label="대국 보드" className={styles.board}>
     <h3>{index === null ? "실제 대국" : "엔진 예상 수순"}</h3>
-    <ChessBoard fen={shown} size={650} lastMove={move ? { from: move.slice(0, 2), to: move.slice(2, 4) } : undefined} />
+    <Chessboard options={{
+      position: shown,
+      allowDragging: false,
+      allowDrawingArrows: false,
+      animationDurationInMs: 220,
+      boardStyle: { width: "100%", aspectRatio: "1" },
+      lightSquareStyle: { backgroundColor: "#e7dec6" },
+      darkSquareStyle: { backgroundColor: "#879578" },
+      squareStyles: move ? {
+        [move.slice(0, 2)]: { backgroundColor: "#e5c477" },
+        [move.slice(2, 4)]: { backgroundColor: "#a58946" },
+      } : {},
+    }} />
     {line.length > 0 && <div className={styles.engineControls}>{index === null
       ? <button type="button" onClick={() => setStep(0)}>엔진 예상 수순 보기</button>
       : <><span aria-live="polite">{index} / {line.length}수{index > 0 ? ` · ${line[index - 1].san}` : " · 착수 전"}</span>

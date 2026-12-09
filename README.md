@@ -32,6 +32,19 @@ make logs
 - Backend API: <http://localhost:8000>
 - Health: <http://localhost:8000/health>
 
+## 디자인 통합 로컬 MVP
+
+`integration/local-design-mvp`에서 `/`는 디자인 시안의 픽셀 나이트 홈입니다. **AI 대국**은 `/arena`, **모델 비교**는 `/arena/compare`, **게임 리뷰**는 `/game-analysis`의 실제 기능으로 연결됩니다. 리뷰에서는 Chess.com 선수의 기보를 찾고 로그인 후 Stockfish 분석을 실행합니다.
+
+`/design/screens`는 별도의 시안 모음입니다. 이 경로의 예시 대국·순위·작성 폼은 실제 경기 기록이나 게시물을 만들지 않습니다. 연구 PR의 코드와 산출물은 `research-local/`에 분리해 앱에서 제공하지 않습니다.
+
+기존 통합 환경 파일과 DB를 그대로 사용하려면 저장소 루트에서 실행하세요.
+
+```bash
+FORESIGHT_BACKEND_ENV=.env.integration.local docker compose \
+  -p foresight-integration --env-file .env.integration.local up -d --build --wait
+```
+
 ## AI 체스 대국 (로컬)
 
 `.env`에 `OPENAI_API_KEY`를 설정하고 `docker compose up -d --build`를 실행한 뒤 <http://localhost:3000/arena>에서 대국을 시작합니다. 로그인은 필요하지 않으며 모델 호출에 요금이 발생하므로 첫 점검은 최대 2~4회로 제한하세요. 키는 브라우저나 `NEXT_PUBLIC_*` 변수에 넣지 마세요.

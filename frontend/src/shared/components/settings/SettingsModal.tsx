@@ -5,6 +5,11 @@ import { useState, useEffect, useRef } from "react";
 const DEPTH_OPTIONS = [12, 18, 24];
 
 export default function SettingsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  if (!open) return null;
+  return <SettingsDialogContent onClose={onClose} />;
+}
+
+function SettingsDialogContent({ onClose }: { onClose: () => void }) {
   const { language, setLanguage, theme, setTheme, stockfishDepth, setStockfishDepth } = useSettings();
   const { t } = useTranslation();
   const [draftLang, setDraftLang] = useState(language);
@@ -14,24 +19,10 @@ export default function SettingsModal({ open, onClose }: { open: boolean; onClos
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    if (!open) return;
-    setDraftLang(language);
-    setDraftTheme(theme);
-    setDraftDepth(stockfishDepth);
-    setSavedFlash(false);
-    if (closeTimerRef.current) {
-      clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-  }, [open, language, theme, stockfishDepth]);
-
-  useEffect(() => {
     return () => {
       if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
     };
   }, []);
-
-  if (!open) return null;
 
   const onApply = () => {
     setLanguage(draftLang);
@@ -57,7 +48,7 @@ export default function SettingsModal({ open, onClose }: { open: boolean; onClos
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-end bg-black/25 dark:bg-black/55 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[80] flex items-start justify-end bg-black/25 dark:bg-black/55 backdrop-blur-[2px]"
       onClick={closeAndClearTimer}
       role="dialog"
       aria-modal="true"

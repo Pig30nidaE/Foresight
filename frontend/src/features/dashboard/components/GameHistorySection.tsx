@@ -39,7 +39,7 @@ function getMoveCount(pgn: string): number | null {
   return m ? m.length : null;
 }
 
-function getTerminationKey(pgn: string, platform: string): I18nKey | null {
+function getTerminationKey(pgn: string): I18nKey | null {
   const term = parsePgnHeader(pgn, "Termination");
   if (!term) return null;
   const t = term.toLowerCase();
@@ -210,7 +210,7 @@ function GameCard({
 
   const pgn = game.pgn ?? "";
   const moveCount  = getMoveCount(pgn);
-  const terminationKey = getTerminationKey(pgn, game.platform);
+  const terminationKey = getTerminationKey(pgn);
   const timeControl = getTimeControl(pgn, language as "ko" | "en");
   const lengthLabel = moveCount != null ? t(getGameLengthLabelKey(moveCount)) : null;
 
@@ -260,6 +260,8 @@ function GameCard({
     >
       {/* ── 헤더 ── */}
       <button
+        type="button"
+        aria-expanded={open}
         onClick={() => setOpen((p) => !p)}
         className={`w-full p-3 sm:p-4 transition-all duration-200 text-left ${
           open
@@ -586,7 +588,8 @@ export default function GameHistorySection({
     const found = games.some((g) => g.game_id === focusGameId);
     if (!found) {
       if (games.length >= maxGames && maxGames < 180) {
-        setMaxGames((prev) => prev + 30);
+        const expandTimer = window.setTimeout(() => setMaxGames((prev) => prev + 30), 0);
+        return () => window.clearTimeout(expandTimer);
       }
       return;
     }
