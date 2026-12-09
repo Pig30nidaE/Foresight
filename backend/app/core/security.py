@@ -1,9 +1,9 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 
+import jwt
 from fastapi import HTTPException, status
-from jose import jwt
-from jose.exceptions import ExpiredSignatureError, JWTError
+from jwt.exceptions import ExpiredSignatureError, InvalidTokenError
 
 from app.core.config import settings
 
@@ -60,7 +60,7 @@ def decode_access_token(token: str) -> dict:
             options={
                 "verify_aud": False,
                 "verify_signature": True,
-                "require_exp": True,
+                "require": ["exp"],
             },
         )
     except ExpiredSignatureError as exc:
@@ -68,7 +68,7 @@ def decode_access_token(token: str) -> dict:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token expired",
         ) from exc
-    except JWTError as exc:
+    except InvalidTokenError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token",

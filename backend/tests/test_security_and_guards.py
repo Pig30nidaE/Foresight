@@ -1,10 +1,78 @@
 import unittest
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import patch
 
+import jwt
 from fastapi import HTTPException
 
-from app.api.deps import get_current_admin, get_current_user_completed
-from app.core.security import parse_uuid
+from app.api.deps import (
+    get_current_admin,
+    get_current_user_completed,
+    get_optional_token_payload,
+    get_token_payload,
+)
+from app.core.config import settings
+from app.core.security import decode_access_token, parse_uuid
+
+
+class TokenValidationTests(unittest.TestCase):
+    def test_bridge_token_validation(self):
+        secret = "test-bridge-secret-that-is-long-enough-for-hs384-validation"
+        now = datetime.now(timezone.utc)
+        claims = {
+            "sub": "user-1",
+            "iss": "test-issuer",
+            "aud": "another-service",
+            "iat": now,
+            "exp": now + timedelta(minutes=5),
+        }
+        with patch.object(settings, "BRIDGE_JWT_SECRET", secret), \
+             patch.object(settings, "JWT_ALGORITHM", "HS256"), \
+             patch.object(settings, "JWT_ISSUER", "test-issuer"):
+            token = jwt.encode(claims, secret, algorithm="HS256")
+            self.assertEqual(decode_access_token(token)["sub"], "user-1")
+            invalid_claims = [
+                ({**claims, "exp": now - timedelta(minutes=1)}, "Token expired"),
+                ({key: value for key, value in claims.items() if key != "exp"}, "Invalid token"),
+                ({**claims, "iss": "other-issuer"}, "Invalid token"),
+                ({key: value for key, value in claims.items() if key != "iss"}, "Invalid token"),
+                ({**claims, "nbf": now + timedelta(minutes=5)}, "Invalid token"),
+                ({**claims, "iat": now + timedelta(minutes=5)}, "Invalid token"),
+            ]
+            for payload, message in invalid_claims:
+                with self.subTest(message=message), self.assertRaises(HTTPException) as ctx:
+                    decode_access_token(jwt.encode(payload, secret, algorithm="HS256"))
+                self.assertEqual(ctx.exception.status_code, 401)
+                self.assertEqual(ctx.exception.detail, message)
+            with self.assertRaises(HTTPException) as ctx:
+                decode_access_token(jwt.encode(claims, "wrong-secret-that-is-long-enough", algorithm="HS256"))
+            self.assertEqual(ctx.exception.status_code, 401)
+            with self.assertRaises(HTTPException) as ctx:
+                decode_access_token(jwt.encode(claims, secret, algorithm="HS384"))
+            self.assertEqual(ctx.exception.status_code, 401)
+            with self.assertRaises(HTTPException) as ctx:
+                decode_access_token("malformed")
+            self.assertEqual(ctx.exception.status_code, 401)
+
+
+class TokenDependencyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_bearer_authentication(self):
+        secret = "test-bridge-secret-that-is-long-enough"
+        claims = {
+            "sub": "user-1",
+            "iss": "test-issuer",
+            "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
+        }
+        with patch.object(settings, "BRIDGE_JWT_SECRET", secret), \
+             patch.object(settings, "JWT_ALGORITHM", "HS256"), \
+             patch.object(settings, "JWT_ISSUER", "test-issuer"):
+            token = jwt.encode(claims, secret, algorithm="HS256")
+            self.assertEqual((await get_token_payload(f"Bearer {token}"))["sub"], "user-1")
+            self.assertIsNone(await get_optional_token_payload("Bearer malformed"))
+            with self.assertRaises(HTTPException) as ctx:
+                await get_token_payload("Bearer malformed")
+            self.assertEqual(ctx.exception.status_code, 401)
 
 
 class SecurityGuardTests(unittest.IsolatedAsyncioTestCase):
