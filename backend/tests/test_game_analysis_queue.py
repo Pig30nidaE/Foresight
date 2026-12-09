@@ -113,7 +113,7 @@ async def test_free_two_pass_review_and_final_only_cache_replay():
     assert preview["depth"] == 8 and final["depth"] == 12
     assert final["engine"] == preview["engine"]
     assert final["wdl_model"] == "stockfish-native"
-    assert final["policy_version"] == "review-v14"
+    assert final["policy_version"] == "review-v17"
     assert final["nodes_budget"] >= preview["nodes_budget"]
     assert final["opening"]["eco"] == "A00" and final["opening"]["name"] == "Uncommon Opening"
     for phase_moves in (events[3:7], events[9:13]):

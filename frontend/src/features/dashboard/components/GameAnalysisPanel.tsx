@@ -6,10 +6,10 @@ import type { AnalyzedMove, BothPlayersAnalysis, MoveTier, ReviewLine } from "@/
 import { useTranslation } from "@/shared/lib/i18n";
 import ChessBoard from "./ChessBoard";
 
-const TIERS = ["TH", "TF", "T1", "T2", "T3", "T4", "T5", "T6"] as const;
+const TIERS = ["theory", "forced", "insight", "best", "precise", "solid", "slip", "mistake", "collapse"] as const;
 const TIER_COLORS: Record<MoveTier, string> = {
-  TH: "#8b5cf6", TF: "#0ea5e9", T1: "#22c55e", T2: "#10b981",
-  T3: "#34d399", T4: "#84cc16", T5: "#f59e0b", T6: "#ef4444",
+  theory: "#a78bfa", forced: "#38bdf8", insight: "#22d3ee", best: "#22c55e",
+  precise: "#4ade80", solid: "#a3e635", slip: "#fbbf24", mistake: "#f97316", collapse: "#ef4444",
 };
 const INITIAL_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 type Filter = MoveTier | "all" | "unclassified";
@@ -26,8 +26,7 @@ function TierLabel({ tier }: { tier: MoveTier | null }) {
   return (
     <span className="inline-flex items-center gap-1.5 min-w-0 text-xs font-semibold text-chess-primary">
       <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ backgroundColor: tier ? TIER_COLORS[tier] : "#64748b" }} aria-hidden />
-      <span>{tier ? t(`review.tier.${tier.toLowerCase() as Lowercase<MoveTier>}`) : t("review.unclassified")}</span>
-      {tier && <span className="text-[10px] text-chess-muted tabular-nums">{tier}</span>}
+      <span>{tier ? t(`review.tier.${tier}`) : t("review.unclassified")}</span>
     </span>
   );
 }
@@ -130,7 +129,7 @@ export default function GameAnalysisPanel({ data, boardOrientation, onClose }: {
     else if (e.bottom > c.bottom) container.scrollTop += e.bottom - c.bottom;
   }, [selectedIndex, filter]);
 
-  const nextKey = moves.findIndex((move, n) => n > selectedIndex && (move.tier === "T1" || move.tier === "T6" || move.is_only_best));
+  const nextKey = moves.findIndex((move, n) => n > selectedIndex && (move.tier === "insight" || move.tier === "mistake" || move.tier === "collapse"));
   const opening = data.opening;
   const moveText = selected ? `${selected.move_number}${selected.color === "white" ? "." : "..."} ${selected.san}` : "—";
 
@@ -189,13 +188,13 @@ export default function GameAnalysisPanel({ data, boardOrientation, onClose }: {
 
         <div className="min-w-0 space-y-3">
           {selected && (
-            <div className="pixel-frame p-3 space-y-3 bg-chess-surface/35">
+            <div className="pixel-frame p-3 space-y-3 bg-chess-surface/35" style={selected.tier === "insight" || selected.tier === "collapse" ? { borderLeft: `3px solid ${TIER_COLORS[selected.tier]}` } : undefined}>
               <div className="flex flex-wrap justify-between items-center gap-2">
                 <TierLabel tier={selected.tier} />
                 <button type="button" disabled={nextKey < 0} className="pixel-btn px-3 py-1.5 text-xs disabled:opacity-40" onClick={() => { selectMove(nextKey); setFilter("all"); }}>{t("review.nextKey")}</button>
               </div>
               <p className="text-sm text-chess-muted">
-                {selected.tier ? t(`review.desc.${selected.tier.toLowerCase() as Lowercase<MoveTier>}`) : t("review.uncertainDesc")}
+                {selected.tier ? t(`review.desc.${selected.tier}`) : t("review.uncertainDesc")}
                 {selected.is_only_best && <span className="ml-2 font-semibold text-chess-accent">{t("ga.onlyBest")}</span>}
               </p>
               <div className="grid grid-cols-3 gap-2 border-t border-chess-border pt-3">
@@ -225,7 +224,7 @@ export default function GameAnalysisPanel({ data, boardOrientation, onClose }: {
               <h2 className="font-semibold text-sm">{t("ga.movesList")}</h2>
               <select aria-label={t("review.filter")} value={filter} onChange={(event) => setFilter(event.target.value as Filter)} className="border border-chess-border bg-chess-bg text-xs px-2 py-1 max-w-[60%]">
                 <option value="all">{t("ga.all")}</option>
-                {TIERS.map((tier) => <option key={tier} value={tier}>{tier} · {t(`review.tier.${tier.toLowerCase() as Lowercase<MoveTier>}`)}</option>)}
+                {TIERS.map((tier) => <option key={tier} value={tier}>{t(`review.tier.${tier}`)}</option>)}
                 <option value="unclassified">{t("review.unclassified")}</option>
               </select>
             </div>

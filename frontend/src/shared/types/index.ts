@@ -59,10 +59,10 @@ export interface PerformanceSummary {
 }
 
 // ─────────────────────────────────────────────
-// Game review (T1–T6, opening and forced moves)
+// Game review grades
 // ─────────────────────────────────────────────
 
-export type MoveTier = "TH" | "TF" | "T1" | "T2" | "T3" | "T4" | "T5" | "T6";
+export type MoveTier = "theory" | "forced" | "insight" | "best" | "precise" | "solid" | "slip" | "mistake" | "collapse";
 
 export interface ReviewLine {
   uci: string;

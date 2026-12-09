@@ -28,7 +28,7 @@ export interface QueueItem {
 }
 
 type CompletedReview = Pick<QueueItem, "id" | "platform" | "gameId" | "pgn" | "depth" | "label" | "dashboardHref" | "result">;
-const CACHE_PREFIX = "foresight.review.v14";
+const CACHE_PREFIX = "foresight.review.v17";
 const CACHE_LIMIT = 8;
 
 function reviewId(platform: Platform, gameId: string, depth: number): string {

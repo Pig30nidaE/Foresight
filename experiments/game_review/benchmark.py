@@ -43,7 +43,7 @@ def load_baseline(path):
 
 def version(module):
     value = getattr(module, 'REVIEW_POLICY_VERSION', 'review-v2')
-    if value not in ('review-v2', 'review-v3', 'review-v4', 'review-v5', 'review-v6', 'review-v7', 'review-v8', 'review-v9', 'review-v10', 'review-v11', 'review-v12', 'review-v13', 'review-v14'):
+    if value not in tuple(f'review-v{n}' for n in range(2, 18)):
         raise ValueError(f'Unsupported review policy: {value}')
     return value
 
@@ -178,11 +178,23 @@ def ref(e, board, move, nodes, depth):
     quality = quality_penalty(raw, cp, sa.score(), sb.mate())
     old = 'T2' if sa == sb else tier(raw)
     new = 'T2' if sa == sb or (cp is not None and cp <= 20 and raw <= .01) else tier(quality)
-    return {'depth': d, 'discovery_depth': discovered_depth, 'best': a['pv'][0].uci(),
-            'pair_changed_best': a['pv'][0] != root, 'raw_loss': raw, 'quality_loss': quality,
-            'cp_loss': cp, 'best_cp': sa.score(), 'best_mate': sa.mate(),
-            'played_cp': sb.score(), 'played_mate': sb.mate(),
-            'best_wdl': list(wa), 'played_wdl': list(wb), 'v2_tier': old, 'v3_tier': new}
+    result = {'depth': d, 'discovery_depth': discovered_depth, 'best': a['pv'][0].uci(),
+              'pair_changed_best': a['pv'][0] != root, 'raw_loss': raw, 'quality_loss': quality,
+              'cp_loss': cp, 'best_cp': sa.score(), 'best_mate': sa.mate(),
+              'played_cp': sb.score(), 'played_mate': sb.mate(),
+              'best_wdl': list(wa), 'played_wdl': list(wb), 'v2_tier': old, 'v3_tier': new}
+    policy = version(candidate)
+    if policy in ('review-v15', 'review-v16', 'review-v17'):
+        assessed = candidate._assess_scores(sa, sb, wa.expectation(), wb.expectation())
+        if assessed is not None:
+            grade = candidate._decision_grade(sa, sb, wa.expectation(), assessed)
+            if policy == 'review-v17':
+                best_line = candidate._line_from_info(board, a, 1)
+                played_line = candidate._line_from_info(board, b, 0)
+                if best_line is not None and played_line is not None:
+                    grade = candidate._move_grade(board, best_line, played_line, assessed)
+            result[f'{policy.removeprefix("review-")}_decision_grade'] = grade.value
+    return result
 
 
 def tier(loss):
@@ -252,13 +264,13 @@ def isolated_review(mod, eng, board, move, halfmove, book_plies, max_nodes, foll
     book = halfmove < book_plies
     policy = version(mod)
     kwargs = {'refinement_max_nodes': max_nodes} if policy != 'review-v2' else {}
-    if policy in ('review-v4', 'review-v5', 'review-v6', 'review-v7', 'review-v8', 'review-v9', 'review-v10', 'review-v11', 'review-v12', 'review-v13', 'review-v14'):
+    if policy in ('review-v4', 'review-v5', 'review-v6', 'review-v7', 'review-v8', 'review-v9', 'review-v10', 'review-v11', 'review-v12', 'review-v13', 'review-v14', 'review-v15', 'review-v16', 'review-v17'):
         preview = mod._analyze_move(eng, board.copy(), move, halfmove, mod._search_limit(mod.PREVIEW_DEPTH, max_nodes),
                                     book, game_token=object())
-        if preview.tier is not None and preview.tier.value in ('TH', 'TF'):
+        if preview.tier is not None and preview.tier.value in ('TH', 'TF', 'theory', 'forced'):
             return preview.to_dict()
         kwargs['preview'] = preview
-        if (policy in ('review-v9', 'review-v10', 'review-v11', 'review-v12', 'review-v13', 'review-v14') and mod._uses_review_neighbors(preview)) or (
+        if (policy in ('review-v9', 'review-v10', 'review-v11', 'review-v12', 'review-v13', 'review-v14', 'review-v15', 'review-v16', 'review-v17') and mod._uses_review_neighbors(preview)) or (
                 policy in ('review-v7', 'review-v8') and preview.tier is not None
                 and preview.tier.value in ('T1', 'T2') and preview.top_moves
                 and mod._wdl_saturated(preview.top_moves[0].expected_score)
@@ -336,7 +348,7 @@ def accuracy(losses):
 
 
 def regrade_v3(dto):
-    if dto['tier'] in (None, 'TH', 'TF') or not dto['top_moves'] or not dto['played']:
+    if dto['tier'] in (None, 'TH', 'TF', 'theory', 'forced') or not dto['top_moves'] or not dto['played']:
         return None
     a, b = dto['top_moves'][0], dto['played']
     raw = dto['expected_score_loss']
@@ -349,7 +361,7 @@ def regrade_v3(dto):
 
 
 def reference_grade(dto):
-    if 'quality_loss' not in dto:
+    if 'quality_loss' not in dto or dto['tier'] in ('theory', 'forced', 'insight', 'best', 'precise', 'solid', 'slip', 'mistake', 'collapse'):
         return regrade_v3(dto)
     return 'T2' if dto['tier'] == 'T1' else dto['tier']
 
@@ -367,7 +379,7 @@ def summarize(games, elapsed, workers):
               'gametypes': dict(Counter(g.get('event') for g in games)),
               'timing_note': 'Outer workers are concurrent games; per-move times are serial only with outer workers=1.',
               'phase_counts': dict(Counter(m['phase'] for m in moves)),
-              'reference_policy': 'review-v3 (also used for review-v4 through review-v14); T1 normalized to T2',
+              'reference_policy': 'review-v3; named-grade DTOs regraded from scores, T1 normalized to T2',
               'reference_abstentions': dict(Counter(m['reference'].get('abstention') for m in decisions if m['reference'].get('abstention'))),
               'reference_mean_depth': mean([m['reference']['depth'] for m in comparable]),
               'sensitivity_attempted': len(attempted), 'sensitivity_comparisons': len(sensitivity),
@@ -405,6 +417,16 @@ def summarize(games, elapsed, workers):
                         'dto_repeat_matches': sum(m.get(name + '_repeat', {}).get('dto_equal', False) for m in moves),
                         'repeat_count': sum(name + '_repeat' in m for m in moves),
                         'mean_move_seconds': mean([m[name + '_seconds'] for m in moves if name + '_seconds' in m])}
+    policy = version(candidate)
+    if policy in ('review-v15', 'review-v16', 'review-v17') and any('candidate' in m for m in moves):
+        metric = f'{policy.removeprefix("review-")}_decision_grade'
+        pairs = [(m['candidate']['tier'], m['reference'].get(metric)) for m in comparable]
+        pairs = [(('best' if actual == 'insight' else actual), expected)
+                 for actual, expected in pairs if actual not in (None, 'theory', 'forced') and expected is not None]
+        result[f'{metric}_reference'] = {
+            'note': 'Deep paired score decision grade; insight normalized to best, separate from v3 metrics.',
+            'comparisons': len(pairs), 'matches': sum(actual == expected for actual, expected in pairs),
+            'agreement': mean([actual == expected for actual, expected in pairs])}
     return result
 
 
@@ -419,8 +441,10 @@ def stream_result(result):
             'white': player(result.white_analysis), 'black': player(result.black_analysis)}
 
 
-def validate_stream_result(result, emitted, game, phase, is_v3):
+def validate_stream_result(result, emitted, game, phase, is_v3, mod=None):
     errors = []
+    policy = version(mod) if mod is not None else None
+    named_grades = policy in ('review-v15', 'review-v16', 'review-v17')
     actual = list(game.mainline_moves())
     board = game.board()
     if len(emitted) != len(actual):
@@ -437,16 +461,55 @@ def validate_stream_result(result, emitted, game, phase, is_v3):
         tier_value = dto['tier']
         raw = dto['expected_score_loss']
         quality = dto.get('quality_loss') if is_v3 else raw
-        if tier_value not in (None, 'TH', 'TF', 'T1', 'T2', 'T3', 'T4', 'T5', 'T6'):
+        valid_tiers = ((None, 'theory', 'forced', 'insight', 'best', 'precise', 'solid', 'slip', 'mistake', 'collapse')
+                       if named_grades else (None, 'TH', 'TF', 'T1', 'T2', 'T3', 'T4', 'T5', 'T6'))
+        if tier_value not in valid_tiers:
             errors.append(f'{phase}:{i}:tier')
         if tier_value is None:
             if raw is not None or (is_v3 and quality is not None) or not dto['uncertainty']:
                 errors.append(f'{phase}:{i}:abstention')
         elif raw is None or quality is None or not (0 <= raw <= 1 and 0 <= quality <= 1):
             errors.append(f'{phase}:{i}:loss_range')
-        if tier_value == 'TF' and legal_count != 1:
+        if tier_value in ('TF', 'forced') and legal_count != 1:
             errors.append(f'{phase}:{i}:forced')
-        if is_v3 and tier_value not in (None, 'TH', 'TF'):
+        if named_grades and tier_value not in (None, 'theory', 'forced') and dto['top_moves'] and dto['played']:
+            best, played = dto['top_moves'][0], dto['played']
+            def score(line):
+                return chess.engine.Cp(line['cp']) if line['cp'] is not None else chess.engine.Mate(line['mate'])
+            assessed = mod._assess_scores(score(best), score(played), best['expected_score'], played['expected_score'])
+            from types import SimpleNamespace
+
+            def evidence(item):
+                return SimpleNamespace(rank=item['rank'], score=score(item), expected_score=item['expected_score'],
+                                       pv=tuple(chess.Move.from_uci(uci) for uci in item['pv']))
+
+            root = chess.Board(before)
+            if assessed is None:
+                expected = None
+            elif policy == 'review-v17':
+                expected = mod._move_grade(root, evidence(best), evidence(played), assessed).value
+            else:
+                expected = mod._decision_grade(score(best), score(played), best['expected_score'], assessed).value
+            if expected != ('best' if tier_value == 'insight' else tier_value):
+                errors.append(f'{phase}:{i}:grade')
+            if tier_value == 'insight':
+                second = dto['top_moves'][1] if len(dto['top_moves']) > 1 else None
+                if policy == 'review-v17' and played['rank'] == 2:
+                    second = best
+                line = evidence(played)
+                sacrifice = mod._sacrifice_value(root, line)
+                # Alternatives are observable; unrestricted-search provenance is not.
+                if policy in ('review-v16', 'review-v17'):
+                    exceptional = second is not None and mod._is_insight(root, line, evidence(second), sacrifice)
+                else:
+                    exceptional = (second is not None and second['rank'] == 2 and best['expected_score'] >= .5
+                                   and (second['expected_score'] < .95 or (second['cp'] is not None and second['cp'] < 300))
+                                   and sacrifice >= 2)
+                if policy != 'review-v17':
+                    exceptional = exceptional and played['rank'] == 1 and best['uci'] == played['uci']
+                if not exceptional or dto.get('sacrifice_value') != sacrifice:
+                    errors.append(f'{phase}:{i}:insight_evidence')
+        elif is_v3 and not named_grades and tier_value not in (None, 'TH', 'TF'):
             expected = regrade_v3(dto)
             if expected != ('T2' if tier_value == 'T1' else tier_value):
                 errors.append(f'{phase}:{i}:grade')
@@ -466,7 +529,7 @@ def validate_stream_result(result, emitted, game, phase, is_v3):
         selected = [m for m in emitted if m['color'] == color]
         counts = Counter(m['tier'] for m in selected if m['tier'] is not None)
         classified = sum(counts.values())
-        losses = [m.get('quality_loss') if is_v3 else m['expected_score_loss'] for m in selected if m['tier'] not in (None, 'TH', 'TF')]
+        losses = [m.get('quality_loss') if is_v3 else m['expected_score_loss'] for m in selected if m['tier'] not in (None, 'TH', 'TF', 'theory', 'forced')]
         losses = [x for x in losses if x is not None]
         expected_accuracy = accuracy(losses)
         cps = [m['cp_loss'] for m in selected if m['cp_loss'] is not None]
@@ -531,15 +594,15 @@ def run_one_stream(mod, game, opts, is_v3, engine_pool=None):
     if state['preview'] is None or final is None:
         errors.append('missing_result')
     else:
-        errors.extend(validate_stream_result(state['preview'], state['moves']['preview'], game, 'preview', is_v3))
-        errors.extend(validate_stream_result(final, state['moves']['refining'], game, 'refining', is_v3))
+        errors.extend(validate_stream_result(state['preview'], state['moves']['preview'], game, 'preview', is_v3, mod))
+        errors.extend(validate_stream_result(final, state['moves']['refining'], game, 'refining', is_v3, mod))
         if state['preview']['depth'] != mod.PREVIEW_DEPTH or final['depth'] != opts['depth']:
             errors.append('result_depth')
         if not (0 < final['nodes_budget'] <= opts['max_nodes']):
             errors.append('nodes_budget')
         if is_v3:
             for preview, final_move in zip(state['moves']['preview'], state['moves']['refining']):
-                if preview['tier'] in ('TH', 'TF') and preview != final_move:
+                if preview['tier'] in ('TH', 'TF', 'theory', 'forced') and preview != final_move:
                     errors.append(f"refining:{preview['halfmove']}:fixed_move_changed")
     return {'events': state['events'], 'init': state['init'], 'preview_seconds': state['preview_seconds'],
             'total_seconds': elapsed, 'reused_engines': engine_pool.reused_count - reused_before if engine_pool is not None else 0,

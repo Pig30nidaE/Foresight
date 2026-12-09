@@ -45,6 +45,24 @@ sh backend/scripts/build-stockfish.sh
 
 기본 설치 위치는 `.cache/stockfish/stockfish`이며 백엔드를 다시 시작하면 자동으로 사용됩니다. `STOCKFISH_PATH` 환경 변수로 다른 실행 파일을 명시할 수 있습니다. 공식 Stockfish 소스와 NNUE의 SHA-256을 검증하며, GPL 라이선스와 소스 아카이브를 바이너리와 함께 보존합니다. Apple Silicon 로컬 빌드는 동일한 엔진 평가를 유지하는 해시 초기화·불변 NNUE 공유 최적화와 그 소스 패치를 포함합니다. 독립 검증용 수정 없는 엔진은 `STOCKFISH_DARWIN_REVIEW_OPTIMIZATIONS=0 sh backend/scripts/build-stockfish.sh .cache/stockfish/stockfish-official`로 빌드할 수 있습니다.
 
+### 게임 리뷰 모델 프로토타입 (로컬)
+
+백엔드 Python 의존성과 Stockfish가 준비된 상태에서 다음 명령을 실행합니다. 별도 로그인, PostgreSQL 또는 Next.js 서버는 필요하지 않습니다.
+
+```bash
+python3.11 experiments/game_review/prototype.py
+```
+
+<http://127.0.0.1:8765> 에서 PGN을 입력하거나 파일을 열고 Depth 12/18/24 중 하나를 선택합니다. 실제 게임 리뷰 모델의 빠른·정밀 결과, 양측 정확도, 수별 등급·추천 수순·보드 및 JSON 결과를 확인할 수 있습니다. 결과를 서버나 DB에 저장하지 않으며, 다른 포트를 사용하려면 `--port`를 지정합니다. 종료는 `Ctrl+C`입니다.
+
+자신의 Chess.com 계정에서 분석 가능한 최신 Rapid 10경기를 예제로 추가하거나 갱신하려면 다음 명령을 실행한 뒤 프로토타입 페이지를 새로고침합니다.
+
+```bash
+python3.11 experiments/game_review/prototype_examples.py YOUR_CHESSCOM_USERNAME
+```
+
+개인 예제는 Git에서 제외되는 `.artifacts/game_review/prototype-examples.json`에 보관합니다.
+
 ## Windows / Make 미사용 환경
 
 아래 커맨드로 동일하게 실행할 수 있습니다.
