@@ -142,7 +142,8 @@ export async function* streamGameAnalysis(
     return;
   }
 
-  const reader = res.body!.getReader();
+  if (!res.body) throw new Error("Missing review response");
+  const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
 
@@ -159,15 +160,12 @@ export async function* streamGameAnalysis(
         const line = chunk.trim();
         if (!line || line.startsWith(":")) continue;
         if (line.startsWith("data: ")) {
-          try {
-            yield JSON.parse(line.slice(6)) as AnalysisSSEEvent;
-          } catch {
-            // skip malformed JSON
-          }
+          yield JSON.parse(line.slice(6)) as AnalysisSSEEvent;
         }
       }
     }
   } finally {
+    await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }

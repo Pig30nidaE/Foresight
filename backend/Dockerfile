@@ -1,16 +1,24 @@
+FROM python:3.11-slim AS stockfish-builder
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+COPY scripts/build-stockfish.sh /tmp/build-stockfish.sh
+ARG STOCKFISH_ARCH=native
+RUN STOCKFISH_ARCH="$STOCKFISH_ARCH" sh /tmp/build-stockfish.sh /usr/games/stockfish
+
 FROM python:3.11-slim
 
 WORKDIR /app
 
 ENV PYTHONPATH=/app \
     PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    STOCKFISH_PATH=/usr/games/stockfish
 
 RUN apt-get update \
-	&& apt-get install -y --no-install-recommends stockfish libmagic1 \
-	&& mkdir -p /opt/homebrew/bin \
-	&& ln -sf /usr/games/stockfish /opt/homebrew/bin/stockfish \
-	&& rm -rf /var/lib/apt/lists/*
+    && apt-get install -y --no-install-recommends libmagic1 libstdc++6 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=stockfish-builder /usr/games/ /usr/games/
 
 COPY requirements.txt .
 # chessimg2pos pulls torchvision from PyPI; mismatched torch/torchvision causes

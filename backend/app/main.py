@@ -48,7 +48,11 @@ async def lifespan(_app: FastAPI):
     # 미완료 가입자 자동 정리 스케줄러 시작
     _app.state.incomplete_signup_cleanup_task = await start_incomplete_signup_cleanup_task()
     
-    yield
+    game_analysis.start_review_engines()
+    try:
+        yield
+    finally:
+        game_analysis.stop_review_engines()
     
     # shutdown: 스케줄러 task 정리
     try:
@@ -78,7 +82,20 @@ app = FastAPI(
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-_LOCAL_UPLOADS_DIR = Path(__file__).resolve().parent.parent / "data" / "forum_uploads"
+
+def _default_data_dir() -> Path:
+    return Path(__file__).resolve().parent.parent / "data"
+
+
+def _configured_uploads_dir() -> Path:
+    if settings.LOCAL_UPLOADS_DIR.strip():
+        return Path(settings.LOCAL_UPLOADS_DIR).expanduser()
+    if settings.APP_DATA_DIR.strip():
+        return Path(settings.APP_DATA_DIR).expanduser() / "forum_uploads"
+    return _default_data_dir() / "forum_uploads"
+
+
+_LOCAL_UPLOADS_DIR = _configured_uploads_dir()
 _LOCAL_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=str(_LOCAL_UPLOADS_DIR)), name="uploads")
 

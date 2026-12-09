@@ -5,7 +5,6 @@ export type MeProfile = {
   display_name: string;
   signup_completed: boolean;
   profile_public: boolean;
-  analysis_tickets?: number;
   avatar_url?: string | null;
   display_name_changed_at?: string | null;
   display_name_change_available_at?: string | null;

@@ -15,7 +15,7 @@ const SQ_KEYFRAMES = `
 `;
 
 import { useTranslation, type I18nKey } from "@/shared/lib/i18n";
-import type { TacticalPattern, PatternGameItem } from "@/types";
+import type { TacticalPattern, PatternGameItem } from "@/features/dashboard/types";
 import {
   PixelCaretDownGlyph,
   PixelCaretRightGlyph,

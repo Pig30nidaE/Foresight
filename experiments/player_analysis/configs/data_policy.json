@@ -1,0 +1,14 @@
+{
+  "version": "data-access-v1",
+  "source": "Chess.com Published Data API",
+  "access": "public-read-only-serial",
+  "guidance_url": "https://support.chess.com/en/articles/9650547-what-is-the-pubapi-and-how-do-i-use-it",
+  "reviewed_on": "2026-12-04",
+  "conditions": ["serial requests; honor 429 and conditional cache responses", "no scraping or undocumented endpoints", "no live-game assistance", "do not copy Chess.com branding or product IP", "not affiliated with or endorsed by Chess.com"],
+  "data_license": "Public API access permission is not an unrestricted redistribution or model-training license; retain private research artifacts and review terms before wider training or redistribution.",
+  "code_dependencies": {"python-chess": "GPL-3.0-or-later; installed chess package", "Stockfish": "GPL-3.0; external executable, no binary redistribution in repository", "pytest": "MIT; development only"},
+  "weights": "No pretrained model weights used in P1. Stockfish embedded NNUE identity is captured in engine metadata; verify upstream network licensing before redistribution.",
+  "privacy": {"raw": "private artifact directory; usernames and game URLs remain identifying", "normalized": "HMAC pseudonyms with local private salt; canonical game IDs remain reidentifiable", "public_report": "not published automatically; evidence URLs/IDs require review", "global_training_from_service_history": false},
+  "reserved_case_study_users": ["any_hogs"],
+  "cohort_policy": "any_hogs and every game involving this user are excluded from common model learning, calibration, threshold selection and blind claims"
+}

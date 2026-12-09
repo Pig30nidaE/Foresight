@@ -5,7 +5,7 @@
 
 ECO 코드(A00~E99) ↔ 정식 오프닝 이름·수순(PGN/UCI/EPD) 조회.
 첫 실행 시 GitHub Raw에서 TSV 5개를 다운로드하고
-backend/app/services/_eco_cache.json 에 캐시합니다.
+backend/app/shared/services/_eco_cache.json 에 캐시합니다.
 이후 실행에서는 캐시만 사용합니다.
 """
 

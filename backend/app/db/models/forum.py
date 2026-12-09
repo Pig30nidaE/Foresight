@@ -30,22 +30,6 @@ class User(Base):
     signup_completed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     terms_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     profile_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    email_verified_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    signup_email_code_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    signup_email_code_expires_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    signup_email_verify_attempts: Mapped[int] = mapped_column(
-        Integer(), nullable=False, default=0, server_default="0"
-    )
-    analysis_tickets: Mapped[int] = mapped_column(
-        Integer(), nullable=False, default=5, server_default="5"
-    )
-    last_ticket_earned_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -88,7 +72,7 @@ class Post(Base):
     # None = 포럼 글; "notice" = 공지; "patch" = 패치노트; "free" = 자유글
     board_category: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
 
-    author: Mapped["User"] = relationship(back_populates="posts")
+    author: Mapped[User | None] = relationship(back_populates="posts")
     comments: Mapped[list["Comment"]] = relationship(
         back_populates="post", cascade="all, delete-orphan", order_by="Comment.created_at"
     )
@@ -122,7 +106,7 @@ class Comment(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     post: Mapped["Post"] = relationship(back_populates="comments")
-    author: Mapped["User"] = relationship(back_populates="comments")
+    author: Mapped[User | None] = relationship(back_populates="comments")
 
 
 class PostLike(Base):

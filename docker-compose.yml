@@ -21,6 +21,8 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+    # Stockfish 18 shares its immutable NNUE weights between engine processes.
+    shm_size: "512m"
     working_dir: /app
     ports:
       - "8000:8000"

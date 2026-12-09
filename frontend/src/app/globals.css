@@ -41,7 +41,9 @@
 :root {
   --background: #fbfbf4;
   --foreground: #1a1714;
-  /* Pixel / arcade chrome (VT323 via next/font on body → --font-pixel) */
+  /* Pixel / arcade chrome. Keep local fallbacks so production builds do not fetch Google Fonts. */
+  --font-pixel: "NeoDunggeunmo", ui-monospace, monospace;
+  --font-pixel-legacy: ui-monospace, monospace;
   --pixel-border-w: 2px;
   --pixel-radius: 0px;
   /* Checker dither (2×2) */
@@ -82,7 +84,7 @@ body {
   color: var(--foreground);
   font-size: 18px;
   line-height: 1.68;
-  /* 기본 본문: 한글은 네오둥근모 유지, 영문 보조는 레거시 VT323 유지 */
+  /* 기본 본문: 한글은 네오둥근모 유지, 영문 보조는 로컬 monospace fallback 사용 */
   font-family: "NeoDunggeunmo", var(--font-pixel-legacy, ui-monospace), ui-monospace, monospace;
   /* 한글: 브라우저 기본(서브픽셀) 스무딩 — 전역 antialiased/none 강제보다 윤곽이 덜 흐릿한 경우가 많음 */
   text-rendering: geometricPrecision;

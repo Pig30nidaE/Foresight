@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Foresight 게임 리뷰 프로토타입</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; color: #222; background: #fff; font: 14px/1.5 system-ui, sans-serif; }
+    main { max-width: 1120px; margin: auto; padding: 24px; }
+    h1 { font-size: 24px; margin: 0 0 8px; }
+    h2 { font-size: 19px; }
+    h3 { font-size: 16px; margin-top: 0; }
+    section, form { margin: 20px 0; }
+    textarea { display: block; width: 100%; min-height: 140px; margin: 6px 0 10px; padding: 8px; font: inherit; font-family: ui-monospace, monospace; }
+    button, select, input { font: inherit; }
+    button, select { padding: 4px 10px; }
+    button:not(:disabled) { cursor: pointer; }
+    button[aria-pressed="true"], button[aria-current="true"] { font-weight: bold; text-decoration: underline; }
+    .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+    #pgn-file, #example-select { max-width: 100%; }
+    #model-info, #result-meta, #progress-text { color: #555; }
+    progress { width: min(100%, 420px); }
+    .table-scroll { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    th, td { padding: 6px 8px; border-bottom: 1px solid #d0d0d0; vertical-align: top; }
+    th { border-bottom-color: #777; white-space: nowrap; }
+    td { overflow-wrap: anywhere; }
+    #lines td:not(:last-child) { white-space: nowrap; }
+    #move-table button { min-width: 68px; text-align: left; }
+    .grade { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+    .grade::before { content: ''; width: 10px; height: 10px; flex: none; background: var(--grade-color); border-radius: 2px; }
+    .position { display: grid; grid-template-columns: minmax(0, 320px) minmax(0, 1fr); gap: 20px; margin: 24px 0; }
+    #board { display: grid; grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(8, 1fr); width: 100%; max-width: 320px; aspect-ratio: 1; margin: 10px 0; border: 1px solid #777; }
+    #board span { display: grid; place-items: center; font-size: clamp(20px, 6vw, 34px); line-height: 1; font-family: "Arial Unicode MS", "Segoe UI Symbol", sans-serif; }
+    #board .light { background: #eef0e8; }
+    #board .dark { background: #b4c19d; }
+    #board .played-square { box-shadow: inset 0 0 0 3px #646d24; }
+    #fen { font: 12px/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
+    @media (max-width: 700px) {
+      main { padding: 16px; }
+      .position { grid-template-columns: minmax(0, 1fr); }
+      #move-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+      #move-table, #move-table tbody, #move-table tr, #move-table td { display: block; }
+      #move-table tr { padding: 8px 0; border-bottom: 1px solid #aaa; }
+      #move-table td { display: flex; justify-content: space-between; gap: 12px; border: 0; padding: 3px 8px; text-align: right; }
+      #move-table td::before { content: attr(data-label); color: #555; text-align: left; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Foresight 게임 리뷰 프로토타입</h1>
+  <p id="model-info">모델 정보를 불러오는 중입니다.</p>
+  <form id="review-form">
+    <div class="controls">
+      <label for="example-select">예제 기보:</label>
+      <select id="example-select" disabled>
+        <option value="sample">기본 예제 (Fool's mate)</option>
+      </select>
+      <button type="button" id="sample" disabled>예제 불러오기</button>
+    </div>
+    <p id="example-info">개인 예제 목록을 불러오는 중입니다.</p>
+    <label for="pgn"><strong>PGN 기보</strong> (여러 대국이 있으면 첫 대국 분석)</label>
+    <textarea id="pgn" rows="7" required spellcheck="false">[Event "Fool's mate"]
+[White "White"]
+[Black "Black"]
+[Result "0-1"]
+
+1. f3 e5 2. g4 Qh4# 0-1</textarea>
+    <div class="controls">
+      <label for="pgn-file">PGN 파일:</label>
+      <input id="pgn-file" type="file" accept=".pgn,text/plain" disabled>
+      <label for="depth">정밀 분석 Depth:</label>
+      <select id="depth" required disabled></select>
+      <button type="submit" id="start" disabled>리뷰 시작</button>
+      <button type="button" id="stop" disabled>취소</button>
+    </div>
+  </form>
+
+  <p id="status" role="status">준비 중</p>
+  <div id="progress-area" hidden>
+    <progress id="progress" value="0" max="1" aria-label="현재 분석 단계 진행률"></progress>
+    <span id="progress-text"></span>
+  </div>
+
+  <section id="results" hidden>
+    <div class="controls">
+      <h2 id="result-title">리뷰 결과</h2>
+      <button type="button" id="view-preview" disabled>빠른 결과</button>
+      <button type="button" id="view-final" disabled>정밀 결과</button>
+      <button type="button" id="download">현재 결과 JSON 저장</button>
+    </div>
+    <p id="result-meta"></p>
+    <p id="opening"></p>
+    <div class="table-scroll">
+      <table id="summary">
+        <thead><tr><th>항목</th><th id="summary-white">백</th><th id="summary-black">흑</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+
+    <div class="position">
+      <div>
+        <h3 id="position-title">선택한 수</h3>
+        <div class="controls">
+          <button type="button" id="previous">이전 수</button>
+          <button type="button" id="next">다음 수</button>
+          <label><input type="checkbox" id="after" checked> 수를 둔 뒤</label>
+        </div>
+        <div id="board" role="img"></div>
+        <div id="fen"></div>
+      </div>
+      <div>
+        <h3>수별 평가 및 추천 수순</h3>
+        <p id="move-info"></p>
+        <div class="table-scroll">
+          <table id="lines">
+            <thead><tr><th>구분</th><th>수</th><th>평가</th><th>Depth</th><th>W/D/L (%)</th><th>기대점수</th><th>PV (SAN)</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <h3>전체 수별 결과</h3>
+    <div class="table-scroll">
+      <table id="move-table">
+        <thead><tr><th>수</th><th>등급</th><th>실제 수 평가</th><th>추천 수</th><th>기대점수 손실</th><th>품질 감점</th><th>정밀 검증</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p>Insight(통찰수)는 결정적인 희생 또는 전술적 발견에 부여하며, 같은 전술의 후속 실행은 별도로 집계하지 않습니다. Collapse(치명적 실수)는 극단적인 국면 역전 또는 결정적인 전술 허용에 부여합니다. 대국별 발생 개수를 제한하지 않습니다. WDL 및 기대점수는 수를 둔 색의 관점입니다. 정확도는 정규화된 품질 감점을 기준으로 하며 이론수, 강제수와 판정 보류 수는 제외합니다. 품질 감점과 엔진 추정치는 실제 승률이나 다른 서비스의 정확도와 다릅니다.</p>
+  </section>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const tiers = {
+    theory: ['이론수', '#7c3aed'], forced: ['강제수', '#0284c7'], insight: ['통찰수', '#0891b2'],
+    best: ['최선수', '#16a34a'], precise: ['정밀수', '#4d7c0f'], solid: ['안정수', '#84a300'],
+    slip: ['부정확수', '#d97706'], mistake: ['실수', '#ea580c'], collapse: ['치명적 실수', '#dc2626'],
+  };
+  const pieces = {K:'♔', Q:'♕', R:'♖', B:'♗', N:'♘', P:'♙', k:'♚', q:'♛', r:'♜', b:'♝', n:'♞', p:'♟'};
+  const sample = $('pgn').value;
+  const summaryBody = $('summary').tBodies[0];
+  const linesBody = $('lines').tBodies[0];
+  const movesBody = $('move-table').tBodies[0];
+  let modelInfo, active, snapshots = {}, view, selected = 0;
+  let personalExamples = [];
+
+  function score(line) {
+    if (!line) return '—';
+    if (line.mate !== null) return `M${line.mate}`;
+    return line.cp === null ? '—' : `${line.cp > 0 ? '+' : ''}${line.cp} cp`;
+  }
+  const percent = (value, unit = '%') => value == null ? '—' : `${(value * 100).toFixed(2)}${unit}`;
+  function grade(tier) {
+    const label = document.createElement('span');
+    label.className = 'grade';
+    label.style.setProperty('--grade-color', tier ? tiers[tier][1] : '#64748b');
+    label.textContent = tier ? tiers[tier][0] : '판정 보류';
+    return label;
+  }
+  const notation = move => `${move.move_number}${move.color === 'white' ? '.' : '...'} ${move.san}`;
+
+  function row(body, values) {
+    const tr = body.insertRow();
+    for (const value of values) {
+      const td = tr.insertCell();
+      if (value instanceof Node) td.append(value);
+      else td.textContent = value ?? '—';
+    }
+  }
+
+  function showBoard() {
+    const move = view.moves[selected];
+    const fen = $('after').checked ? move.fen_after : move.fen_before;
+    $('fen').textContent = fen;
+    $('board').setAttribute('aria-label', `선택한 국면: ${fen}`);
+    const squares = fen.split(' ')[0].replaceAll('/', '').replace(/[1-8]/g, n => '.'.repeat(Number(n)));
+    const cells = document.createDocumentFragment();
+    for (let i = 0; i < squares.length; i++) {
+      const cell = document.createElement('span');
+      const file = i % 8, rank = Math.floor(i / 8);
+      const coordinate = `${'abcdefgh'[file]}${8 - rank}`;
+      cell.className = (file + rank) % 2 ? 'dark' : 'light';
+      cell.classList.toggle('played-square', coordinate === move.uci.slice(0, 2) || coordinate === move.uci.slice(2, 4));
+      cell.textContent = pieces[squares[i]] ?? '';
+      cell.title = coordinate;
+      cells.append(cell);
+    }
+    $('board').replaceChildren(cells);
+  }
+
+  function selectMove(index) {
+    movesBody.rows[selected]?.querySelector('button')?.removeAttribute('aria-current');
+    selected = index;
+    const move = view.moves[index];
+    movesBody.rows[index].querySelector('button').setAttribute('aria-current', 'true');
+    $('previous').disabled = index === 0;
+    $('next').disabled = index === view.moves.length - 1;
+    $('position-title').textContent = `${notation(move)} (${index + 1}/${view.moves.length})`;
+    const facts = [`기대점수 손실 ${percent(move.expected_score_loss, '%p')}`, `품질 감점 ${percent(move.quality_loss)}`, `CP 손실 ${move.cp_loss ?? '—'}`];
+    if (move.refined) facts.push('정밀 검증됨');
+    if (move.is_only_best) facts.push('유일한 좋은 수');
+    if (move.sacrifice_value) facts.push(`희생 가치 ${move.sacrifice_value}`);
+    if (move.uncertainty) facts.push(move.uncertainty);
+    $('move-info').replaceChildren(grade(move.tier), document.createTextNode(` / ${facts.join(' / ')}`));
+    linesBody.replaceChildren();
+    function addLine(label, line) {
+      const wdl = line ? [line.wdl.wins, line.wdl.draws, line.wdl.losses].map(v => (v / 10).toFixed(1)).join(' / ') : '—';
+      row(linesBody, [label, line?.san, score(line), line?.depth, wdl, percent(line?.expected_score), line?.pv_san]);
+    }
+    addLine('실제 수', move.played);
+    for (const line of move.top_moves) addLine(`추천 ${line.rank}`, line);
+    showBoard();
+  }
+
+  function showResult(key) {
+    view = snapshots[key];
+    $('results').hidden = false;
+    $('view-preview').disabled = !snapshots.preview;
+    $('view-final').disabled = !snapshots.final;
+    $('view-preview').setAttribute('aria-pressed', String(key === 'preview'));
+    $('view-final').setAttribute('aria-pressed', String(key === 'final'));
+    $('result-title').textContent = key === 'preview' ? '빠른 분석 결과 (잠정)' : '정밀 분석 결과';
+    $('result-meta').textContent = `${view.engine} / ${view.policy_version} / Depth ${view.depth} / ${view.nodes_budget.toLocaleString()} nodes (검색당 상한) / ${view.elapsed_seconds.toFixed(3)}초`;
+    $('opening').textContent = [view.opening.eco, view.opening.name].filter(Boolean).join(' ') || '오프닝 정보 없음';
+    summaryBody.replaceChildren();
+    const players = [view.white, view.black];
+    $('summary-white').textContent = `백: ${view.white.username}`;
+    $('summary-black').textContent = `흑: ${view.black.username}`;
+    row(summaryBody, ['정확도', ...players.map(p => p.accuracy == null ? '—' : `${p.accuracy}%`)]);
+    row(summaryBody, ['평균 CP 손실', ...players.map(p => p.avg_cp_loss)]);
+    row(summaryBody, ['수', ...players.map(p => p.total_moves)]);
+    for (const tier of Object.keys(tiers)) row(summaryBody, [grade(tier), ...players.map(p => p.tier_counts[tier])]);
+    row(summaryBody, [grade(null), ...players.map(p => p.unclassified_moves)]);
+    movesBody.replaceChildren();
+    for (const [index, move] of view.moves.entries()) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = notation(move);
+      button.addEventListener('click', () => selectMove(index));
+      const best = move.top_moves[0];
+      row(movesBody, [button, grade(move.tier), score(move.played), best ? `${best.san} (${score(best)})` : '—', percent(move.expected_score_loss, '%p'), percent(move.quality_loss), move.refined ? '예' : '—']);
+      const labels = ['수', '등급', '실제 수 평가', '추천 수', '기대점수 손실', '품질 감점', '정밀 검증'];
+      for (const [i, cell] of [...movesBody.lastElementChild.cells].entries()) cell.dataset.label = labels[i];
+    }
+    selectMove(Math.min(selected, view.moves.length - 1));
+  }
+
+  async function readEvents(response, onEvent) {
+    if (!response.ok) {
+      const body = await response.json();
+      const detail = Array.isArray(body.detail) ? body.detail.map(item => item.msg).join('; ') : body.detail;
+      throw new Error(detail || `HTTP ${response.status}`);
+    }
+    if (!response.body) throw new Error('리뷰 응답이 없습니다.');
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      for (;;) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, {stream: true});
+        let end;
+        while ((end = buffer.indexOf('\n\n')) !== -1) {
+          const frame = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          if (frame.startsWith('data: ')) onEvent(JSON.parse(frame.slice(6)));
+        }
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  }
+
+  function setInputsDisabled(disabled) {
+    for (const id of ['start', 'pgn', 'pgn-file', 'example-select', 'sample', 'depth']) $(id).disabled = disabled;
+  }
+
+  function setRunning(running) {
+    setInputsDisabled(running);
+    $('stop').disabled = !running;
+  }
+
+  function clearReview() {
+    snapshots = {};
+    view = undefined;
+    selected = 0;
+    $('results').hidden = true;
+    $('progress-area').hidden = true;
+    $('progress').value = 0;
+    $('progress-text').textContent = '';
+  }
+
+  function setPgn(text) {
+    if ($('pgn').value !== text) {
+      $('pgn').value = text;
+      clearReview();
+    }
+  }
+
+  $('review-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    if (active || !modelInfo) return;
+    const pgn = $('pgn').value.trim();
+    const depth = Number($('depth').value);
+    const controller = new AbortController();
+    active = controller;
+    clearReview();
+    $('status').textContent = '리뷰 준비 중';
+    $('progress-area').hidden = false;
+    setRunning(true);
+    let total = 0, pending = [];
+    try {
+      const response = await fetch('/api/review', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({pgn, stockfish_depth: depth}), signal: controller.signal,
+      });
+      await readEvents(response, event => {
+        if (event.type === 'init') {
+          total = event.total_moves;
+          $('progress').max = total;
+        } else if (event.type === 'phase') {
+          pending = [];
+          $('progress').value = 0;
+          $('progress-text').textContent = `0 / ${total} 반수`;
+          $('status').textContent = `${event.phase === 'preview' ? '빠른' : '정밀'} 분석 중 (Depth ${event.depth})`;
+        } else if (event.type === 'move') {
+          pending.push(event.data);
+          $('progress').value = pending.length;
+          $('progress-text').textContent = `${pending.length} / ${total} 반수`;
+        } else if (event.type === 'preview_complete' || event.type === 'complete') {
+          if (pending.length !== total) throw new Error('수별 결과가 누락되었습니다.');
+          const key = event.type === 'complete' ? 'final' : 'preview';
+          snapshots[key] = {...event, moves: pending};
+          showResult(key);
+        } else if (event.type === 'error') {
+          throw new Error(event.message);
+        }
+      });
+      if (!snapshots.final) throw new Error('정밀 분석이 완료되지 않았습니다.');
+      $('status').textContent = `정밀 분석 완료 · ${snapshots.final.elapsed_seconds.toFixed(3)}초 (빠른 분석 ${snapshots.preview.elapsed_seconds.toFixed(3)}초)`;
+    } catch (error) {
+      $('status').textContent = controller.signal.aborted ? '취소했습니다. 엔진 정리가 끝나면 다시 실행할 수 있습니다.' : `리뷰 실패: ${error.message}`;
+    } finally {
+      active = undefined;
+      setRunning(false);
+    }
+  });
+
+  function loadExample() {
+    const value = $('example-select').value;
+    setPgn(value === 'sample' ? sample : personalExamples[Number(value)].pgn);
+    $('status').textContent = '예제 기보를 불러왔습니다.';
+  }
+
+  async function loadExamples() {
+    const response = await fetch('/api/examples');
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    if (!Array.isArray(data.games)) throw new Error('예제 파일의 형식이 올바르지 않습니다.');
+    personalExamples = data.games;
+    if (!personalExamples.length) {
+      $('example-info').textContent = '개인 예제가 없습니다. 기본 예제 또는 직접 입력한 PGN을 사용하세요.';
+      return;
+    }
+    const group = document.createElement('optgroup');
+    group.label = `${data.username} 최근 Rapid ${personalExamples.length}경기`;
+    const results = {win: '승', loss: '패', draw: '무'};
+    for (const [index, game] of personalExamples.entries()) {
+      const date = new Date(game.end_time * 1000).toLocaleString('ko-KR', {
+        timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', hour12: false,
+      });
+      const name = game.opponent_rating == null ? game.opponent : `${game.opponent} (${game.opponent_rating})`;
+      const label = `${index + 1}. ${date} / ${name} / ${game.color === 'white' ? '백' : '흑'} ${results[game.result]} / ${game.plies}반수`;
+      group.append(new Option(label, String(index)));
+    }
+    $('example-select').prepend(group);
+    const skipped = data.skipped_unreviewable ? ` / 분석 불가 ${data.skipped_unreviewable}경기 제외` : '';
+    $('example-info').textContent = `${data.platform} ${data.username} / 최신 Rapid ${personalExamples.length}경기 / 최근순·한국시간${skipped}`;
+    if ($('pgn').value === sample) {
+      $('example-select').value = '0';
+      loadExample();
+    }
+  }
+
+  $('example-select').addEventListener('change', loadExample);
+  $('sample').addEventListener('click', loadExample);
+  $('pgn').addEventListener('input', () => {
+    if (!$('progress-area').hidden) {
+      clearReview();
+      $('status').textContent = 'PGN이 변경되었습니다. 리뷰를 시작하세요.';
+    }
+  });
+  $('pgn-file').addEventListener('change', async event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    setInputsDisabled(true);
+    try {
+      const text = await file.text();
+      if (text.length > modelInfo.max_pgn_length) throw new Error('PGN 길이 제한을 초과했습니다.');
+      setPgn(text);
+      $('status').textContent = 'PGN 파일을 불러왔습니다.';
+    } catch (error) {
+      $('status').textContent = `파일 읽기 실패: ${error.message}`;
+    } finally {
+      event.target.value = '';
+      setInputsDisabled(false);
+    }
+  });
+  $('stop').addEventListener('click', () => active?.abort());
+  $('view-preview').addEventListener('click', () => showResult('preview'));
+  $('view-final').addEventListener('click', () => showResult('final'));
+  $('previous').addEventListener('click', () => selectMove(selected - 1));
+  $('next').addEventListener('click', () => selectMove(selected + 1));
+  $('after').addEventListener('change', showBoard);
+  $('download').addEventListener('click', () => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(view, null, 2)], {type: 'application/json'}));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `game-review-${view.policy_version}-depth${view.depth}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  });
+
+  (async () => {
+    try {
+      const response = await fetch('/api/model');
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      modelInfo = await response.json();
+      for (const depth of modelInfo.depths) $('depth').add(new Option(depth, depth));
+      $('depth').value = modelInfo.default_depth;
+      $('pgn').maxLength = modelInfo.max_pgn_length;
+      $('model-info').textContent = `${modelInfo.policy_version} / ${modelInfo.wdl_model} / 빠른 Depth ${modelInfo.preview_depth} / 최대 ${modelInfo.max_game_plies}반수 / 작업자 최대 ${modelInfo.workers}, 엔진당 ${modelInfo.threads}스레드·${modelInfo.hash_mb}MiB Hash / 검색당 최대 ${modelInfo.max_nodes.toLocaleString()}노드`;
+      $('status').textContent = 'PGN을 입력하고 리뷰 시작을 누르세요.';
+      try {
+        await loadExamples();
+      } catch (error) {
+        $('example-info').textContent = `개인 예제 읽기 실패: ${error.message}`;
+      }
+      setInputsDisabled(false);
+    } catch (error) {
+      $('status').textContent = `모델 연결 실패: ${error.message}`;
+    }
+  })();
+</script>
+</body>
+</html>

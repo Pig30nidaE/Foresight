@@ -1,0 +1,11 @@
+{$FORESIGHT_API_HOST} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	reverse_proxy backend:8000
+}

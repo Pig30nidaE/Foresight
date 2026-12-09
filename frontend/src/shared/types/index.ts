@@ -59,16 +59,22 @@ export interface PerformanceSummary {
 }
 
 // ─────────────────────────────────────────────
-// 개별 게임 분석 타입 (T1~T5 등급)
+// Game review grades
 // ─────────────────────────────────────────────
 
-export type MoveTier = "TH" | "TF" | "T1" | "T2" | "T3" | "T4" | "T5" | "T6";
+export type MoveTier = "theory" | "forced" | "insight" | "best" | "precise" | "solid" | "slip" | "mistake" | "collapse";
 
-export interface TopMoveInfo {
-  uci?: string;  // 화살표 표시용 (e2e4 → from e2, to e4)
+export interface ReviewLine {
+  uci: string;
   san: string;
-  cp: number;
+  cp: number | null;
+  mate: number | null;
   rank: number;
+  depth: number;
+  wdl: { wins: number; draws: number; losses: number };
+  expected_score: number;
+  pv: string[];
+  pv_san: string;
 }
 
 export interface AnalyzedMove {
@@ -77,18 +83,19 @@ export interface AnalyzedMove {
   color: "white" | "black";
   san: string;
   uci: string;
-  fen_before: string;  // 수 전 FEN (체스보드 표시용)
-  fen_after: string;   // 수 후 FEN
-  cp_before: number | null;
-  cp_after: number | null;
-  cp_loss: number;
-  win_pct_before: number;
-  win_pct_after: number;
-  win_pct_loss: number;
-  tier: MoveTier;
-  top_moves: TopMoveInfo[];
+  fen_before: string;
+  fen_after: string;
+  top_moves: ReviewLine[];
+  played: ReviewLine | null;
+  expected_score_loss: number | null;
+  quality_loss: number | null;
+  refined: boolean;
+  cp_loss: number | null;
+  tier: MoveTier | null;
   user_move_rank: number;
   is_only_best: boolean;
+  sacrifice_value: number;
+  uncertainty: string | null;
 }
 
 // 개별 플레이어 분석 결과
@@ -99,14 +106,20 @@ export interface PlayerAnalysis {
   analyzed_moves: AnalyzedMove[];
   tier_counts: Record<MoveTier, number>;
   tier_percentages: Record<MoveTier, number>;
-  avg_cp_loss: number;
-  accuracy: number;
-  moves_by_tier: Record<MoveTier, AnalyzedMove[]>;  // 등급별 수 목록
+  unclassified_moves: number;
+  avg_cp_loss: number | null;
+  accuracy: number | null;
 }
 
 // 양쪽 플레이어 분석 응답
 export interface BothPlayersAnalysis {
   game_id: string;
+  depth: number;
+  phase: ReviewPhase;
+  engine: string;
+  wdl_model: string;
+  policy_version: string;
+  nodes_budget: number;
   white_player: string;
   black_player: string;
   white_analysis: PlayerAnalysis;
@@ -119,31 +132,22 @@ export interface BothPlayersAnalysis {
   };
 }
 
-// 하위 호환: 단일 플레이어 분석
-export interface SingleGameAnalysis {
-  game_id: string;
-  username: string;
-  user_color: "white" | "black";
-  total_moves: number;
-  analyzed_moves: AnalyzedMove[];
-  tier_counts: Record<MoveTier, number>;
-  tier_percentages: Record<MoveTier, number>;
-  avg_cp_loss: number;
-  accuracy: number;
-}
 
 // ─────────────────────────────────────────────
 // SSE 스트리밍 분석 이벤트 타입
 // ─────────────────────────────────────────────
 
+export type ReviewPhase = "preview" | "refining";
+
 export interface AnalysisSummary {
   username: string;
   color: "white" | "black";
   total_moves: number;
-  accuracy: number;
-  avg_cp_loss: number;
-  tier_counts: Record<string, number>;
-  tier_percentages: Record<string, number>;
+  accuracy: number | null;
+  avg_cp_loss: number | null;
+  tier_counts: Record<MoveTier, number>;
+  tier_percentages: Record<MoveTier, number>;
+  unclassified_moves: number;
 }
 
 export type AnalysisSSEEvent =
@@ -153,14 +157,22 @@ export type AnalysisSSEEvent =
       total_moves: number;
       white_player: string;
       black_player: string;
-      opening?: Record<string, unknown>;
+      depth: number;
+      preview_depth: number;
+      opening?: BothPlayersAnalysis["opening"];
     }
+  | { type: "phase"; phase: ReviewPhase; depth: number }
   | { type: "move"; data: AnalyzedMove }
   | {
-      type: "complete";
+      type: "preview_complete" | "complete";
       game_id: string;
+      depth: number;
+      engine: string;
+      wdl_model: string;
+      policy_version: string;
+      nodes_budget: number;
       white: AnalysisSummary;
       black: AnalysisSummary;
-      opening?: Record<string, unknown>;
+      opening?: BothPlayersAnalysis["opening"];
     }
   | { type: "error"; message: string };

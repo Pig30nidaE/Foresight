@@ -6,19 +6,19 @@ import { ChevronDown, ChevronUp, Loader2, PenLine } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 
-import ForumBoardEditOverlay from "@/features/forum/components/ForumBoardEditOverlay";
-import ForumBoardPeekCard from "@/features/forum/components/ForumBoardPeekCard";
-import ForumRecordedMoveChips from "@/features/forum/components/ForumRecordedMoveChips";
-import ForumPgnReplay from "@/features/forum/components/ForumPgnReplay";
-import ForumPostThumbnail from "@/features/forum/components/ForumPostThumbnail";
+import ForumBoardEditOverlay from "@/features/community/components/ForumBoardEditOverlay";
+import ForumBoardPeekCard from "@/features/community/components/ForumBoardPeekCard";
+import ForumRecordedMoveChips from "@/features/community/components/ForumRecordedMoveChips";
+import ForumPgnReplay from "@/features/community/components/ForumPgnReplay";
+import ForumPostThumbnail from "@/features/community/components/ForumPostThumbnail";
 import {
   createForumPost,
   getForumPosts,
   getMeSummary,
   type ForumPostItem,
 } from "@/features/community/api";
-import ForumImageUploadButton from "@/shared/components/forum/ForumImageUploadButton";
-import MarkdownBody from "@/shared/components/forum/MarkdownBody";
+import ForumImageUploadButton from "@/features/community/components/ForumImageUploadButton";
+import MarkdownBody from "@/features/community/components/MarkdownBody";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
 import {
   buildPgnFromStartAndUcis,
@@ -28,19 +28,18 @@ import {
   isForumPgnReplayable,
   normalizeFenForDisplay,
   sanListFromStartAndUcis,
-} from "@/features/forum/lib/forumChess";
+} from "@/features/community/lib/forumChess";
 import {
   boardAnnotationsToPayload,
   emptyBoardAnnotations,
   pruneAnnotationsBeyondPly,
   type BoardAnnotations,
-} from "@/features/forum/lib/forumBoardAnnotations";
-import { AuthorNameLink } from "@/shared/components/forum/AuthorName";
+} from "@/features/community/lib/forumBoardAnnotations";
+import { AuthorNameLink } from "@/features/community/components/AuthorName";
 import { PixelChatGlyph, PixelHeartGlyph } from "@/shared/components/ui/PixelGlyphs";
 import { useTranslation } from "@/shared/lib/i18n";
 import { formatPostDate } from "@/shared/lib/formatLocaleDate";
 import { forumPostHref } from "@/shared/lib/forumPostHref";
-import { emitTicketToast } from "@/shared/lib/ticketToast";
 
 function resetComposeState(setters: {
   setCreateTitle: (v: string) => void;
@@ -294,19 +293,6 @@ export default function ForumPage() {
         setThumbnailImageUrl,
       });
       setCreating(false);
-      const earned = (data as Record<string, unknown>)?.tickets_earned;
-      const cooldownSeconds = (data as Record<string, unknown>)?.ticket_cooldown_seconds;
-      if (typeof earned === "number" && earned > 0) {
-        emitTicketToast({
-          message: t("ticket.earn.post"),
-          cooldownSeconds: typeof cooldownSeconds === "number" ? cooldownSeconds : 0,
-        });
-      } else if (typeof cooldownSeconds === "number" && cooldownSeconds > 0) {
-        emitTicketToast({
-          message: t("ticket.cooldown.active"),
-          cooldownSeconds,
-        });
-      }
       await loadPosts(false);
       const slug = (data as { public_id?: string; id?: string })?.public_id ?? data?.id;
       if (slug) {

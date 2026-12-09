@@ -11,7 +11,7 @@ from app.api.deps import (
     get_optional_current_user,
     get_token_payload,
 )
-from app.api.routes import profile_handlers
+from app.features.profile.services import profile_service
 from app.features.community.services import forum_service
 from app.features.community.services import forum_read_service
 from app.core.limiter import limiter
@@ -47,7 +47,7 @@ async def get_me(
     me: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    return await profile_handlers.get_me_handler(me=me, db=db)
+    return await profile_service.get_me_handler(me=me, db=db)
 
 
 @router.post("/signup/email-code/request")
@@ -57,7 +57,7 @@ async def request_signup_email_code(
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user),
 ):
-    return await profile_handlers.request_signup_email_code_handler(
+    return await profile_service.request_signup_email_code_handler(
         request=request,
         db=db,
         me=me,
@@ -72,7 +72,7 @@ async def verify_signup_email_code(
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user),
 ):
-    return await profile_handlers.verify_signup_email_code_handler(
+    return await profile_service.verify_signup_email_code_handler(
         request=request,
         payload=payload,
         db=db,
@@ -88,7 +88,7 @@ async def complete_signup(
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user),
 ):
-    return await profile_handlers.complete_signup_handler(
+    return await profile_service.complete_signup_handler(
         request=request,
         payload=payload,
         db=db,
@@ -105,7 +105,7 @@ async def update_my_profile(
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user_completed),
 ):
-    return await profile_handlers.update_my_profile_handler(
+    return await profile_service.update_my_profile_handler(
         request=request,
         payload=payload,
         claims=claims,
@@ -119,12 +119,14 @@ async def update_my_profile(
 async def withdraw_my_account(
     request: Request,
     payload: AccountWithdrawRequest,
+    claims: Annotated[dict, Depends(get_token_payload)],
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user),
 ):
-    await profile_handlers.withdraw_my_account_handler(
+    await profile_service.withdraw_my_account_handler(
         request=request,
         payload=payload,
+        claims=claims,
         db=db,
         me=me,
     )
@@ -138,7 +140,7 @@ async def get_my_posts(
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=50),
 ):
-    return await profile_handlers.get_my_posts_handler(
+    return await profile_service.get_my_posts_handler(
         db=db,
         me=me,
         page=page,
@@ -153,7 +155,7 @@ async def get_my_comments(
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=50),
 ):
-    return await profile_handlers.get_my_comments_handler(
+    return await profile_service.get_my_comments_handler(
         db=db,
         me=me,
         page=page,
@@ -173,7 +175,7 @@ async def get_user_public_profile(
     comments_page: int = Query(1, ge=1),
     comments_page_size: int = Query(10, ge=1, le=50),
 ):
-    return await profile_handlers.get_user_public_profile_handler(
+    return await profile_service.get_user_public_profile_handler(
         request=request,
         user_id=user_id,
         db=db,
@@ -442,7 +444,7 @@ async def upload_forum_image(
     file: UploadFile = File(...),
     me: User = Depends(get_current_user_completed),
 ):
-    return await profile_handlers.upload_forum_image_handler(
+    return await profile_service.upload_forum_image_handler(
         request=request,
         file=file,
         me=me,
@@ -458,9 +460,9 @@ async def recognize_board(
 ):
     """Upload a chess board image and get the FEN position back."""
     import asyncio
-    import magic as _magic
 
-    from app.shared.forum_board_recognition import is_recognition_available, recognize_board_from_image
+    from app.features.community.domain.board_recognition import is_recognition_available, recognize_board_from_image
+    from app.shared.image_validation import detect_allowed_image_mime, read_upload_bytes_with_limit
 
     _ = (request, me)
 
@@ -471,16 +473,11 @@ async def recognize_board(
         )
 
     try:
-        data = await file.read()
-        if len(data) > 10 * 1024 * 1024:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File too large (max 10MB)")
-
-        mime = _magic.from_buffer(data, mime=True)
-        if mime not in ("image/jpeg", "image/png", "image/webp"):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Unsupported file type. Use jpeg, png, or webp.",
-            )
+        data = await read_upload_bytes_with_limit(file, max_bytes=10 * 1024 * 1024)
+        detect_allowed_image_mime(
+            data,
+            frozenset({"image/jpeg", "image/png", "image/webp"}),
+        )
 
         try:
             result = await asyncio.to_thread(recognize_board_from_image, data)

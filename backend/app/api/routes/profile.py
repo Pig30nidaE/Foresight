@@ -3,7 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.routes import profile_handlers
+from app.features.profile.services import profile_service
 from app.api.deps import (
 	get_current_user,
 	get_current_user_completed,
@@ -36,7 +36,7 @@ async def get_me(
 	me: User = Depends(get_current_user),
 	db: AsyncSession = Depends(get_async_session),
 ):
-	return await profile_handlers.get_me_handler(me=me, db=db)
+	return await profile_service.get_me_handler(me=me, db=db)
 
 
 @router.post("/signup/email-code/request")
@@ -46,7 +46,7 @@ async def request_signup_email_code(
 	db: AsyncSession = Depends(get_async_session),
 	me: User = Depends(get_current_user),
 ):
-	return await profile_handlers.request_signup_email_code_handler(
+	return await profile_service.request_signup_email_code_handler(
 		request=request,
 		db=db,
 		me=me,
@@ -61,7 +61,7 @@ async def verify_signup_email_code(
 	db: AsyncSession = Depends(get_async_session),
 	me: User = Depends(get_current_user),
 ):
-	return await profile_handlers.verify_signup_email_code_handler(
+	return await profile_service.verify_signup_email_code_handler(
 		request=request,
 		payload=payload,
 		db=db,
@@ -77,7 +77,7 @@ async def complete_signup(
 	db: AsyncSession = Depends(get_async_session),
 	me: User = Depends(get_current_user),
 ):
-	return await profile_handlers.complete_signup_handler(
+	return await profile_service.complete_signup_handler(
 		request=request,
 		payload=payload,
 		db=db,
@@ -94,7 +94,7 @@ async def update_my_profile(
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user_completed),
 ):
-    return await profile_handlers.update_my_profile_handler(
+    return await profile_service.update_my_profile_handler(
         request=request,
         payload=payload,
         claims=claims,
@@ -112,7 +112,7 @@ async def withdraw_my_account(
 	db: AsyncSession = Depends(get_async_session),
 	me: User = Depends(get_current_user),
 ):
-	await profile_handlers.withdraw_my_account_handler(
+	await profile_service.withdraw_my_account_handler(
 		request=request,
 		payload=payload,
 		claims=claims,
@@ -129,7 +129,7 @@ async def get_my_posts(
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=50),
 ):
-    return await profile_handlers.get_my_posts_handler(
+    return await profile_service.get_my_posts_handler(
         db=db,
         me=me,
         page=page,
@@ -144,7 +144,7 @@ async def get_my_comments(
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=50),
 ):
-    return await profile_handlers.get_my_comments_handler(
+    return await profile_service.get_my_comments_handler(
         db=db,
         me=me,
         page=page,
@@ -160,7 +160,7 @@ async def save_my_analyzed_game(
 	db: AsyncSession = Depends(get_async_session),
 	me: User = Depends(get_current_user),
 ):
-	return await profile_handlers.save_analyzed_game_handler(
+	return await profile_service.save_analyzed_game_handler(
 		request=request,
 		payload=payload,
 		db=db,
@@ -179,7 +179,7 @@ async def get_my_analyzed_games(
 	q: str | None = Query(None, max_length=100),
 	depth: int | None = Query(None, ge=1, le=99),
 ):
-	return await profile_handlers.get_my_analyzed_games_handler(
+	return await profile_service.get_my_analyzed_games_handler(
 		db=db,
 		me=me,
 		page=page,
@@ -197,7 +197,7 @@ async def delete_my_analyzed_game(
 	db: AsyncSession = Depends(get_async_session),
 	me: User = Depends(get_current_user),
 ):
-	await profile_handlers.delete_my_analyzed_game_handler(
+	await profile_service.delete_my_analyzed_game_handler(
 		request=request,
 		saved_game_id=saved_game_id,
 		db=db,
@@ -218,7 +218,7 @@ async def get_user_public_profile(
     comments_page: int = Query(1, ge=1),
     comments_page_size: int = Query(10, ge=1, le=50),
 ):
-    return await profile_handlers.get_user_public_profile_handler(
+    return await profile_service.get_user_public_profile_handler(
         request=request,
         user_id=user_id,
         db=db,
@@ -237,7 +237,7 @@ async def upload_forum_image(
 	file: UploadFile = File(...),
 	me: User = Depends(get_current_user_completed),
 ):
-	return await profile_handlers.upload_forum_image_handler(
+	return await profile_service.upload_forum_image_handler(
 		request=request,
 		file=file,
 		me=me,

@@ -725,7 +725,7 @@ export default function MyPage() {
                 </p>
               ) : (
                 analyzedGames.map((item) => {
-                  const href = buildGameAnalysisHrefFromDashboard(item.dashboard_href, item.game_id);
+                  const href = buildGameAnalysisHrefFromDashboard(item.dashboard_href, item.game_id, item.depth);
                   const deleting = deletingAnalyzedId === item.id;
 
                   return (

@@ -9,7 +9,7 @@ import {
   ResponsiveContainer,
   Cell,
 } from "recharts";
-import type { OpeningStats } from "@/types";
+import type { OpeningStats } from "@/shared/types";
 import { useTranslation } from "@/shared/lib/i18n";
 
 interface Props {

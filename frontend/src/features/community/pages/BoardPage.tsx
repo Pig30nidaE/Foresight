@@ -14,13 +14,12 @@ import {
   type BoardPostItem,
 } from "@/features/community/api";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
-import { AuthorNameLink } from "@/shared/components/forum/AuthorName";
+import { AuthorNameLink } from "@/features/community/components/AuthorName";
 import { PixelChatGlyph, PixelHeartGlyph } from "@/shared/components/ui/PixelGlyphs";
-import { noticeListBadgeClass, patchListBadgeClass } from "@/shared/components/forum/boardPostBadges";
+import { noticeListBadgeClass, patchListBadgeClass } from "@/features/community/components/boardPostBadges";
 import { useTranslation } from "@/shared/lib/i18n";
 import { formatPostDate } from "@/shared/lib/formatLocaleDate";
 import { forumPostHref } from "@/shared/lib/forumPostHref";
-import { emitTicketToast } from "@/shared/lib/ticketToast";
 
 const SORT_OPTIONS: { value: string; labelKey: "board.sort.new" | "board.sort.old" | "board.sort.likes" | "board.sort.comments" }[] = [
   { value: "new", labelKey: "board.sort.new" },
@@ -246,19 +245,6 @@ export default function BoardPage() {
       setCreateTitle("");
       setCreateBody("");
       setCreateKind("free");
-      const earned = (data as Record<string, unknown>)?.tickets_earned;
-      const cooldownSeconds = (data as Record<string, unknown>)?.ticket_cooldown_seconds;
-      if (typeof earned === "number" && earned > 0) {
-        emitTicketToast({
-          message: t("ticket.earn.post"),
-          cooldownSeconds: typeof cooldownSeconds === "number" ? cooldownSeconds : 0,
-        });
-      } else if (typeof cooldownSeconds === "number" && cooldownSeconds > 0) {
-        emitTicketToast({
-          message: t("ticket.cooldown.active"),
-          cooldownSeconds,
-        });
-      }
       await fetchList();
       const slug = data?.public_id ?? data?.id;
       if (slug) router.push(forumPostHref({ public_id: slug, id: slug, board_category: createKind }));

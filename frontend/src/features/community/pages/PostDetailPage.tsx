@@ -6,11 +6,11 @@ import { ChevronDown, ChevronUp, Loader2 } from "lucide-react";
 import { notFound, useParams, usePathname, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 
-import ForumBoardEditOverlay from "@/features/forum/components/ForumBoardEditOverlay";
-import ForumBoardPeekCard from "@/features/forum/components/ForumBoardPeekCard";
-import ForumRecordedMoveChips from "@/features/forum/components/ForumRecordedMoveChips";
-import ForumPgnReplay from "@/features/forum/components/ForumPgnReplay";
-import ForumPostThumbnail from "@/features/forum/components/ForumPostThumbnail";
+import ForumBoardEditOverlay from "@/features/community/components/ForumBoardEditOverlay";
+import ForumBoardPeekCard from "@/features/community/components/ForumBoardPeekCard";
+import ForumRecordedMoveChips from "@/features/community/components/ForumRecordedMoveChips";
+import ForumPgnReplay from "@/features/community/components/ForumPgnReplay";
+import ForumPostThumbnail from "@/features/community/components/ForumPostThumbnail";
 import {
   createForumComment,
   createForumReport,
@@ -38,28 +38,27 @@ import {
   sanListFromStartAndUcis,
   startFenMatchingPgnUcis,
   ucisFromPgnText,
-} from "@/features/forum/lib/forumChess";
+} from "@/features/community/lib/forumChess";
 import {
   boardAnnotationsToPayload,
   emptyBoardAnnotations,
   normalizeBoardAnnotationsFromApi,
   pruneAnnotationsBeyondPly,
   type BoardAnnotations,
-} from "@/features/forum/lib/forumBoardAnnotations";
-import { AuthorNameLink } from "@/shared/components/forum/AuthorName";
+} from "@/features/community/lib/forumBoardAnnotations";
+import { AuthorNameLink } from "@/features/community/components/AuthorName";
 import { PixelHeartGlyph } from "@/shared/components/ui/PixelGlyphs";
 import {
   freeDetailBadgeClass,
   noticeDetailBadgeClass,
   patchDetailBadgeClass,
-} from "@/shared/components/forum/boardPostBadges";
-import { ReportModal } from "@/shared/components/forum/ReportModal";
-import MarkdownBody from "@/shared/components/forum/MarkdownBody";
+} from "@/features/community/components/boardPostBadges";
+import { ReportModal } from "@/features/community/components/ReportModal";
+import MarkdownBody from "@/features/community/components/MarkdownBody";
 import { apiErrorDetail } from "@/shared/lib/apiErrorDetail";
 import { useTranslation } from "@/shared/lib/i18n";
 import { formatPostDateTime } from "@/shared/lib/formatLocaleDate";
-import { isForumAdminAuthor } from "@/shared/components/forum/AuthorName";
-import { emitTicketToast } from "@/shared/lib/ticketToast";
+import { isForumAdminAuthor } from "@/features/community/components/AuthorName";
 
 type EditChessSnapshot = {
   pgnText: string | null;
@@ -234,23 +233,10 @@ export default function ForumPostDetailPage() {
     setBusy(true);
     try {
       const token = await getBackendJwt().catch(() => null);
-      const result = await createForumComment(post.id, token, {
+      await createForumComment(post.id, token, {
         body: commentBody,
         ...(replyingTo ? { parent_comment_id: replyingTo.id } : {}),
       });
-      const earned = (result as Record<string, unknown> | undefined)?.tickets_earned;
-      const cooldownSeconds = (result as Record<string, unknown> | undefined)?.ticket_cooldown_seconds;
-      if (typeof earned === "number" && earned > 0) {
-        emitTicketToast({
-          message: t("ticket.earn.comment"),
-          cooldownSeconds: typeof cooldownSeconds === "number" ? cooldownSeconds : 0,
-        });
-      } else if (typeof cooldownSeconds === "number" && cooldownSeconds > 0) {
-        emitTicketToast({
-          message: t("ticket.cooldown.active"),
-          cooldownSeconds,
-        });
-      }
       setCommentBody("");
       setReplyingTo(null);
       await load();

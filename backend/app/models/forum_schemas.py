@@ -125,7 +125,6 @@ class MeResponse(BaseModel):
     profile_public: bool = True
     display_name_changed_at: datetime | None = None
     display_name_change_available_at: datetime | None = None
-    analysis_tickets: int = 5
     # Another account already uses this email (incomplete signup UX).
     email_conflict: bool = False
     masked_conflict_email: str | None = None

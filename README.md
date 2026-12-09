@@ -32,6 +32,37 @@ make logs
 - Backend API: <http://localhost:8000>
 - Health: <http://localhost:8000/health>
 
+### Stockfish 최적화 빌드
+
+Docker 백엔드 이미지는 Stockfish 18을 대상 CPU에서 프로파일 최적화(PGO) 빌드합니다. 배포할 CPU와 다른 환경에서 이미지를 빌드할 때는 해당 CPU가 지원하는 `STOCKFISH_ARCH` 빌드 인자를 지정하세요.
+Compose는 엔진 간 NNUE 공유에 필요한 `/dev/shm` 상한을 512MiB로 설정합니다. 리뷰 작업자 수는 `STOCKFISH_REVIEW_WORKERS`로 조정할 수 있으며, 실제 처리시간과 메모리 사용량은 배포 CPU에서 검증해야 합니다. 완료된 게임 리뷰의 엔진 프로세스는 기본 30초 동안 재사용할 수 있으며, `STOCKFISH_REVIEW_IDLE_SECONDS=0`으로 유휴 엔진 보존을 끌 수 있습니다.
+
+Docker 없이 로컬 백엔드를 실행한다면 macOS의 Xcode Command Line Tools 또는 Linux의 C++ 컴파일러, Make, curl을 준비한 뒤 다음 명령을 실행합니다.
+
+```bash
+sh backend/scripts/build-stockfish.sh
+```
+
+기본 설치 위치는 `.cache/stockfish/stockfish`이며 백엔드를 다시 시작하면 자동으로 사용됩니다. `STOCKFISH_PATH` 환경 변수로 다른 실행 파일을 명시할 수 있습니다. 공식 Stockfish 소스와 NNUE의 SHA-256을 검증하며, GPL 라이선스와 소스 아카이브를 바이너리와 함께 보존합니다. Apple Silicon 로컬 빌드는 동일한 엔진 평가를 유지하는 해시 초기화·불변 NNUE 공유 최적화와 그 소스 패치를 포함합니다. 독립 검증용 수정 없는 엔진은 `STOCKFISH_DARWIN_REVIEW_OPTIMIZATIONS=0 sh backend/scripts/build-stockfish.sh .cache/stockfish/stockfish-official`로 빌드할 수 있습니다.
+
+### 게임 리뷰 모델 프로토타입 (로컬)
+
+백엔드 Python 의존성과 Stockfish가 준비된 상태에서 다음 명령을 실행합니다. 별도 로그인, PostgreSQL 또는 Next.js 서버는 필요하지 않습니다.
+
+```bash
+python3.11 experiments/game_review/prototype.py
+```
+
+<http://127.0.0.1:8765> 에서 PGN을 입력하거나 파일을 열고 Depth 12/18/24 중 하나를 선택합니다. 실제 게임 리뷰 모델의 빠른·정밀 결과, 양측 정확도, 수별 등급·추천 수순·보드 및 JSON 결과를 확인할 수 있습니다. 결과를 서버나 DB에 저장하지 않으며, 다른 포트를 사용하려면 `--port`를 지정합니다. 종료는 `Ctrl+C`입니다.
+
+자신의 Chess.com 계정에서 분석 가능한 최신 Rapid 10경기를 예제로 추가하거나 갱신하려면 다음 명령을 실행한 뒤 프로토타입 페이지를 새로고침합니다.
+
+```bash
+python3.11 experiments/game_review/prototype_examples.py YOUR_CHESSCOM_USERNAME
+```
+
+개인 예제는 Git에서 제외되는 `.artifacts/game_review/prototype-examples.json`에 보관합니다.
+
 ## Windows / Make 미사용 환경
 
 아래 커맨드로 동일하게 실행할 수 있습니다.
@@ -61,14 +92,30 @@ make db-migrate
 make clean
 ```
 
+## Oracle VM 배포 예시 (미전환)
+
+Oracle VM 이전은 계획으로만 검토했습니다. 현재 운영 서버는 비용 문제로 중단되어 있으며 향후 AWS로 이전할 예정입니다. 아래는 Oracle을 선택했을 때의 참고 절차입니다.
+
+```bash
+make oracle-env
+# deploy/oracle/.env.oracle 값을 실제 도메인/시크릿으로 수정
+make oracle-up
+make oracle-logs
+```
+
+Vercel에는 `FORESIGHT_API_URL=https://<API_DOMAIN>/api/v1`을 설정하고 재배포합니다. 자세한 절차는 `docs/oracle-vm-deployment.md`를 참고하세요.
+
 ## 프로젝트 구조 (요약)
 
 - `frontend/src/app`: 라우트 엔트리
 - `frontend/src/features`: 기능별 UI/도메인 모듈
-- `frontend/src/shared`: 공통 컴포넌트/유틸
+- `frontend/src/features/community`: 게시판/포럼 페이지, 컴포넌트, 체스 보드 유틸
+- `frontend/src/shared`: 기능에 종속되지 않는 공통 컴포넌트/훅/유틸
 - `backend/app/api/routes`: API 라우트
-- `backend/app/features`: 백엔드 기능 모듈
-- `backend/app/shared`: 공통 백엔드 유틸/서비스
+- `backend/app/features`: 백엔드 기능 모듈과 도메인 서비스
+- `backend/app/features/profile/services`: 프로필/가입/탈퇴 처리 로직
+- `backend/app/features/community/domain`: 커뮤니티 체스/보드 검증 도메인 유틸
+- `backend/app/shared`: 기능에 종속되지 않는 공통 백엔드 유틸/외부 서비스
 - `docs`: 운영/분석/보안 문서
 
 ## 라우트 호환성 정책
@@ -96,8 +143,8 @@ make clean
 PYTHONPATH=$PWD/backend /opt/homebrew/bin/python3.11 -m pytest \
 	backend/tests/test_profile_pagination.py \
 	backend/tests/test_security_and_guards.py \
-	backend/test_forum_protected_admin_content.py \
-	backend/test_forum_signup_security.py \
+	backend/tests/test_forum_protected_admin_content.py \
+	backend/tests/test_forum_signup_security.py \
 	backend/tests/test_route_compatibility.py
 ```
 
@@ -111,12 +158,13 @@ cd frontend && npm run lint
 
 - import 경계 규칙(`no-restricted-imports`) 적용:
 	- `features`/`shared` -> `@/app/*` 직접 import 금지
-	- forum 도메인 유틸은 `@/features/forum/lib/*` 경유 사용
+	- 커뮤니티 도메인 컴포넌트/유틸은 `@/features/community/*` 경유 사용
+	- `@/lib/*`, `@/types` 하위 호환 배럴 대신 실제 소유 모듈에서 직접 import
 - 규칙 위치: `frontend/eslint.config.mjs`
 
 ## 참고 문서
 
 - `docs/analysis-scheduling-and-logic.md`
-- `docs/azure-deployment.md`
+- `docs/oracle-vm-deployment.md`
 - `docs/forum-setup-checklist.md`
 - `docs/security-production-checklist.md`

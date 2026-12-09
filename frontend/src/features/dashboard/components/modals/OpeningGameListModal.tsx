@@ -2,10 +2,11 @@
 
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
-import type { OpeningTreeNode, PatternGameItem } from "@/types";
+import type { OpeningTreeNode } from "@/features/dashboard/types";
 import { useTranslation } from "@/shared/lib/i18n";
 import { useBodyScrollLock } from "@/shared/lib/useBodyScrollLock";
 import { PixelXGlyph } from "@/shared/components/ui/PixelGlyphs";
+import { InterpolatedText } from "@/shared/components/ui/FormattedText";
 
 interface Props {
   node: OpeningTreeNode | null;
@@ -112,7 +113,12 @@ export default function OpeningGameListModal({ node, onClose }: Props) {
               {node.name.includes(":") ? node.name.split(":", 2)[1].trim() : node.name}
             </h2>
             <p className="text-sm text-chess-muted mt-1">
-              <span dangerouslySetInnerHTML={{ __html: t("pattern.totalGames").replace("{n}", `<span class="text-chess-primary font-semibold">${total}</span>`) }} />
+              <InterpolatedText
+                text={t("pattern.totalGames")}
+                values={{
+                  n: <span className="text-chess-primary font-semibold">{total}</span>,
+                }}
+              />
             </p>
           </div>
 

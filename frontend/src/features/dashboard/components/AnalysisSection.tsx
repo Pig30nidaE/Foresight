@@ -7,8 +7,8 @@ import {
   getOpeningTree,
   getBestWorstOpenings,
   getTimePressure,
-} from "@/lib/api";
-import type { Platform, TimeClass } from "@/types";
+} from "@/features/dashboard/api";
+import type { Platform, TimeClass } from "@/shared/types";
 
 import FirstMoveBar from "./charts/FirstMoveBar";
 import OpeningTreeTable from "./charts/OpeningTreeTable";

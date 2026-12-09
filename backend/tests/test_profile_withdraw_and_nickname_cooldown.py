@@ -11,7 +11,7 @@ _magic = MagicMock()
 _magic.from_buffer = MagicMock(return_value="image/png")
 sys.modules.setdefault("magic", _magic)
 
-from app.api.routes import profile_handlers  # noqa: E402
+from app.features.profile.services import profile_service  # noqa: E402
 from app.db.models.forum import AccountDeletionSurvey  # noqa: E402
 from app.models.forum_schemas import AccountWithdrawRequest, ProfileUpdateRequest  # noqa: E402
 
@@ -26,10 +26,10 @@ async def test_update_profile_blocks_nickname_change_within_7_days(monkeypatch):
     )
     db = MagicMock()
 
-    monkeypatch.setattr(profile_handlers, "_is_protected_account", lambda _u: False)
+    monkeypatch.setattr(profile_service, "_is_protected_account", lambda _u: False)
 
     with pytest.raises(HTTPException) as exc:
-        await profile_handlers.update_my_profile_handler(
+        await profile_service.update_my_profile_handler(
             request=SimpleNamespace(),
             payload=ProfileUpdateRequest(display_name="New Name"),
             claims={},
@@ -57,11 +57,11 @@ async def test_update_profile_changes_nickname_after_cooldown(monkeypatch):
     async def _fake_me_response(_db, _me):
         return SimpleNamespace(display_name=_me.display_name)
 
-    monkeypatch.setattr(profile_handlers, "_is_protected_account", lambda _u: False)
-    monkeypatch.setattr(profile_handlers, "_is_display_name_taken", AsyncMock(return_value=False))
-    monkeypatch.setattr(profile_handlers, "_me_response", _fake_me_response)
+    monkeypatch.setattr(profile_service, "_is_protected_account", lambda _u: False)
+    monkeypatch.setattr(profile_service, "_is_display_name_taken", AsyncMock(return_value=False))
+    monkeypatch.setattr(profile_service, "_me_response", _fake_me_response)
 
-    await profile_handlers.update_my_profile_handler(
+    await profile_service.update_my_profile_handler(
         request=SimpleNamespace(),
         payload=ProfileUpdateRequest(display_name="New Name"),
         claims={},
@@ -83,7 +83,7 @@ async def test_withdraw_my_account_saves_survey_and_deletes_user():
     db.commit = AsyncMock()
     recent_claims = {"iat": int(datetime.now(timezone.utc).timestamp())}
 
-    await profile_handlers.withdraw_my_account_handler(
+    await profile_service.withdraw_my_account_handler(
         request=SimpleNamespace(),
         payload=AccountWithdrawRequest(reason_code="low_usage"),
         claims=recent_claims,
@@ -109,7 +109,7 @@ async def test_withdraw_my_account_requires_recent_auth_claims():
     stale_claims = {"iat": int((datetime.now(timezone.utc) - timedelta(minutes=10)).timestamp())}
 
     with pytest.raises(HTTPException) as exc:
-        await profile_handlers.withdraw_my_account_handler(
+        await profile_service.withdraw_my_account_handler(
             request=SimpleNamespace(),
             payload=AccountWithdrawRequest(reason_code="low_usage"),
             claims=stale_claims,

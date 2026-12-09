@@ -10,8 +10,8 @@ from sqlalchemy.orm import selectinload
 
 from app.db.models.forum import Comment, Post, PostLike, User
 from app.models.forum_schemas import AuthorOut, CommentOut, PostDetail, PostListItem, PostListResponse
-from app.shared.forum_chess import thumbnail_fen_for_post
-from app.shared.forum_public_id import try_parse_uuid
+from app.features.community.domain.chess import thumbnail_fen_for_post
+from app.shared.public_ids import try_parse_uuid
 
 _PREVIEW_LEN = 280
 

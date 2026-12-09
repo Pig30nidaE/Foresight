@@ -21,8 +21,12 @@ function buildCsp(nonce: string): string {
     connectSrc.push(apiOrigin);
   }
 
-  const scriptSrc = ["'self'", "'unsafe-inline'", "https://vercel.live"];
-  const scriptSrcElem = ["'self'", "'unsafe-inline'", "https://vercel.live"];
+  const scriptSrc = ["'self'", `'nonce-${nonce}'`, "https://vercel.live"];
+  const scriptSrcElem = ["'self'", `'nonce-${nonce}'`, "https://vercel.live"];
+  if (process.env.NODE_ENV !== "production") {
+    scriptSrc.push("'unsafe-inline'", "'unsafe-eval'");
+    scriptSrcElem.push("'unsafe-inline'");
+  }
   const fontSrc = ["'self'", "data:", "https://cdn.jsdelivr.net"];
 
   return [

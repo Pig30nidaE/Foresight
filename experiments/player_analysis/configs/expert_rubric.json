@@ -1,0 +1,31 @@
+{
+  "version": "expert-rubric-v1",
+  "status": "awaiting-independent-human-annotation",
+  "unit": "revision_id + ply + situation + role + stage",
+  "review": {
+    "raters": 2,
+    "blind_to": ["model output", "candidate selection stratum", "other rater labels"],
+    "allowed_evidence": ["initial FEN and move history", "clock source and missingness", "decision position and actual continuation", "independent analysis board/engine; record engine policy"],
+    "adjudication": "A third reviewer resolves disagreement after independent labels are locked; retain original labels.",
+    "agreement": "Report agreement and missingness by situation/role/stage; do not equate engine agreement with expert correctness."
+  },
+  "fields": {
+    "opportunity": ["true", "false", "unknown"],
+    "action_quality": ["sound", "inaccurate", "multiple_good_responses", "unknown"],
+    "role": ["attacker", "defender", "actor"],
+    "stage": ["opportunity", "execution", "reply", "followup"],
+    "evidence": "Legal variations, relevant decision indices, and a brief chess reason; absence of an engine label is not a negative."
+  },
+  "definitions": {
+    "time_pressure": "Use known pre-move time, verified time control and increment; missing or contradictory clocks are unknown. Validate proposed threshold on development data.",
+    "greek_gift": "Distinguish geometry from a legal sound opportunity, played sacrifice, acceptance/decline and followup; Bxh7+/Bxh2+ alone is insufficient.",
+    "unsound_opponent_sacrifice": "Establish material investment and compensation/refutation separately from response quality; include delayed/declined/en-passant cases; no reply at terminal state is not a failed response.",
+    "weakness_claim": "Require repeated opportunities and independent future-query evidence against comparable difficulty, rating and clock conditions; a single mistake is not a personal weakness."
+  },
+  "sampling": {
+    "population": "Keep random population cases separate from challenge cases, retaining known inclusion probabilities.",
+    "strata": ["detector-positive", "random-nondetection-audit", "lookalike-negative", "missed-opportunity", "multiple-good-responses"],
+    "pilot_export": "Uniform sampled target decisions only; strata-specific challenge sampling and independent review remain required."
+  },
+  "adoption_gate": "No expert precision, missed-opportunity recall, or weakness precision claim until completed independent annotations and adjudication exist."
+}
