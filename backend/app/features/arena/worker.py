@@ -8,13 +8,17 @@ import sqlalchemy as sa
 
 from app.db.session import engine
 from app.shared.services import opening_db
-from . import store
-from .play import play
+from . import providers, store
+from .play import DEFAULT_VARIANT, PROMPT_VERSION, play
 from .review import Reviewer
 
 logger = logging.getLogger(__name__)
 # Session lock, deliberately held across commits and across the provider request.
 _WORKER_LOCK = 0x464F52454152454E
+
+
+class _MatchStopped(Exception):
+    pass
 
 
 async def _reviews(queue, emit):
@@ -64,11 +68,20 @@ async def execute(conn, key, game, ownership=None):
                 raise RuntimeError("Arena match lost its database session")
             async with ownership() if ownership else unguarded():
                 async with conn.begin():
-                    await store.append(conn, key, kind, ply, data)
+                    appended = await store.append(conn, key, kind, ply, data)
+            if not appended:
+                raise _MatchStopped()
 
-    queue = asyncio.Queue()  # at most max_calls entries, one engine per active match
+    settings = game.get("settings", {})
+    if settings.get("prompt_version", PROMPT_VERSION) != PROMPT_VERSION:
+        await emit("finished", 0, {"status": "interrupted", "result": "*", "reason": "policy_changed"})
+        return
+    queue = asyncio.Queue()
+    last_ply = 0
 
     def on_move(ply, board, move):
+        nonlocal last_ply
+        last_ply = ply
         queue.put_nowait((ply, board, move))
 
     async with asyncio.TaskGroup() as group:
@@ -76,10 +89,12 @@ async def execute(conn, key, game, ownership=None):
         try:
             outcome = await play(game["white"], game["black"], game["start_fen"], game["moves"],
                                  game["max_calls"], emit, on_move,
-                                 time_control=game.get("settings", {}).get("time_control"))
+                                 time_control=settings.get("time_control"), model_settings=game.get("model_settings"),
+                                 position_only=settings.get("position_only", False),
+                                 prompt_variant=settings.get("prompt_variant", DEFAULT_VARIANT))
         finally:
             queue.put_nowait(None)
-    await emit("finished", 0, outcome)
+    await emit("finished", last_ply if outcome.get("reason") == "resignation" else 0, outcome)
 
 
 async def recover(conn):
@@ -93,16 +108,16 @@ async def recover(conn):
 async def claim(conn):
     row = (await conn.execute(sa.select(store.matches.c.id, store.matches.c.config)
             .where(store.matches.c.status == "queued").order_by(store.matches.c.created_at, store.matches.c.study_index,
-                                                                 store.matches.c.id).limit(1))).one_or_none()
+                                                                 store.matches.c.id).limit(1).with_for_update(skip_locked=True))).one_or_none()
     if row:
         await conn.execute(store.matches.update().where(store.matches.c.id == row.id).values(status="running"))
     return row
 
 
 def match_concurrency():
-    value = int(os.getenv("ARENA_MATCH_CONCURRENCY", "1"))
-    if value not in (1, 2):
-        raise ValueError("ARENA_MATCH_CONCURRENCY must be 1 or 2")
+    value = int(os.getenv("ARENA_MATCH_CONCURRENCY", "3"))
+    if not 1 <= value <= 3:
+        raise ValueError("ARENA_MATCH_CONCURRENCY must be 1, 2 or 3")
     return value
 
 
@@ -137,7 +152,10 @@ class _Ownership:
 async def _run_match(row, ownership):
     try:
         async with engine.connect() as conn:
-            await execute(conn, row.id, row.config, ownership.guard)
+            try:
+                await execute(conn, row.id, row.config, ownership.guard)
+            except* _MatchStopped:
+                pass
     except Exception:
         # A failed or ambiguous match is never claimed again. Recovery marks
         # it interrupted on the next coordinator startup.
@@ -146,18 +164,31 @@ async def _run_match(row, ownership):
 
 async def _coordinate(conn, concurrency):
     ownership = _Ownership(conn)
-    active = set()
+    active = {}
     try:
         while True:
             if ownership.lost.is_set():
                 raise RuntimeError("Arena worker lost its database session")
-            active = {task for task in active if not task.done()}
+            active = {task: key for task, key in active.items() if not task.done()}
             row = None
+            stopped = set()
             async with ownership.guard():
-                if len(active) < concurrency:
+                if active:
+                    running = set((await conn.execute(
+                        sa.select(store.matches.c.id).where(
+                            store.matches.c.id.in_(active.values()), store.matches.c.status == "running"
+                        )
+                    )).scalars())
+                    stopped = {task for task, key in active.items() if key not in running}
+                if len(active) - len(stopped) < concurrency:
                     row = await claim(conn)
+            for task in stopped:
+                task.cancel()
+                del active[task]
+            if stopped:
+                await asyncio.gather(*stopped, return_exceptions=True)
             if row is not None:
-                active.add(asyncio.create_task(_run_match(row, ownership)))
+                active[asyncio.create_task(_run_match(row, ownership))] = row.id
                 continue
             # Also probes the lock session while provider calls are in flight.
             await asyncio.sleep(.5)
@@ -178,7 +209,8 @@ async def main():
                     raise RuntimeError("Another arena worker is already running")
                 await recover(conn)
             await opening_db.load_opening_db()
-            await _coordinate(conn, concurrency)
+            async with providers.worker_session():
+                await _coordinate(conn, concurrency)
         finally:
             # Close the physical session, not just the transaction/pooled handle.
             await conn.invalidate()

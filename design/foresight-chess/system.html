@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="google" content="notranslate">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Foresight Chess · Design system</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    .specimens { display: grid; grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); gap: 18px; margin: 12px 0 36px; }
+    .swatch { height: 75px; border: var(--line); margin-bottom: 7px; }
+    .specimens span { display:block; }
+    .sample-display { font: 400 clamp(38px,6vw,74px)/.98 var(--serif); letter-spacing: -.045em; margin-block: 14px; }
+    .sample-body { max-width: 54ch; color: var(--secondary); margin-bottom: 12px; }
+    .sample-data { font: 16px var(--mono); margin: 10px 0 34px; }
+    .system-actions { margin: 12px 0 34px; }
+    .token-layout { display:grid; grid-template-columns: repeat(auto-fit,minmax(170px,1fr)); gap:20px; padding: 20px 0 42px; }
+    .token-layout h3 { font: 400 24px var(--serif); margin: 0 0 4px; }
+    .token-layout p { color: var(--secondary); max-width: 28ch; }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <div class="page-title"><a class="text-link" href="index.html">Foresight Chess →</a>
+      <h1>Design system</h1><p>Color, type and interaction patterns from the editable prototype.</p>
+    </div>
+    <section aria-labelledby="palette"><div class="section-cap"><h2 id="palette">Palette</h2></div>
+      <div class="specimens">
+        <div><div class="swatch" style="background:var(--paper)"></div><strong>Ivory</strong><span class="caption">#F5F2E9 · Ground</span></div>
+        <div><div class="swatch" style="background:var(--ink)"></div><strong>Ink</strong><span class="caption">#1E211B · Primary type</span></div>
+        <div><div class="swatch" style="background:var(--accent)"></div><strong>Oxblood</strong><span class="caption">#9A3225 · Active and focus</span></div>
+        <div><div class="swatch" style="background:var(--board-dark)"></div><strong>Olive square</strong><span class="caption">#879578 · Board only</span></div>
+        <div><div class="swatch" style="background:var(--board-light)"></div><strong>Ivory square</strong><span class="caption">#E7DEC6 · Board only</span></div>
+        <div><div class="swatch" style="background:var(--board-last-light)"></div><strong>Ochre</strong><span class="caption">#E5C477 · Last move</span></div>
+      </div>
+    </section>
+    <section aria-labelledby="type"><div class="section-cap"><h2 id="type">Typography</h2></div><p class="sample-display">The bishop on g5</p><p class="sample-body">Baskerville gives the headlines their character. Helvetica Neue keeps body text and controls readable at 14–18 px.</p><p class="sample-data">6…h6 &nbsp; / &nbsp; 1,584 ±42 &nbsp; / &nbsp; 48 games</p></section>
+    <section aria-labelledby="actions"><div class="section-cap"><h2 id="actions">Actions</h2></div>
+      <div class="action-row system-actions"><a class="button primary" href="index.html?view=watch">Watch a replay →</a><a class="button outline" href="index.html?view=method">Evaluation protocol →</a><a class="text-link" href="index.html?view=community">Find a discussion →</a></div>
+    </section>
+    <section aria-labelledby="patterns"><div class="section-cap"><h2 id="patterns">Screen patterns</h2></div><div class="token-layout">
+      <article><h3><a href="index.html?view=home">Journal home</a></h3><p>One illustration, one primary action and a ruled contents section.</p></article>
+      <article><h3><a href="index.html?view=watch">Match room</a></h3><p>Square board, in-place player colors and a move list that tracks the board.</p></article>
+      <article><h3><a href="index.html?view=bench">Standings</a></h3><p>Comparable conditions before the table. Right-aligned sample size.</p></article>
+      <article><h3><a href="index.html?view=community">Discussion list</a></h3><p>Text-first threads and thumbnails only for a linked position.</p></article>
+    </div></section>
+  </main>
+</body>
+</html>

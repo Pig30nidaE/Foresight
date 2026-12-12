@@ -9,9 +9,13 @@ const publicApiBase =
   process.env.NEXT_PUBLIC_API ||
   "http://localhost:8000/api/v1";
 
+// Local Compose needs a container-reachable API URL for same-origin rewrites.
+const apiProxyBase = process.env.FORESIGHT_INTERNAL_API_URL || publicApiBase;
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: false,
+  allowedDevOrigins: ["arena.localhost", "docs.localhost", "console.localhost"],
   // frontend/Dockerfile — .next/standalone 복사
   output: "standalone",
   turbopack: {
@@ -23,12 +27,22 @@ const nextConfig = {
     },
   },
   async rewrites() {
-    return [
-      {
-        source: "/api/v1/:path*",
-        destination: `${publicApiBase}/:path*`,
-      },
-    ];
+    const arenaHost = [{ type: "host", value: "(?:arena\\.fsight\\.app|arena\\.localhost)" }];
+    const docsHost = [{ type: "host", value: "(?:docs\\.fsight\\.app|docs\\.localhost)" }];
+    const adminHost = [{ type: "host", value: "console\\.localhost" }];
+    return {
+      beforeFiles: [
+        { source: "/", has: arenaHost, destination: "/arena" },
+        { source: "/:page(live|schedule|leaderboard|compare)", has: arenaHost, destination: "/arena/:page" },
+        { source: "/", has: docsHost, destination: "/docs" },
+        { source: "/:page(models|rules)", has: docsHost, destination: "/docs/:page" },
+        { source: "/", has: adminHost, destination: "/admin" },
+      ],
+      afterFiles: [
+        { source: "/api/v1/:path*", destination: `${apiProxyBase}/:path*` },
+      ],
+      fallback: [],
+    };
   },
   /** 유저 검색 허브 제거 — `/profile`만 북마크로 열리면 홈으로 보냄 (`/profile/[id]`는 유지). */
   async redirects() {

@@ -7,20 +7,24 @@ import pytest
 
 from app.features.arena import play as arena
 from app.features.arena import providers
+from app.features.arena.provider_adapters import openai
 
 
 START = chess.STARTING_FEN
 
 
-def run_match(monkeypatch, answers, *, fen=START, moves=(), cap=1, white="white-model", black="black-model"):
+def run_match(monkeypatch, answers, *, fen=START, moves=(), cap=1, white="white-model", black="black-model",
+              position_only=False, variant=arena.DEFAULT_VARIANT):
     events, reviewed, prompts = [], [], []
     responses = iter(answers)
 
-    async def request(model, prompt, summary, *, max_output_tokens):
+    async def request(model, prompt, summary, *, total_timeout):
         prompts.append(prompt)
         answer = next(responses)
         if isinstance(answer, Exception):
             raise answer
+        if isinstance(answer, providers.ProviderResult):
+            return answer
         return providers.ProviderResult(answer, 10, {"input_tokens": 1, "output_tokens": 2, "reasoning_tokens": 0}, model)
 
     async def emit(kind, ply, data):
@@ -31,7 +35,8 @@ def run_match(monkeypatch, answers, *, fen=START, moves=(), cap=1, white="white-
         board.clear()  # The callback cannot mutate the game.
 
     monkeypatch.setattr(providers, "request_move", request)
-    result = asyncio.run(arena.play(white, black, fen, list(moves), cap, emit, review))
+    result = asyncio.run(arena.play(white, black, fen, list(moves), cap, emit, review,
+                                    position_only=position_only, prompt_variant=variant))
     return result, events, reviewed, prompts
 
 
@@ -48,6 +53,118 @@ def test_special_legal_moves(monkeypatch, fen, uci, san):
     assert result["status"] in ("limit", "completed")
 
 
+@pytest.mark.parametrize("variant", ["baseline", "uci", "mixed", "san", "visual"])
+@pytest.mark.parametrize("moves,color,result", [([], "white", "0-1"), (["e2e4"], "black", "1-0")])
+def test_resignation_is_a_completed_game_without_a_move(monkeypatch, variant, moves, color, result):
+    outcome, events, reviewed, prompts = run_match(monkeypatch, [" \nGG\t"], moves=moves, variant=variant)
+    assert outcome == {"status": "completed", "result": result, "reason": "resignation", "resigned_color": color}
+    assert [kind for kind, _, _ in events] == ["turn", "attempt"]
+    attempt = events[-1][2]
+    assert attempt["resigned"] is True and attempt["error"] is None
+    assert attempt["usage"]["output_tokens"] == 2 and not reviewed
+    assert "winning chances negligible" in prompts[0] and "even without forced mate" in prompts[0]
+
+
+@pytest.mark.parametrize("answer", ['{"move":"GG"}', '{"move":"GG","comment":"I resign"}'])
+def test_structured_resignation_and_retry(monkeypatch, answer):
+    outcome, events, reviewed, prompts = run_match(monkeypatch, ["bad", answer], cap=2, variant="visual")
+    assert outcome["reason"] == "resignation"
+    attempts = [data for kind, _, data in events if kind == "attempt"]
+    assert [a["error"] for a in attempts] == ["format", None]
+    assert attempts[1]["resigned"] and len(prompts) == 2 and not reviewed
+    assert all('{"move":"GG"}' in prompt for prompt in prompts)
+
+
+@pytest.mark.parametrize("answer", ["gg", "`GG`", "GG!", "I resign: GG", "GG\nGood game",
+                                    '{"comment":"GG","move":"e2e4"}',
+                                    '{"move":"GG","move":"e2e4"}', '{"move":" GG "}',
+                                    '```json\n{"move":"GG"}\n```'])
+def test_resignation_requires_an_explicit_answer(monkeypatch, answer):
+    outcome, events, _, _ = run_match(monkeypatch, [answer], variant="visual")
+    assert outcome["reason"] != "resignation"
+    assert not any(data.get("resigned") for kind, _, data in events if kind == "attempt")
+
+
+@pytest.mark.parametrize("variant,answer", [("baseline", '{"move":"GG"}'), ("baseline", "GG"),
+                                          ("visual", "GG"), ("visual", '{"move":"GG"}')])
+def test_position_only_rejects_resignation(monkeypatch, variant, answer):
+    outcome, events, reviewed, prompts = run_match(monkeypatch, [answer], position_only=True, variant=variant)
+    assert outcome["reason"] == "call_limit" and not reviewed
+    assert events[-1][2]["error"] == "format"
+    assert "resign" not in prompts[0] and "GG" not in prompts[0]
+
+
+@pytest.mark.parametrize("variant", ["baseline", "uci", "mixed", "san", "visual"])
+def test_gateway_structured_resignation_on_retry(monkeypatch, variant):
+    settings = {
+        "white": {"id": "direct", "provider": "openai", "api_model_id": "gpt", "reasoning_effort": "medium"},
+        "black": {"id": "gateway", "provider": "baze", "api_model_id": "gpt", "reasoning_effort": "medium"},
+    }
+    prompts, events = [], []
+    answers = iter(["bad", '{"move":"GG"}'])
+
+    async def request(model, prompt, summary, *, configuration, total_timeout):
+        prompts.append(prompt)
+        return providers.ProviderResult(next(answers), 1, {"input_tokens": 1, "output_tokens": 2}, model)
+
+    async def emit(kind, ply, data):
+        events.append((kind, ply, data))
+
+    monkeypatch.setattr(providers, "request_move", request)
+    outcome = asyncio.run(arena.play("direct", "gateway", START, [], 2, emit, lambda *_: pytest.fail("unexpected move"),
+                                     model_settings=settings, prompt_variant=variant))
+    assert outcome["reason"] == "resignation" and outcome["resigned_color"] == "white"
+    assert [data["error"] for kind, _, data in events if kind == "attempt"] == ["format", None]
+    assert all('{"move":"GG"}' in prompt for prompt in prompts)
+
+
+def test_retry_resignation_charges_both_calls(monkeypatch):
+    now, events = [0.0], []
+    answers = iter(["bad", "GG"])
+
+    async def request(*args, **kwargs):
+        now[0] += .25
+        return providers.ProviderResult(next(answers), 250, {"input_tokens": 3, "output_tokens": 2}, "a")
+
+    async def emit(kind, ply, data):
+        events.append((kind, ply, data))
+
+    monkeypatch.setattr(arena, "monotonic", lambda: now[0])
+    monkeypatch.setattr(providers, "request_move", request)
+    outcome = asyncio.run(arena.play("a", "b", START, [], 2, emit, lambda *_: pytest.fail("unexpected move"),
+                                     time_control={"initial_ms": 1000, "increment_ms": 0}))
+    attempts = [data for kind, _, data in events if kind == "attempt"]
+    assert outcome["reason"] == "resignation" and outcome["clock_ms"]["white"] == 500
+    assert [a["usage"]["input_tokens"] for a in attempts] == [3, 3]
+    assert attempts[-1]["resigned"] is True
+
+
+def test_json_resignation_is_not_accepted_in_plain_mode(monkeypatch):
+    outcome, events, _, _ = run_match(monkeypatch, ['{"move":"GG"}'])
+    assert outcome["reason"] == "call_limit"
+    assert events[-1][2]["error"] == "format"
+
+
+@pytest.mark.parametrize("elapsed,reason,clock", [(.4, "resignation", 600), (1.0, "time_forfeit", 0)])
+def test_resignation_charges_clock_and_flag_takes_precedence(monkeypatch, elapsed, reason, clock):
+    now, events = [0.0], []
+
+    async def request(*args, **kwargs):
+        now[0] += elapsed
+        return providers.ProviderResult("GG", round(elapsed * 1000), {"input_tokens": 3, "output_tokens": 2}, "a")
+
+    async def emit(kind, ply, data):
+        events.append((kind, ply, data))
+
+    monkeypatch.setattr(arena, "monotonic", lambda: now[0])
+    monkeypatch.setattr(providers, "request_move", request)
+    outcome = asyncio.run(arena.play("a", "b", START, [], 1, emit, lambda *args: pytest.fail("unexpected move"),
+                                     time_control={"initial_ms": 1000, "increment_ms": 0}))
+    assert outcome["reason"] == reason and outcome["clock_ms"]["white"] == clock
+    assert events[-1][2]["usage"]["input_tokens"] == 3
+    assert bool(events[-1][2].get("resigned")) == (reason == "resignation")
+
+
 def test_threefold_uses_opening_history(monkeypatch):
     history = ["g1f3", "g8f6", "f3g1", "f6g8"] * 2
     result, events, _, _ = run_match(monkeypatch, [], moves=history)
@@ -62,91 +179,121 @@ def test_move_count_claim_draw(monkeypatch):
     assert result["result"] == "1/2-1/2"
 
 
-def test_illegal_then_success_reuses_rejected_answer(monkeypatch):
+def test_retry_uses_same_complete_unranked_choices_and_no_rejected_text(monkeypatch):
     result, events, reviewed, prompts = run_match(monkeypatch, ["e2e5", "e2e4"], cap=2)
     assert result["status"] == "limit"
-    assert prompts[1].startswith(prompts[0]) and 'last rejected answer (illegal): "e2e5"' in prompts[1]
+    choices = sorted(m.uci() for m in chess.Board().legal_moves)
+    for prompt in prompts:
+        assert f"FEN: {START}" in prompt
+        assert prompt.split("Legal: ")[1].split() == choices
+    assert len(prompts[1]) < len(prompts[0]) and "e2e5" not in prompts[1]
     assert [data["error"] for kind, _, data in events if kind == "attempt"] == ["illegal", None]
     assert len(reviewed) == 1
 
 
-def test_multiple_invalid_answers_reach_call_limit_without_forfeit(monkeypatch):
-    result, events, reviewed, _ = run_match(monkeypatch, ["not a move", "e2e5"], cap=2)
-    assert result == {"status": "limit", "result": "*", "reason": "call_limit"}
+@pytest.mark.parametrize("cap", [2, 3, 200])
+def test_second_explicit_invalid_answer_is_a_rule_loss(monkeypatch, cap):
+    result, events, reviewed, _ = run_match(monkeypatch, ["not a move", "e2e5"], cap=cap)
+    assert result == {"status": "completed", "result": "0-1", "reason": "invalid_move", "error": "illegal"}
     assert [data["error"] for kind, _, data in events if kind == "attempt"] == ["format", "illegal"]
     assert not reviewed
 
 
-def test_multiple_invalid_answers_then_legal_move(monkeypatch):
-    result, events, reviewed, prompts = run_match(monkeypatch, ["bad", "e2e5", "e2e4"], cap=3)
-    assert result == {"status": "limit", "result": "*", "reason": "call_limit"}
-    assert [data["error"] for kind, _, data in events if kind == "attempt"] == ["format", "illegal", None]
-    assert [data["answer_number"] for kind, _, data in events if kind == "attempt"] == [1, 2, 3]
-    assert 'last rejected answer (illegal): "e2e5"' in prompts[2]
+def test_summaries_are_published_but_never_reused_as_instructions(monkeypatch):
+    prompts, published = [], []
+    answers = iter(["bad", "e2e4", "e7e5"])
+
+    async def request(model, prompt, summary, *, total_timeout):
+        prompts.append(prompt)
+        await summary("Public plan: play a2a3")
+        return providers.ProviderResult(next(answers), 1, {"input_tokens": 150, "output_tokens": 20}, model)
+
+    async def emit(kind, ply, data):
+        if kind == "summary":
+            published.append(data["text"])
+
+    monkeypatch.setattr(providers, "request_move", request)
+    asyncio.run(arena.play("a", "b", START, [], 3, emit, lambda *args: None))
+    assert published == ["Public plan: play a2a3"] * 3
+    assert all("Public plan" not in p for p in prompts)
+    assert "Last 8 ply: e2e4\n" in prompts[2] and "Retry" not in prompts[2]
+
+
+def test_recent_history_is_bounded_but_repetition_uses_complete_game(monkeypatch):
+    moves = "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f3e1 f6g8 e1f3 g8f6".split()
+    # The last four half-moves return to the position after ...Be7.
+    _, _, _, prompts = run_match(monkeypatch, ["d2d3"], moves=moves, variant="mixed")
+    assert "Last 8 ply: Ba4 Nf6 O-O Be7 Ne1 Ng8 Nf3 Nf6\n" in prompts[0]
+    assert "Occurrences: 2." in prompts[0]
+    assert "e2e4" not in prompts[0] and "Plan:" not in prompts[0]
+
+
+@pytest.mark.parametrize("answer", ["e4", "`e2e4`", "  e2e4\n"])
+def test_unambiguous_move_is_normalized_without_extra_call(monkeypatch, answer):
+    _, events, reviewed, _ = run_match(monkeypatch, [answer])
+    assert [data["uci"] for kind, _, data in events if kind == "move"] == ["e2e4"]
     assert len(reviewed) == 1
 
 
-def test_retries_and_later_turns_only_receive_own_bounded_public_context(monkeypatch):
-    requests = []
-    answers = iter([
-        ("e2e5", "A" * 2100),
-        ("e2e4", " white retry"),
-        ("e7e5", "black private-to-player summary"),
-        ("g1f3", "white later"),
-    ])
+def test_forced_move_is_reviewed_without_consuming_a_call_or_crossing_position_boundary(monkeypatch):
+    fen = "7k/7R/6K1/8/8/8/8/8 b - - 0 1"
+    result, events, reviewed, prompts = run_match(monkeypatch, [], fen=fen, position_only=True)
+    assert result["reason"] == "position_complete" and prompts == []
+    assert [kind for kind, _, _ in events] == ["move"]
+    assert events[0][2]["forced"] and reviewed[0][2].uci() == "h8g8"
+    _, events, reviewed, prompts = run_match(monkeypatch, ["h7a7"], fen=fen, variant="mixed")
+    assert [d["forced"] for k, _, d in events if k == "move"] == [True, False]
+    assert len(prompts) == 1 and "Last 8 ply: Kg8\n" in prompts[0]
+    assert len(reviewed) == 2
 
-    async def request(model, prompt, summary, *, max_output_tokens):
-        requests.append((model, prompt))
-        answer, public = next(answers)
-        await summary(public)
-        return providers.ProviderResult(answer, 1, {}, model)
+
+def test_token_reference_never_stops_a_retry_or_a_later_turn(monkeypatch):
+    failed = providers.OutputBudgetExceeded({"usage": {"input_tokens": 30_001, "output_tokens": 60_001}}, "a", 10)
+    answers = [failed, providers.ProviderResult("e4", 50, {"input_tokens": 200, "output_tokens": 9_000}, "a"),
+               "e5", "Nf3"]
+    result, events, reviewed, _ = run_match(monkeypatch, answers, white="same", black="same", cap=4)
+    assert result["reason"] == "call_limit"
+    assert [move.uci() for _, _, move in reviewed] == ["e2e4", "e7e5", "g1f3"]
+    attempts = [data for kind, _, data in events if kind == "attempt"]
+    assert [a["error"] for a in attempts] == ["provider_output_limit", None, None, None]
+    assert attempts[0]["usage"]["input_tokens"] == 30_001
+    assert attempts[1]["usage"]["output_tokens"] == 9_000
+
+
+def test_missing_usage_keeps_valid_move_without_fabricating_cost(monkeypatch):
+    answer = providers.ProviderResult("e2e4", 5, {"input_tokens": 42}, "test")
+    result, events, reviewed, _ = run_match(monkeypatch, [answer, "e7e5"], cap=2)
+    assert result["reason"] == "call_limit"
+    assert [move.uci() for _, _, move in reviewed] == ["e2e4", "e7e5"]
+    assert next(d for k, _, d in events if k == "attempt")["usage"] == {"input_tokens": 42}
+
+
+def test_quota_wait_is_outside_clock_and_quota_failure_never_starts_turn(monkeypatch):
+    now, events = [0.0], []
+
+    async def wait(*args):
+        now[0] += 10
+        if events:
+            raise providers.ProviderInterrupted("provider_quota")
+
+    async def request(*args, **kwargs):
+        now[0] += .25
+        return providers.ProviderResult("e4", 250, {"input_tokens": 222, "output_tokens": 20}, "test")
 
     async def emit(kind, ply, data):
-        pass
+        events.append(kind)
 
+    monkeypatch.setattr(arena, "monotonic", lambda: now[0])
+    monkeypatch.setattr(providers, "wait_for_capacity", wait)
     monkeypatch.setattr(providers, "request_move", request)
-    result = asyncio.run(arena.play("a", "b", START, [], 4, emit, lambda *args: None))
-    assert result["status"] == "limit"
-    assert "A" * 2000 in requests[1][1] and "A" * 2001 not in requests[1][1]
-    assert '"e2e5"' in requests[1][1]
-    assert "white retry" not in requests[2][1] and "A" * 100 not in requests[2][1]
-    assert "white retry" not in requests[3][1] and "black private-to-player summary" not in requests[3][1]
-    assert "last rejected answer" not in requests[3][1]
-
-
-def test_plans_are_game_local_per_color_and_can_be_preserved_revised_and_cleared(monkeypatch):
-    answers = [
-        "e2e4\nPlan: Control the center", "e7e5\nPlan: Develop safely",
-        "g1f3", "b8c6", "f1c4\nPlan: Pressure f7",
-        "g8f6", "d2d3\nPlan: -", "f8c5", "b1c3",
-    ]
-    _, events, _, prompts = run_match(monkeypatch, answers, cap=len(answers), white="same", black="same")
-    plans = [data["plan"] for kind, _, data in events if kind == "move"]
-    assert plans == ["Control the center", "Develop safely", "Control the center", "Develop safely",
-                     "Pressure f7", "Develop safely", None, "Develop safely", None]
-    assert "Control the center" not in prompts[1]
-    assert "Control the center" in prompts[2] and "Develop safely" not in prompts[2]
-    assert "Develop safely" in prompts[3] and "Control the center" not in prompts[3]
-    assert "Pressure f7" in prompts[6] and "Control the center" not in prompts[6]
-    assert "Your last accepted public plan:" not in prompts[8]
-    _, _, _, fresh = run_match(monkeypatch, ["e2e4"], white="same", black="same")
-    assert "Your last accepted public plan:" not in fresh[0]
-
-
-def test_invalid_answers_do_not_update_plan_and_rejection_is_bounded(monkeypatch):
-    answers = ["e2e4\nPlan: First goal", "e7e5", "g1f5\nPlan: Failed goal",
-               "g1f3 extra", "x" * 2100, "g1f3"]
-    _, events, _, prompts = run_match(monkeypatch, answers, cap=len(answers))
-    attempts = [data["error"] for kind, _, data in events if kind == "attempt"]
-    assert attempts == [None, None, "illegal", "format", "format", None]
-    assert "First goal" in prompts[3] and "Failed goal" in prompts[3]
-    assert "First goal" in prompts[5] and "Failed goal" not in prompts[5]
-    assert "x" * 2000 in prompts[5] and "x" * 2001 not in prompts[5]
-    assert [data["plan"] for kind, _, data in events if kind == "move"] == ["First goal", None, "First goal"]
+    result = asyncio.run(arena.play("a", "b", START, [], 2, emit, lambda *args: None,
+                                   time_control={"initial_ms": 1000, "increment_ms": 0}))
+    assert result["reason"] == "provider_quota" and result["clock_ms"] == {"white": 750, "black": 1000}
+    assert events == ["turn", "attempt", "move"]
 
 
 @pytest.mark.parametrize("answer", [
-    "e2e4 e4", "e4", "e2e4\nExplanation: center", "e2e4\nPlan:",
+    "e2e4 e4", "e2e4\nExplanation: center", "e2e4\nPlan:",
     "e2e4\nPlan: " + "x" * 241, "e2e4\nPlan: goal\nextra",
 ])
 def test_malformed_move_or_plan_is_rejected(monkeypatch, answer):
@@ -168,16 +315,190 @@ def test_interruption_is_not_forfeit(monkeypatch):
     assert not reviewed
 
 
+@pytest.mark.parametrize("details", [
+    {"type": "refusal", "category": "cyber", "explanation": "Declined."},
+    {"type": "refusal", "category": "reasoning_extraction", "explanation": "Declined."},
+    {"type": "refusal", "category": None, "explanation": None},
+    None,
+])
+def test_refusal_records_details_without_retry_or_move(monkeypatch, details):
+    failure = providers.ProviderInterrupted("provider_refusal", stop_details=details)
+    result, events, reviewed, prompts = run_match(monkeypatch, [failure], cap=2)
+    attempts = [data for kind, _, data in events if kind == "attempt"]
+    assert len(prompts) == len(attempts) == 1
+    assert not reviewed and not any(kind == "move" for kind, _, _ in events)
+    assert result["status"] == "interrupted" and result["reason"] == "provider_refusal"
+    if details is None:
+        assert "stop_details" not in attempts[0] and "stop_details" not in result
+    else:
+        assert attempts[0]["stop_details"] == result["stop_details"] == details
+
+
 def test_cap_stops_before_retry(monkeypatch):
     result, events, _, _ = run_match(monkeypatch, ["e2e5"], cap=1)
     assert result["status"] == "limit"
     assert len([event for event in events if event[0] == "turn"]) == 1
 
 
-def test_same_position_same_prompt_across_models(monkeypatch):
-    _, _, _, first = run_match(monkeypatch, ["e7e5"], moves=["e2e4"])
-    _, _, _, second = run_match(monkeypatch, ["e7e5"], moves=["e2e4"])
-    assert first == second and "e2e4" in first[0]
+@pytest.mark.parametrize("variant", ["baseline", "uci", "mixed", "san", "visual"])
+def test_same_position_same_prompt_across_models(monkeypatch, variant):
+    _, _, _, first = run_match(monkeypatch, ["e7e5"], moves=["e2e4"], variant=variant)
+    _, _, _, second = run_match(monkeypatch, ["e7e5"], moves=["e2e4"], black="another-provider", variant=variant)
+    assert first == second and len(first) == 1
+
+
+@pytest.mark.parametrize("variant", ["baseline", "uci", "mixed", "san", "visual"])
+def test_prompt_experiment_preserves_all_candidates_and_retry_order(monkeypatch, variant):
+    opening = ["f2f3", "e7e5", "g2g4"]
+    board = chess.Board()
+    for move in opening:
+        board.push_uci(move)
+    ordered = sorted(board.legal_moves, key=chess.Move.uci)
+    result, events, _, prompts = run_match(monkeypatch, ["Qh9", "Qh4#"], moves=opening,
+                                            cap=2, position_only=True, variant=variant)
+    assert result["reason"] == "checkmate"
+    assert [d["uci"] for k, _, d in events if k == "move"] == ["d8h4"]
+    history = "f3 e5 g4" if variant in ("mixed", "san") else " ".join(opening)
+    assert f"Last 8 ply: {history}\n" in prompts[0]
+    assert len(prompts) == 2
+    for prompt in prompts:
+        choices = prompt.split("Legal: ")[1].split()
+        assert choices == [board.san(m) if variant == "san" else m.uci() for m in ordered]
+        assert "Qh9" not in prompt
+
+
+@pytest.mark.parametrize("native", ["gpt-6.1-terra", "claude-sonnet-5-5", "gemini-3.8-flash", "kimi-k3", "future-model"])
+@pytest.mark.parametrize("variant", ["baseline", "uci", "mixed", "san", "visual"])
+def test_gateway_requests_public_analysis_on_both_sides_without_changing_notation(monkeypatch, native, variant):
+    calls, events = [], []
+    san = variant == "san"
+    answers = [["e4", "e5"], ["e5", "Nf3"]] if san else [["e2e4", "e7e5"], ["e7e5", "g1f3"]]
+    settings = {
+        "white": {"id": "direct", "provider": "openai", "api_model_id": "gpt-6-luna", "reasoning_effort": "medium"},
+        "black": {"id": "gateway", "provider": "baze", "api_model_id": native, "reasoning_effort": "medium"},
+    }
+
+    async def request(model, prompt, summary, *, configuration, total_timeout):
+        line = answers[len(calls)]
+        calls.append(model)
+        assert '"comment"' in prompt and '"lines"' in prompt and "only the UCI move" not in prompt
+        assert line[0] in prompt.split("Legal: ")[1].split()
+        if model == "direct":
+            await summary("Public summary")
+        answer = json.dumps({"move": line[0], "lines": [line], "comment": "Central control"})
+        return providers.ProviderResult(answer, 1, {}, model)
+
+    async def emit(kind, ply, data):
+        events.append((kind, data))
+
+    monkeypatch.setattr(providers, "request_move", request)
+    asyncio.run(arena.play("direct", "gateway", START, [], 2, emit, lambda *_: None,
+                           model_settings=settings, prompt_variant=variant))
+    assert calls == ["direct", "gateway"]
+    assert [e["uci"] for k, e in events if k == "move"] == ["e2e4", "e7e5"]
+    assert [e["analysis"] for k, e in events if k == "attempt"] == [
+        {"lines": [["e2e4", "e7e5"]], "comment": "Central control"},
+        {"lines": [["e7e5", "g1f3"]], "comment": "Central control"}]
+    assert [e["text"] for k, e in events if k == "summary"] == ["Public summary"]
+
+
+def test_visual_publishes_only_valid_public_extras(monkeypatch):
+    answer = json.dumps({"move": "e2e4", "lines": [
+        ["e2e4", "e7e5", "g1f3"], ["d2d4", "d7d5"], ["e2e4", "e7e5", "g1f3"],
+        ["g1f3"]], "comment": "Central control"})
+    _, events, reviewed, prompts = run_match(monkeypatch, [answer], variant="visual")
+    attempt = next(data for kind, _, data in events if kind == "attempt")
+    assert attempt["analysis"] == {"lines": [["e2e4", "e7e5", "g1f3"], ["d2d4", "d7d5"]],
+                                   "comment": "Central control", "rejected": 2}
+    assert len(reviewed) == 1 and reviewed[0][2].uci() == "e2e4"
+    assert not any(kind == "summary" for kind, _, _ in events)
+    assert '"move"' in prompts[0] and '"lines"' in prompts[0] and "chess annotation" in prompts[0]
+
+
+@pytest.mark.parametrize("extra", [
+    {"lines": [["e2e4", "e7e5", "e2e5"]]},
+    {"lines": [["e2e2"]]},
+    {"lines": [["e2e4"] * 7]},
+    {"lines": [["e4"]]},
+    {"lines": "e2e4"},
+    {"comment": "<think>secret</think>"},
+    {"comment": "<|analysis|>secret"},
+    {"comment": "private\\nidea"},
+    {"comment": "first\nsecond"},
+    {"comment": "x" * 241},
+    {"comment": 12},
+])
+def test_visual_bad_extras_never_retry_or_replace_move(monkeypatch, extra):
+    _, events, reviewed, _ = run_match(monkeypatch, [json.dumps({"move": "e2e4", **extra})],
+                                        cap=2, position_only=True, variant="visual")
+    attempts = [data for kind, _, data in events if kind == "attempt"]
+    assert len(attempts) == 1 and attempts[0]["error"] is None
+    assert attempts[0]["analysis"] == {"lines": [], "rejected": 1}
+    assert reviewed[0][2].uci() == "e2e4"
+
+
+@pytest.mark.parametrize("answer", ['{"move":"e2e4"}', '```json\n{"move":"e2e4"}\n```', "e2e4", "e4"])
+def test_visual_without_extras(monkeypatch, answer):
+    _, events, reviewed, _ = run_match(monkeypatch, [answer], variant="visual")
+    attempt = next(data for kind, _, data in events if kind == "attempt")
+    assert "analysis" not in attempt
+    assert reviewed[0][2].uci() == "e2e4"
+
+
+@pytest.mark.parametrize("answer", [
+    '{"move":"e2e4","move":"d2d4"}', '{"move":"e2e4","lines":',
+    '{"move":"e2e5"}', '{"move":"e2e4"} extra', "Play e2e4", "e2e4 d2d4", "`e2e4`",
+    '{"move":"e2e4","comment":"a","comment":"b"}',
+])
+def test_visual_invalid_answer_retries_without_leaking_extras(monkeypatch, answer):
+    _, events, reviewed, prompts = run_match(monkeypatch, [answer, '{"move":"d2d4"}'],
+                                              cap=2, variant="visual")
+    attempts = [data for kind, _, data in events if kind == "attempt"]
+    assert attempts[0]["error"] in ("format", "illegal") and "analysis" not in attempts[0]
+    assert attempts[1]["error"] is None and reviewed[0][2].uci() == "d2d4"
+    assert '"lines"' in prompts[1] and answer not in prompts[1]
+
+
+def test_visual_terminal_position_does_not_request_move(monkeypatch):
+    result, events, _, _ = run_match(monkeypatch, [], fen="7k/6Q1/6K1/8/8/8/8/8 b - - 0 1",
+                                      variant="visual")
+    assert result["reason"] == "checkmate" and not events
+
+
+def test_visual_line_cannot_continue_after_mate(monkeypatch):
+    answer = json.dumps({"move": "d8h4", "lines": [["d8h4", "e1e2"]]})
+    _, events, reviewed, _ = run_match(monkeypatch, [answer], moves=["f2f3", "e7e5", "g2g4"],
+                                        variant="visual")
+    attempt = next(data for kind, _, data in events if kind == "attempt")
+    assert attempt["analysis"] == {"lines": [], "rejected": 1}
+    assert reviewed[0][2].uci() == "d8h4"
+
+
+def test_strength_has_no_total_deadline_and_reports_wait_and_retries(monkeypatch):
+    now, records = [0.0], []
+    replies = iter([("bad", 3), ("e4", 900)])
+
+    async def wait(*args):
+        now[0] += 2
+
+    async def request(model, prompt, summary, *, total_timeout):
+        assert total_timeout is None and "Seconds" not in prompt
+        answer, seconds = next(replies)
+        now[0] += seconds
+        return providers.ProviderResult(answer, seconds * 1000, {}, model)
+
+    async def emit(kind, ply, data):
+        records.append((kind, data))
+
+    monkeypatch.setattr(arena, "monotonic", lambda: now[0])
+    monkeypatch.setattr(providers, "wait_for_capacity", wait)
+    monkeypatch.setattr(providers, "request_move", request)
+    outcome = asyncio.run(arena.play("a", "b", START, [], 2, emit, lambda *args: None, position_only=True))
+    assert outcome == {"status": "limit", "reason": "position_complete", "result": "*"}
+    assert all("clock_ms" not in d for _, d in records)
+    assert [d["queue_ms"] for k, d in records if k == "attempt"] == [2000, 2000]
+    move = next(d for k, d in records if k == "move")
+    assert (move["uci"], move["move_ms"], move["provider_ms"]) == ("e2e4", 907000, 903000)
 
 
 def test_provider_uses_completed_public_output_without_summary(monkeypatch):
@@ -193,7 +514,7 @@ def test_provider_uses_completed_public_output_without_summary(monkeypatch):
         return httpx.Response(200, content=("data: " + json.dumps(completed) + "\n\n").encode())
 
     original = httpx.AsyncClient
-    monkeypatch.setattr(providers.httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setattr(openai.httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs))
     summaries = []
 
     async def collect(text):
@@ -203,6 +524,7 @@ def test_provider_uses_completed_public_output_without_summary(monkeypatch):
     assert result.text == "e2e4" and result.version == "versioned-model"
     assert result.usage["reasoning_tokens"] == 2 and summaries == []
     assert request_data["reasoning"] == {"effort": "medium", "summary": "auto"}
+    assert "max_output_tokens" not in request_data
     assert request_data["service_tier"] == "default" and "tools" not in request_data
     assert request_data["store"] is False
     assert "estimated_cost_usd" not in result.usage
@@ -212,7 +534,7 @@ def test_provider_missing_completed_is_interrupted(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     original = httpx.AsyncClient
     transport = httpx.MockTransport(lambda request: httpx.Response(200, text='data: {"type":"response.created"}\n\n'))
-    monkeypatch.setattr(providers.httpx, "AsyncClient", lambda **kwargs: original(transport=transport, **kwargs))
+    monkeypatch.setattr(openai.httpx, "AsyncClient", lambda **kwargs: original(transport=transport, **kwargs))
 
     async def collect(text):
         raise AssertionError(text)
@@ -225,7 +547,7 @@ def provider_response(monkeypatch, response):
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     original = httpx.AsyncClient
     transport = httpx.MockTransport(lambda request: response)
-    monkeypatch.setattr(providers.httpx, "AsyncClient", lambda **kwargs: original(transport=transport, **kwargs))
+    monkeypatch.setattr(openai.httpx, "AsyncClient", lambda **kwargs: original(transport=transport, **kwargs))
     summaries = []
 
     async def collect(text):
@@ -279,10 +601,11 @@ def test_estimated_cost_counts_cached_input_and_reasoning_once():
     completed = {"usage": {"input_tokens": 1000, "output_tokens": 200,
                            "input_tokens_details": {"cached_tokens": 400},
                            "output_tokens_details": {"reasoning_tokens": 100}}}
-    usage = providers._usage(completed, "gpt-6.1-terra")
+    usage = openai._usage(completed, "gpt-6.1-terra")
     assert usage["estimated_cost_usd"] == pytest.approx((600 + 400 * 0.05 + 200 * 5) / 1_000_000)
-    assert "estimated_cost_usd" not in providers._usage(completed, "gpt-6.2-sol")
-    assert "estimated_cost_usd" not in providers._usage({"usage": {"input_tokens": 100}}, "gpt-6.1-terra")
+    assert openai._usage(completed, "gpt-6.2-sol")["estimated_cost_usd"] == pytest.approx(
+        (600 * 2 + 400 * 0.10 + 200 * 10) / 1_000_000)
+    assert "estimated_cost_usd" not in openai._usage({"usage": {"input_tokens": 100}}, "gpt-6.1-terra")
 
 
 def test_output_limit_records_usage_without_publishing_partial_answer(monkeypatch):
@@ -407,17 +730,18 @@ def test_finished_position_never_calls_provider(monkeypatch, fen, reason, result
     (1, ["limit"], "limit"),
     (100, ["limit", "limit"], "interrupted"),
     (100, ["limit", "d8h4"], "completed"),
-    (100, ["e2e5", "limit", "d8h4"], "completed"),
+    (100, ["e2e5", "limit"], "interrupted"),
 ])
 def test_truncation_retries_same_position_within_call_budget(monkeypatch, cap, answers, status):
     requests, moves, records = [], [], []
     replies = iter(answers)
-    async def send(model, prompt, summary, *, max_output_tokens):
-        requests.append((prompt, max_output_tokens))
+    async def send(model, prompt, summary, *, total_timeout):
+        requests.append(prompt)
         reply = next(replies)
         if reply == "limit":
-            raise providers.OutputBudgetExceeded({"usage": {"output_tokens": max_output_tokens}}, model, 200)
-        return providers.ProviderResult(reply, 4, {}, model)
+            await summary("Black has a mate on h4.")
+            raise providers.OutputBudgetExceeded({"usage": {"input_tokens": 150, "output_tokens": 24_000}}, model, 200)
+        return providers.ProviderResult(reply, 4, {"input_tokens": 150, "output_tokens": 20}, model)
     async def emit(kind, ply, data):
         if kind == "attempt":
             records.append(data)
@@ -427,9 +751,12 @@ def test_truncation_retries_same_position_within_call_budget(monkeypatch, cap, a
     assert outcome["status"] == status and len(requests) == len(answers)
     for i, answer in enumerate(answers):
         if answer == "limit":
-            assert records[i]["answer_number"] is None and records[i]["usage"]["output_tokens"] == requests[i][1]
+            assert records[i]["error"] == "provider_output_limit"
+            assert records[i]["usage"]["output_tokens"] == 24_000
             if i + 1 < len(answers):
-                assert requests[i + 1][0] == requests[i][0] and requests[i + 1][1] > requests[i][1]
+                previous, retry = requests[i], requests[i + 1]
+                assert previous.splitlines()[1] == retry.splitlines()[1]
+                assert "Black has a mate" not in retry and "Legal: " in retry
     assert moves == (["d8h4"] if status == "completed" else [])
     assert outcome["result"] == ("0-1" if moves else "*")
 
@@ -439,12 +766,12 @@ def test_timed_opening_retries_and_both_clocks(monkeypatch):
     events, prompts = [], []
     replies = iter([("e7e4", 1.0), ("e7e5", 2.0), ("e2e4", 3.0)])
 
-    async def request(model, prompt, summary, *, max_output_tokens, total_timeout):
+    async def request(model, prompt, summary, *, total_timeout):
         assert total_timeout is None
         prompts.append(prompt)
         answer, elapsed = next(replies)
         now[0] += elapsed
-        return providers.ProviderResult(answer, 0, {}, model)
+        return providers.ProviderResult(answer, 0, {"input_tokens": 90, "output_tokens": 45}, model)
 
     async def emit(kind, ply, data):
         events.append((kind, ply, data))
@@ -463,7 +790,7 @@ def test_timed_opening_retries_and_both_clocks(monkeypatch):
     assert [item["clock_ms"] for item in attempts] == [
         {"white": 900000, "black": 899000}, {"white": 900000, "black": 897000},
         {"white": 897000, "black": 897000}]
-    assert "Clock(s): you=899.000 opp=900.000 inc=0" in prompts[1]
+    assert "Seconds (you/opp): 900/897" in prompts[2]
     assert result == {"status": "limit", "result": "*", "reason": "call_limit",
                       "clock_ms": {"white": 897000, "black": 897000}}
 
@@ -522,7 +849,7 @@ def test_summary_write_time_is_not_charged(monkeypatch):
         now[0] += .2
         await summary("Public")
         now[0] += .3
-        return providers.ProviderResult("e2e4", 500, {}, model)
+        return providers.ProviderResult("e2e4", 500, {"input_tokens": 90, "output_tokens": 45}, model)
 
     async def emit(kind, ply, data):
         events.append((kind, data))
@@ -551,15 +878,15 @@ def test_timed_provider_failure_is_not_forfeit(monkeypatch):
     assert outcome["status"] == "interrupted" and outcome["result"] == "*"
 
 
-def test_timed_output_recovery_shares_budget_and_checkmate_takes_priority(monkeypatch):
+def test_timed_output_recovery_shares_clock_and_checkmate_takes_priority(monkeypatch):
     now, events, prompts = [0.0], [], []
 
-    async def request(model, prompt, summary, *, max_output_tokens, total_timeout):
-        prompts.append((prompt, max_output_tokens))
+    async def request(model, prompt, summary, *, total_timeout):
+        prompts.append(prompt)
         now[0] += .25
         if len(prompts) == 1:
-            raise providers.OutputBudgetExceeded({"usage": {"output_tokens": max_output_tokens}}, model, 250)
-        return providers.ProviderResult("d8h4", 250, {}, model)
+            raise providers.OutputBudgetExceeded({"usage": {"input_tokens": 120, "output_tokens": 32_768}}, model, 250)
+        return providers.ProviderResult("d8h4", 250, {"input_tokens": 110, "output_tokens": 30}, model)
 
     async def emit(kind, ply, data):
         events.append((kind, data))
@@ -569,8 +896,7 @@ def test_timed_output_recovery_shares_budget_and_checkmate_takes_priority(monkey
     outcome = asyncio.run(arena.play("w", "b", START, ["f2f3", "e7e5", "g2g4"], 2, emit,
                                     lambda *args: None,
                                     time_control={"initial_ms": 1000, "increment_ms": 0}))
-    assert prompts[1][1] == providers.RECOVERY_OUTPUT_TOKENS
-    assert "Clock(s): you=0.750 opp=1.000 inc=0" in prompts[1][0]
+    assert "Seconds (you/opp): 1/1" in prompts[0]
     assert outcome == {"status": "completed", "result": "0-1", "reason": "checkmate",
                        "clock_ms": {"white": 1000, "black": 500}}
     assert [data["clock_ms"]["black"] for kind, data in events if kind == "attempt"] == [750, 500]

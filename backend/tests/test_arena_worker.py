@@ -3,14 +3,16 @@ import asyncio
 import os
 from uuid import uuid4
 
+import httpx
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.features.arena import providers, store, worker
+from app.features.arena.provider_adapters import session
 
 
-@pytest.mark.parametrize("configured,expected", [(None, 1), ("1", 1), ("2", 2)])
+@pytest.mark.parametrize("configured,expected", [(None, 3), ("1", 1), ("2", 2), ("3", 3)])
 def test_match_concurrency_config(monkeypatch, configured, expected):
     if configured is None:
         monkeypatch.delenv("ARENA_MATCH_CONCURRENCY", raising=False)
@@ -19,7 +21,7 @@ def test_match_concurrency_config(monkeypatch, configured, expected):
     assert worker.match_concurrency() == expected
 
 
-@pytest.mark.parametrize("configured", ["0", "3", "invalid"])
+@pytest.mark.parametrize("configured", ["0", "4", "invalid"])
 def test_match_concurrency_rejects_invalid_values(monkeypatch, configured):
     monkeypatch.setenv("ARENA_MATCH_CONCURRENCY", configured)
     with pytest.raises(ValueError):
@@ -27,7 +29,7 @@ def test_match_concurrency_rejects_invalid_values(monkeypatch, configured):
 
 
 @pytest.mark.skipif(not os.getenv("ARENA_TEST_DATABASE_URL"), reason="requires a disposable PostgreSQL database")
-@pytest.mark.parametrize("concurrency", [1, 2])
+@pytest.mark.parametrize("concurrency", [1, 2, 3])
 def test_coordinator_bounds_calls_and_recovers_without_replay(monkeypatch, concurrency):
     async def scenario():
         url = os.environ["ARENA_TEST_DATABASE_URL"]
@@ -37,10 +39,10 @@ def test_coordinator_bounds_calls_and_recovers_without_replay(monkeypatch, concu
         monkeypatch.setattr(worker, "engine", db)
         monkeypatch.setenv("ARENA_MATCH_CONCURRENCY", str(concurrency))
         started = asyncio.Queue()
-        releases = [asyncio.Event(), asyncio.Event()]
+        releases = [asyncio.Event() for _ in range(concurrency + 1)]
         calls = []
 
-        async def fake_request(model, prompt, summary, *, max_output_tokens):
+        async def fake_request(model, prompt, summary, *, total_timeout):
             index = len(calls)
             calls.append(model)
             started.put_nowait(index)
@@ -63,34 +65,34 @@ def test_coordinator_bounds_calls_and_recovers_without_replay(monkeypatch, concu
                 old = await store.enqueue(conn, [config])
                 await conn.execute(store.matches.update().where(store.matches.c.id == old).values(status="running"))
                 await store.append(conn, old, "turn", 1, {"model": "old"})
-                first = await store.enqueue(conn, [config])
-                second = await store.enqueue(conn, [config])
+                keys = [await store.enqueue(conn, [config]) for _ in releases]
             task = asyncio.create_task(worker.main())
             assert await asyncio.wait_for(started.get(), 5) == 0
             async with db.connect() as conn:
                 _, recovered = await store.snapshots(conn, old)
                 assert recovered[0]["status"] == "interrupted"
                 assert recovered[0]["events"][-1]["data"]["reason"] == "worker_restart"
-            if concurrency == 2:
-                assert await asyncio.wait_for(started.get(), 5) == 1
-            else:
-                with pytest.raises(asyncio.TimeoutError):
-                    await asyncio.wait_for(started.get(), 0.8)
-                releases[0].set()
-                assert await asyncio.wait_for(started.get(), 5) == 1
+            for index in range(1, concurrency):
+                assert await asyncio.wait_for(started.get(), 5) == index
+            async with db.connect() as conn:
+                active = await store.list_matches(conn, limit=concurrency + 1, offset=0, active=True)
+                assert [row["status"] for row in active["matches"]] == ["running"] * concurrency + ["queued"]
+            assert started.empty()
             releases[0].set()
-            releases[1].set()
+            assert await asyncio.wait_for(started.get(), 5) == concurrency
+            for release in releases[1:]:
+                release.set()
             async def finished():
                 while True:
                     async with db.connect() as conn:
-                        statuses = (await conn.execute(sa.select(store.matches.c.status).where(store.matches.c.id.in_([first, second])))).scalars().all()
-                    if statuses == ["interrupted", "interrupted"]:
+                        statuses = (await conn.execute(sa.select(store.matches.c.status).where(store.matches.c.id.in_(keys)))).scalars().all()
+                    if statuses == ["interrupted"] * len(keys):
                         return
                     await asyncio.sleep(.05)
             await asyncio.wait_for(finished(), 5)
-            assert len(calls) == 2
+            assert len(calls) == len(keys)
             async with db.connect() as conn:
-                for key in (first, second):
+                for key in keys:
                     _, games = await store.snapshots(conn, key)
                     events = games[0]["events"]
                     assert [e["type"] for e in events] == ["turn", "attempt", "finished"]
@@ -127,7 +129,7 @@ def test_lost_lock_session_cancels_both_calls_and_recovery_does_not_replay(monke
         started = asyncio.Queue()
         cancelled = []
 
-        async def fake_request(model, prompt, summary, *, max_output_tokens):
+        async def fake_request(model, prompt, summary, *, total_timeout):
             started.put_nowait(model)
             try:
                 await asyncio.Event().wait()
@@ -182,6 +184,99 @@ def test_lost_lock_session_cancels_both_calls_and_recovery_does_not_replay(monke
     asyncio.run(scenario())
 
 
+def test_same_provider_streams_overlap_after_headers_and_honor_cooldown():
+    async def scenario():
+        config = {"provider": "hosted"}
+        released_headers = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def stream():
+            await providers.wait_for_capacity(config, 10)
+            session.observe_response(httpx.Response(200))
+            released_headers.set()
+            await finish.wait()
+            providers.release_capacity()
+
+        async with providers.worker_session():
+            first = asyncio.create_task(stream())
+            await released_headers.wait()
+            async with asyncio.timeout(2):
+                await providers.wait_for_capacity(config, 10)
+                assert not first.done()
+                session.observe_response(httpx.Response(429, headers={"retry-after-ms": "45000"}))
+                with pytest.raises(providers.ProviderInterrupted, match="provider_rate_limit"):
+                    await providers.wait_for_capacity(config, 10)
+            finish.set()
+            await first
+
+    asyncio.run(scenario())
+
+
+def test_cancelled_turn_write_does_not_block_next_game():
+    async def scenario():
+        config = {"provider": "hosted"}
+        writing = asyncio.Event()
+
+        async def emit(kind, ply, data):
+            writing.set()
+            await asyncio.Event().wait()
+
+        async with providers.worker_session():
+            task = asyncio.create_task(worker.play("a", "b", None, [], 1, emit, lambda *_: None,
+                                                   model_settings={"white": config}))
+            await writing.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            async with asyncio.timeout(2):
+                await providers.wait_for_capacity(config, 10)
+                providers.release_capacity()
+
+    asyncio.run(scenario())
+
+
+def test_worker_records_resignation_after_actual_moves(monkeypatch):
+    async def scenario():
+        events = []
+
+        class Connection:
+            invalidated = False
+
+            def begin(self):
+                return self
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
+        async def append(conn, key, kind, ply, data):
+            events.append((kind, ply, data))
+            return True
+
+        async def request(model, prompt, summary, *, total_timeout):
+            text = "e2e4" if model == "a" else "GG"
+            return providers.ProviderResult(text, 1, {"input_tokens": 1, "output_tokens": 1}, model)
+
+        async def reviews(queue, emit):
+            while await queue.get() is not None:
+                pass
+
+        monkeypatch.setattr(store, "append", append)
+        monkeypatch.setattr(providers, "request_move", request)
+        monkeypatch.setattr(worker, "_reviews", reviews)
+        game = {"white": "a", "black": "b", "start_fen": None, "moves": [], "max_calls": 2}
+        await worker.execute(Connection(), uuid4(), game)
+        assert [(kind, ply) for kind, ply, _ in events] == [
+            ("turn", 1), ("attempt", 1), ("move", 1), ("turn", 2), ("attempt", 2), ("finished", 1)]
+        assert events[-2][2]["resigned"] is True
+        assert events[-1][2] == {"status": "completed", "result": "1-0", "reason": "resignation",
+                                 "resigned_color": "black"}
+
+    asyncio.run(scenario())
+
+
 def test_reviews_do_not_block_next_turn_and_historical_adjudication_is_ignored(monkeypatch):
     async def scenario():
         emitted = []
@@ -208,9 +303,12 @@ def test_reviews_do_not_block_next_turn_and_historical_adjudication_is_ignored(m
 
         async def append(conn, key, kind, ply, data):
             emitted.append((kind, data))
+            return True
 
-        async def play(white, black, start_fen, moves, max_calls, emit, on_move, *, time_control):
+        async def play(white, black, start_fen, moves, max_calls, emit, on_move, *, time_control, model_settings,
+                       position_only, prompt_variant):
             assert time_control == {"initial_ms": 900000, "increment_ms": 0}
+            assert model_settings is None
             on_move(1, "before", "move")
             await reviewed.wait()
             release.set()
@@ -224,5 +322,202 @@ def test_reviews_do_not_block_next_turn_and_historical_adjudication_is_ignored(m
                              "time_control": {"initial_ms": 900000, "increment_ms": 0}}}
         await worker.execute(Connection(), uuid4(), game)
         assert emitted == [("finished", {"status": "limit", "result": "*", "reason": "call_limit"})]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(not os.getenv("ARENA_TEST_DATABASE_URL"), reason="requires a disposable PostgreSQL database")
+def test_cancel_queued_and_terminal_state_boundaries():
+    async def scenario():
+        schema = "arena_test_" + uuid4().hex
+        admin = create_async_engine(os.environ["ARENA_TEST_DATABASE_URL"])
+        db = create_async_engine(os.environ["ARENA_TEST_DATABASE_URL"], connect_args={"server_settings": {"search_path": schema}})
+        config = {"white": "a", "black": "b", "settings": {}}
+        try:
+            async with admin.begin() as conn:
+                await conn.execute(sa.schema.CreateSchema(schema))
+            async with db.begin() as conn:
+                for table in (store.matches, store.events):
+                    await conn.run_sync(table.create)
+                queued = await store.enqueue(conn, [config])
+                finished = await store.enqueue(conn, [config])
+                assert await store.cancel_match(conn, uuid4()) == (None, False)
+                assert await store.cancel_match(conn, queued) == ("interrupted", True)
+                assert await store.cancel_match(conn, queued) == ("interrupted", False)
+                row = await worker.claim(conn)
+                assert row.id == finished
+                assert await store.append(conn, finished, "finished", 0, {"status": "completed", "result": "1-0", "reason": "checkmate"})
+                assert await store.cancel_match(conn, finished) == ("completed", False)
+                assert not await store.append(conn, queued, "turn", 1, {})
+                assert await worker.claim(conn) is None
+            async with db.connect() as conn:
+                _, games = await store.snapshots(conn, queued)
+                assert [(e["seq"], e["type"], e["data"]) for e in games[0]["events"]] == [
+                    (1, "finished", {"status": "interrupted", "result": "*", "reason": "operator_cancelled"})
+                ]
+                _, games = await store.snapshots(conn, finished)
+                assert [(e["seq"], e["type"]) for e in games[0]["events"]] == [(1, "finished")]
+                page = await store.list_matches(conn, limit=10, offset=0, status="interrupted")
+                assert [(m["id"], m["reason"]) for m in page["matches"]] == [(str(queued), "operator_cancelled")]
+                assert not (await store.list_matches(conn, limit=10, offset=0, active=True))["matches"]
+        finally:
+            await db.dispose()
+            async with admin.begin() as conn:
+                await conn.execute(sa.schema.DropSchema(schema, cascade=True, if_exists=True))
+            await admin.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(not os.getenv("ARENA_TEST_DATABASE_URL"), reason="requires a disposable PostgreSQL database")
+def test_cancel_running_request_preserves_other_match(monkeypatch):
+    async def scenario():
+        schema = "arena_test_" + uuid4().hex
+        admin = create_async_engine(os.environ["ARENA_TEST_DATABASE_URL"])
+        db = create_async_engine(os.environ["ARENA_TEST_DATABASE_URL"], connect_args={"server_settings": {"search_path": schema}})
+        monkeypatch.setattr(worker, "engine", db)
+        monkeypatch.setenv("ARENA_MATCH_CONCURRENCY", "2")
+        started = asyncio.Queue()
+        cancelled = asyncio.Queue()
+        release = asyncio.Event()
+        calls = []
+
+        async def fake_request(model, prompt, summary, *, total_timeout):
+            calls.append(model)
+            started.put_nowait(model)
+            try:
+                await release.wait()
+                raise providers.ProviderInterrupted("provider_stream_interrupted")
+            except asyncio.CancelledError:
+                cancelled.put_nowait(model)
+                raise
+
+        async def load_openings():
+            pass
+
+        monkeypatch.setattr(providers, "request_move", fake_request)
+        monkeypatch.setattr(worker.opening_db, "load_opening_db", load_openings)
+        configs = [{"white": name, "black": "gpt-6-luna", "start_fen": None, "moves": [], "max_calls": 1}
+                   for name in ("gpt-6.1-terra", "gpt-6-luna")]
+        task = None
+        try:
+            async with admin.begin() as conn:
+                await conn.execute(sa.schema.CreateSchema(schema))
+            async with db.begin() as conn:
+                for table in (store.matches, store.events):
+                    await conn.run_sync(table.create)
+                keys = [await store.enqueue(conn, [config]) for config in configs]
+            task = asyncio.create_task(worker.main())
+            assert {await asyncio.wait_for(started.get(), 5), await asyncio.wait_for(started.get(), 5)} == {c["white"] for c in configs}
+            async with db.begin() as conn:
+                assert await store.cancel_match(conn, keys[0]) == ("interrupted", True)
+                assert await store.cancel_match(conn, keys[0]) == ("interrupted", False)
+            assert await asyncio.wait_for(cancelled.get(), 5) == configs[0]["white"]
+            assert not task.done()
+            release.set()
+
+            async def other_finished():
+                while True:
+                    async with db.connect() as conn:
+                        status = await conn.scalar(sa.select(store.matches.c.status).where(store.matches.c.id == keys[1]))
+                    if status == "interrupted":
+                        return
+                    await asyncio.sleep(.05)
+
+            await asyncio.wait_for(other_finished(), 5)
+            async with db.connect() as conn:
+                _, games = await store.snapshots(conn, keys[0])
+                assert [e["type"] for e in games[0]["events"]] == ["turn", "finished"]
+                assert [e["seq"] for e in games[0]["events"]] == [1, 2]
+                assert games[0]["events"][-1]["data"]["reason"] == "operator_cancelled"
+                _, games = await store.snapshots(conn, keys[1])
+                assert [e["type"] for e in games[0]["events"]] == ["turn", "attempt", "finished"]
+            assert len(calls) == 2
+        finally:
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            await db.dispose()
+            async with admin.begin() as conn:
+                await conn.execute(sa.schema.DropSchema(schema, cascade=True, if_exists=True))
+            await admin.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(not os.getenv("ARENA_TEST_DATABASE_URL"), reason="requires a disposable PostgreSQL database")
+def test_claim_skips_cancellation_locked_row():
+    async def scenario():
+        schema = "arena_test_" + uuid4().hex
+        admin = create_async_engine(os.environ["ARENA_TEST_DATABASE_URL"])
+        db = create_async_engine(os.environ["ARENA_TEST_DATABASE_URL"], connect_args={"server_settings": {"search_path": schema}})
+        try:
+            async with admin.begin() as conn:
+                await conn.execute(sa.schema.CreateSchema(schema))
+            async with db.begin() as conn:
+                for table in (store.matches, store.events):
+                    await conn.run_sync(table.create)
+                key = await store.enqueue(conn, [{"white": "a", "black": "b"}])
+            async with db.begin() as cancelling:
+                assert await store.cancel_match(cancelling, key) == ("interrupted", True)
+                async with db.begin() as claiming:
+                    assert await worker.claim(claiming) is None
+            async with db.begin() as conn:
+                assert await worker.claim(conn) is None
+                assert await store.cancel_match(conn, key) == ("interrupted", False)
+                _, games = await store.snapshots(conn, key)
+                assert [(event["seq"], event["type"]) for event in games[0]["events"]] == [(1, "finished")]
+        finally:
+            await db.dispose()
+            async with admin.begin() as conn:
+                await conn.execute(sa.schema.DropSchema(schema, cascade=True, if_exists=True))
+            await admin.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(not os.getenv("ARENA_TEST_DATABASE_URL"), reason="requires a disposable PostgreSQL database")
+def test_cancel_and_finish_serialize_without_extra_events():
+    async def scenario():
+        schema = "arena_test_" + uuid4().hex
+        admin = create_async_engine(os.environ["ARENA_TEST_DATABASE_URL"])
+        db = create_async_engine(os.environ["ARENA_TEST_DATABASE_URL"], connect_args={"server_settings": {"search_path": schema}})
+        finish_started = asyncio.Event()
+        finishing = None
+        try:
+            async with admin.begin() as conn:
+                await conn.execute(sa.schema.CreateSchema(schema))
+            async with db.begin() as conn:
+                for table in (store.matches, store.events):
+                    await conn.run_sync(table.create)
+                key = await store.enqueue(conn, [{"white": "a", "black": "b"}])
+                assert (await worker.claim(conn)).id == key
+
+            async def finish():
+                async with db.begin() as conn:
+                    finish_started.set()
+                    return await store.append(conn, key, "finished", 0, {
+                        "status": "completed", "result": "1-0", "reason": "checkmate",
+                    })
+
+            async with db.begin() as cancelling:
+                assert await store.cancel_match(cancelling, key) == ("interrupted", True)
+                finishing = asyncio.create_task(finish())
+                await asyncio.wait_for(finish_started.wait(), 5)
+            assert not await asyncio.wait_for(finishing, 5)
+            async with db.begin() as conn:
+                assert await store.cancel_match(conn, key) == ("interrupted", False)
+                _, games = await store.snapshots(conn, key)
+                assert [(event["seq"], event["type"], event["data"]["reason"]) for event in games[0]["events"]] == [
+                    (1, "finished", "operator_cancelled")
+                ]
+        finally:
+            if finishing is not None and not finishing.done():
+                finishing.cancel()
+                await asyncio.gather(finishing, return_exceptions=True)
+            await db.dispose()
+            async with admin.begin() as conn:
+                await conn.execute(sa.schema.DropSchema(schema, cascade=True, if_exists=True))
+            await admin.dispose()
 
     asyncio.run(scenario())

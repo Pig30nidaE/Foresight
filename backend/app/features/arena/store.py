@@ -6,6 +6,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.db.base import Base
+from app.shared.services import opening_db
 
 matches = sa.Table(
     "arena_matches", Base.metadata,
@@ -45,12 +46,37 @@ async def append(conn: AsyncConnection, match_id: UUID, kind: str, ply: int, dat
     if kind == "finished":
         values["status"] = data["status"]
     seq = (await conn.execute(matches.update().where(matches.c.id == match_id,
-                    matches.c.status == "running").values(**values).returning(matches.c.last_seq))).scalar_one()
+                    matches.c.status == "running").values(**values).returning(matches.c.last_seq))).scalar_one_or_none()
+    if seq is None:
+        return False
     await conn.execute(events.insert().values(match_id=match_id, seq=seq, type=kind, ply=ply, data=data))
+    return True
+
+
+async def cancel_match(conn: AsyncConnection, match_id: UUID):
+    row = (await conn.execute(
+        sa.select(matches.c.status, matches.c.last_seq).where(matches.c.id == match_id).with_for_update()
+    )).one_or_none()
+    if row is None:
+        return None, False
+    if row.status not in ("queued", "running"):
+        return row.status, False
+    seq = row.last_seq + 1
+    await conn.execute(matches.update().where(matches.c.id == match_id).values(status="interrupted", last_seq=seq))
+    await conn.execute(events.insert().values(
+        match_id=match_id, seq=seq, type="finished", ply=0,
+        data={"status": "interrupted", "result": "*", "reason": "operator_cancelled"},
+    ))
+    return "interrupted", True
 
 
 def envelope(row):
-    return {"seq": row.seq, "type": row.type, "ply": row.ply, "at": row.at.isoformat(), "data": row.data}
+    event = {"seq": row.seq, "type": row.type, "ply": row.ply, "at": row.at.isoformat(), "data": row.data}
+    if row.type == "move" and row.data.get("fen"):
+        label = opening_db.opening_label(row.data["fen"])
+        if label:
+            event["opening"] = label
+    return event
 
 
 async def snapshots(conn: AsyncConnection, key: UUID, *, study=False) -> tuple[str | None, list[dict]]:
@@ -67,6 +93,60 @@ async def snapshots(conn: AsyncConnection, key: UUID, *, study=False) -> tuple[s
         if row.seq <= cursors[row.match_id]:
             games[row.match_id]["events"].append(envelope(row))
     return rows[0].mode, list(games.values())
+
+
+async def list_matches(conn: AsyncConnection, *, limit: int, offset: int, active: bool = False, status: str | None = None):
+    query = sa.select(
+        matches.c.id, matches.c.status, matches.c.created_at, matches.c.mode,
+        matches.c.config["white"].as_string().label("white"),
+        matches.c.config["black"].as_string().label("black"),
+        matches.c.config["settings"]["time_control"].label("time_control"),
+        matches.c.config["settings"]["benchmark"].as_string().label("benchmark"),
+        matches.c.config["settings"]["prompt_variant"].as_string().label("prompt_variant"),
+        matches.c.config["settings"]["public_analysis"].as_boolean().label("public_analysis"),
+    )
+    active_only = status == "active" or (status is None and active)
+    if active_only:
+        query = query.where(matches.c.status.in_(("queued", "running")))
+    elif status is not None and status != "all":
+        query = query.where(matches.c.status == status)
+
+    def ordering(columns):
+        # A burst of newly queued studies must not push live boards off page one.
+        first = [(columns.status == "running").desc()] if active_only else []
+        return [*first, columns.created_at.desc(), columns.id.desc()]
+
+    selected = query.order_by(*ordering(matches.c)).offset(offset).limit(limit + 1).subquery()
+    result = (
+        sa.select(events.c.data["result"].as_string())
+        .where(events.c.match_id == selected.c.id, events.c.type == "finished")
+        .order_by(events.c.seq.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    reason = (
+        sa.select(events.c.data["reason"].as_string())
+        .where(events.c.match_id == selected.c.id, events.c.type == "finished")
+        .order_by(events.c.seq.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    rows = (await conn.execute(
+        sa.select(selected, result.label("result"), reason.label("reason"))
+        .order_by(*ordering(selected.c))
+    )).all()
+    return {
+        "matches": [
+            {"id": str(row.id), "white": row.white, "black": row.black, "status": row.status,
+             "created_at": row.created_at.isoformat(), "result": row.result, "mode": row.mode,
+             "time_control": row.time_control, **({"benchmark": row.benchmark} if row.benchmark else {}),
+             **({"prompt_variant": row.prompt_variant} if row.prompt_variant else {}),
+             **({"public_analysis": row.public_analysis} if row.public_analysis is not None else {}),
+             **({"reason": row.reason} if row.reason is not None else {})}
+            for row in rows[:limit]
+        ],
+        "has_more": len(rows) > limit,
+    }
 
 
 async def page(conn: AsyncConnection, key: UUID, after: int):

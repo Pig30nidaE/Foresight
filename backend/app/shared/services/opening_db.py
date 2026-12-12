@@ -37,6 +37,9 @@ _TSV_URLS: list[str] = [
 # _by_epd: epd → { eco, name, uci }        (포지션 기반 조회용)
 _by_eco: dict[str, dict] = {}
 _by_epd: dict[str, dict] = {}
+# Unnamed intermediate positions may have several move orders. Do not infer
+# an ancestor through a transposition or label a line by a future move.
+_book_parent: dict[str, str | None] = {}
 
 
 def _normalize_epd(epd: str) -> str:
@@ -72,6 +75,7 @@ def _parse_tsv(text: str) -> list[dict]:
 # ── DB 구축 ──────────────────────────────────────────────────
 def _build_indexes(rows: list[dict]) -> None:
     global _by_eco, _by_epd
+    positions: dict[tuple[str, str], str] = {}
     for row in rows:
         eco = row["eco"]
         # eco 기준: 가장 짧은 PGN(= 루트 오프닝)이 먼저 나오므로 첫 등장 우선
@@ -103,6 +107,7 @@ def _build_indexes(rows: list[dict]) -> None:
 
         try:
             board = chess.Board()
+            key = ""
             # 매우 단순한 SAN 토큰 파서: 숫자, 결과, 코멘트 등을 제거하고 SAN만 적용
             tokens = (
                 pgn_line.replace("\n", " ")
@@ -130,9 +135,15 @@ def _build_indexes(rows: list[dict]) -> None:
                     continue
                 move = board.parse_san(san)
                 board.push(move)
+                edge = (key, san)
+                if edge not in positions:
+                    child = board.epd()
+                    positions[edge] = child
+                    if _book_parent.setdefault(child, key) != key:
+                        _book_parent[child] = None
+                key = positions[edge]
 
-            key = _normalize_epd(" ".join(board.fen().split()[:4]))
-            if key not in _by_epd:
+            if key and key not in _by_epd:
                 _by_epd[key] = {"eco": eco, "name": row["name"], "uci": row.get("uci", "")}
         except Exception:
             continue
@@ -221,6 +232,18 @@ def get_entry_by_epd(epd: str) -> Optional[dict]:
     PGN에서 현재 포지션을 계산한 뒤 정확한 오프닝 변형을 조회할 때 사용.
     """
     return _by_epd.get(_normalize_epd(epd))
+
+
+def opening_label(fen: str, *, starting_position: bool = False) -> dict[str, str] | None:
+    """Display name only. Never widen the exact-position match used for engine grading."""
+    key = _normalize_epd(fen)
+    if starting_position and key not in _by_epd:
+        visited = set()
+        while key and key not in visited and key not in _by_epd:
+            visited.add(key)
+            key = _book_parent.get(key)
+    entry = _by_epd.get(key)
+    return {"eco": entry["eco"], "name": entry["name"]} if entry else None
 
 
 def is_loaded() -> bool:

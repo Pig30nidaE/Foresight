@@ -1,46 +1,62 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import styles from "./arena.module.css";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { MessageSquare, SkipForward, TextSearch } from "lucide-react";
+import type { Attempt, Branch } from "./analysis-replay.mjs";
+import styles from "./variation-board.module.css";
 
-export type AttemptText = { attempt: number; text: string; status?: string; latency?: number; version?: string; usage?: Record<string, number | null> };
+type Props = {
+  model: string;
+  record?: Attempt;
+  plan?: string | null;
+  evidence?: Branch["evidence"];
+  receipt: number | null;
+  onReceipt: (index: number | null) => void;
+  onLocate: () => void;
+  children: ReactNode;
+};
 
-type Props = { model: string; attempts: AttemptText[]; live: boolean };
-
-export default function ModelTranscript({ model, attempts, live }: Props) {
+export default function ModelTranscript({ model, record, plan, evidence, receipt, onReceipt, onLocate, children }: Props) {
   const viewport = useRef<HTMLDivElement>(null);
-  const following = useRef(true);
-  const [atEnd, setAtEnd] = useState(true);
-  const last = attempts.at(-1);
-  useEffect(() => {
-    const node = viewport.current;
-    if (!node) return;
-    if (live && following.current) node.scrollTop = node.scrollHeight;
-    setAtEnd(node.scrollHeight - node.scrollTop - node.clientHeight < 12);
-  }, [live, last?.text, last?.attempt, last?.status]);
+  const highlight = useRef<HTMLElement>(null);
+  const text = record?.text ?? "";
+  const comment = record?.analysis?.comment ?? plan;
+  const count = record?.chunks.length ?? 0;
+  const index = receipt ?? count;
+  const ms = record?.chunks[index - 1]?.ms ?? 0;
 
-  function scrollToEnd() {
-    if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
-    following.current = true;
-    setAtEnd(true);
+  function reveal() {
+    const box = viewport.current;
+    if (!box || !highlight.current) return;
+    const bounds = highlight.current.getBoundingClientRect();
+    const visible = box.getBoundingClientRect();
+    if (bounds.top < visible.top || bounds.bottom > visible.bottom) box.scrollTop += bounds.top - visible.top - 24;
   }
+  useLayoutEffect(() => {
+    const box = viewport.current;
+    if (!box) return;
+    const resize = new ResizeObserver(() => { box.scrollTop = box.scrollHeight; });
+    resize.observe(box);
+    return () => resize.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    const box = viewport.current;
+    if (box) box.scrollTop = box.scrollHeight;
+  }, [receipt, text, comment, evidence?.start, evidence?.end, children]);
+
   return <div className={styles.transcript}>
-    <div className={styles.transcriptHeading}><strong>공개 요약</strong>
-      <button type="button" onClick={scrollToEnd} disabled={atEnd}>{live && atEnd ? "새 요약 따라가는 중" : "맨 아래로"}</button>
+    <div className={styles.time}>
+      {evidence && <button type="button" aria-label="근거 보기" title="원문에서 보기" onClick={reveal}><TextSearch size={15} /></button>}
+      {count > 0 && <>
+        <input aria-label="요약 수신 시점" type="range" min={0} max={count} value={index}
+          aria-valuetext={`${(ms / 1000).toFixed(1)}초 · ${index}/${count}`} onChange={event => onReceipt(Number(event.target.value))} />
+        <button type="button" aria-label="전체 보기" title="전체 보기" disabled={receipt === null} onClick={() => onReceipt(null)}><SkipForward size={14} /></button>
+      </>}
     </div>
-    <div className={styles.scrollText} ref={viewport} tabIndex={0} role="region" aria-label={`${model} 공개 요약`} onScroll={(event) => {
-      const node = event.currentTarget;
-      following.current = node.scrollHeight - node.scrollTop - node.clientHeight < 12;
-      setAtEnd(following.current);
-    }}>
-      {!attempts.length && <p>아직 이 모델의 차례가 없습니다.</p>}
-      {attempts.map((item) => <div className={styles.attemptText} key={item.attempt}>
-        <strong>시도 {item.attempt}</strong>{item.status && <span> · {item.status}</span>}
-        <p>{item.text || (live && !item.status ? "공개 요약을 기다리고 있습니다." : "공개된 요약 없음.")}</p>
-        {item.latency != null && <details><summary>호출 정보</summary><p>{item.latency.toLocaleString()}ms · {item.version}</p>
-          {item.usage && <p>토큰: 입력 {item.usage.input_tokens ?? "—"} / 출력 {item.usage.output_tokens ?? "—"} (추론 {item.usage.reasoning_tokens ?? "—"})</p>}
-        </details>}
-      </div>)}
+    <div className={styles.scrollText} ref={viewport} tabIndex={0} role="region" aria-label={`${model} 해설과 원문`}>
+      {text && <div aria-label="제공자 요약 원문">{evidence ? <>{text.slice(0, evidence.start)}<mark ref={highlight} className={styles.mark}><button type="button" title="분석 보드에서 보기" onClick={onLocate}>{text.slice(evidence.start, evidence.end)}</button></mark>{text.slice(evidence.end)}</> : text}</div>}
+      {comment && <p className={styles.comment} aria-label="착수 해설"><MessageSquare size={13} aria-hidden="true" />{comment}</p>}
+      {children}
     </div>
   </div>;
 }

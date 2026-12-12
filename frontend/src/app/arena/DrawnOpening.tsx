@@ -1,9 +1,7 @@
 import { useMemo } from "react";
 import { Chess } from "chess.js";
 
-export type OpeningDraw = {
-  name: string; eco: string; rank: number; games: number; since: string; until: string;
-};
+import type { OpeningDraw } from "@/features/arena/data/types";
 
 export default function DrawnOpening({ draw, moves }: { draw: OpeningDraw; moves: string[] }) {
   const line = useMemo(() => {

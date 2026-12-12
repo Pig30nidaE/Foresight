@@ -1,9 +1,10 @@
 import type { Metadata, Viewport } from "next";
 import { connection } from "next/server";
+import { headers } from "next/headers";
 import "./globals.css";
 import Providers from "@/shared/components/layout/Providers";
-import Navbar from "@/shared/components/layout/Navbar";
-import AnalysisQueueDrawer from "@/features/dashboard/components/AnalysisQueueDrawer";
+import SiteChrome from "@/shared/components/layout/SiteChrome";
+import { ADMIN_HOST_HEADER, ARENA_HOST_HEADER, CHESS_HOST_HEADER, DOCS_HOST_HEADER } from "@/shared/lib/siteRoutes";
 import { Analytics } from "@vercel/analytics/next";
 import { resolveApiBaseUrl } from "@/shared/lib/apiBaseUrl";
 
@@ -72,7 +73,11 @@ export default async function RootLayout({
 }) {
   // Next must render the document with the same per-request nonce as the CSP.
   await connection();
-  const apiBaseUrl = resolveApiBaseUrl();
+  const requestHeaders = await headers();
+  const arenaHost = requestHeaders.get(ARENA_HOST_HEADER) === "1";
+  const docsHost = requestHeaders.get(DOCS_HOST_HEADER) === "1";
+  const adminHost = requestHeaders.get(ADMIN_HOST_HEADER) === "1";
+  const apiBaseUrl = arenaHost || docsHost || adminHost ? "/api/v1" : resolveApiBaseUrl();
 
   return (
     <html lang="ko">
@@ -81,11 +86,9 @@ export default async function RootLayout({
       </head>
       <body className="min-h-screen bg-[var(--background)] text-[var(--foreground)]">
         <Providers apiBaseUrl={apiBaseUrl}>
-          <Navbar />
-          <main id="main-content" className="site-content">
+          <SiteChrome arenaHost={arenaHost} docsHost={docsHost} adminHost={adminHost} chessProductionHost={requestHeaders.get(CHESS_HOST_HEADER) === "1"}>
             {children}
-          </main>
-          <AnalysisQueueDrawer />
+          </SiteChrome>
         </Providers>
         <Analytics />
       </body>

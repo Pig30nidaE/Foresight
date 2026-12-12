@@ -19,14 +19,11 @@ type Props = {
   onSelect: (ply: number) => void;
 };
 
-const LEFT = 52;
-const RIGHT = 784;
-const TOP = 18;
-const BOTTOM = 182;
-const MID = (TOP + BOTTOM) / 2;
+const WIDTH = 1000;
+const HEIGHT = 78;
+const MID = HEIGHT / 2;
 
-// Mate(0) loses the sign during serialization; the white-perspective WDL
-// retains which side is winning. An indeterminate score must not invent a side.
+// Mate(0) loses its sign during serialization; WDL retains the winner.
 function mateDirection(point: Point): number | null {
   if (point.mate == null) return null;
   if (point.mate !== 0) return Math.sign(point.mate);
@@ -34,13 +31,13 @@ function mateDirection(point: Point): number | null {
   return point.wdl[0] > point.wdl[2] ? 1 : -1;
 }
 
-function position(point: Point, limit: number): number | null {
+function position(point: Point): number | null {
   if (point.mate != null) {
     const direction = mateDirection(point);
-    return direction == null ? null : MID - direction * (MID - TOP);
+    return direction == null ? null : MID - direction * MID;
   }
   if (point.cp == null) return null;
-  return MID - Math.max(-1, Math.min(1, point.cp / limit)) * (MID - TOP);
+  return MID - Math.max(-1, Math.min(1, point.cp / 1000)) * MID;
 }
 
 function description(point: Point): string {
@@ -55,70 +52,81 @@ function description(point: Point): string {
   return `${point.notation} ${point.san} · ${stage} · ${score}`;
 }
 
+type Sample = { point: Point; x: number; y: number | null };
+type KnownSample = Sample & { y: number };
+
+function line(samples: KnownSample[]): string {
+  return samples.map((sample, index) => `${index ? "L" : "M"}${sample.x} ${sample.y}`).join(" ");
+}
+
 export default function EvaluationTrend({ points, selectedPly, onSelect }: Props) {
   const selectedIndex = points.findIndex((point) => point.ply === selectedPly);
-  const currentIndex = selectedIndex < 0 ? points.length - 1 : selectedIndex;
-  const current = points[currentIndex];
+  const currentIndex = Math.max(0, selectedIndex);
   const firstPly = points[0]?.ply ?? 0;
   const lastPly = points[points.length - 1]?.ply ?? 0;
-  const x = (ply: number) => firstPly === lastPly ? (LEFT + RIGHT) / 2 : LEFT + (ply - firstPly) / (lastPly - firstPly) * (RIGHT - LEFT);
-  const peak = points.reduce((max, p) => p.cp === null ? max : Math.max(max, Math.abs(p.cp)), 0);
-  const limit = [100, 300, 500, 1000].find((cp) => peak <= cp) ?? 1000;
-  const plotted = points.map((point) => ({ point, x: x(point.ply), y: position(point, limit) }));
+  const x = (ply: number) => firstPly === lastPly ? WIDTH / 2 : (ply - firstPly) / (lastPly - firstPly) * WIDTH;
+  const plotted: Sample[] = points.map((point) => ({ point, x: x(point.ply), y: position(point) }));
+  const runs: KnownSample[][] = [];
+  let run: KnownSample[] = [];
+  for (const sample of plotted) {
+    if (sample.y == null) {
+      if (run.length) runs.push(run);
+      run = [];
+    } else {
+      run.push(sample as KnownSample);
+    }
+  }
+  if (run.length) runs.push(run);
+
+  // Keep adjacent segments of the same kind in one path for continuous joins.
+  const contours: { samples: KnownSample[]; preview: boolean }[] = [];
+  for (const samples of runs) {
+    for (let i = 1; i < samples.length; i++) {
+      const preview = samples[i - 1].point.stage === "preview" || samples[i].point.stage === "preview";
+      const previous = contours[contours.length - 1];
+      if (i > 1 && previous.preview === preview) previous.samples.push(samples[i]);
+      else contours.push({ samples: [samples[i - 1], samples[i]], preview });
+    }
+  }
+
+  const marker = plotted[selectedIndex];
+  const tickCount = Math.min(5, points.length);
+  const ticks = Array.from({ length: tickCount }, (_, i) => points[tickCount === 1 ? 0 : Math.round(i * (points.length - 1) / (tickCount - 1))])
+    .map((point) => ({ position: x(point.ply) / WIDTH * 100, label: `${parseInt(point.notation, 10)}수` }))
+    .filter((point, index, candidates) => index === 0 || point.label !== candidates[index - 1].label);
 
   function selectAt(event: MouseEvent<SVGSVGElement>) {
-    if (!points.length) return;
+    if (!plotted.length) return;
     const bounds = event.currentTarget.getBoundingClientRect();
-    const svgX = (event.clientX - bounds.left) / bounds.width * 800;
+    const svgX = (event.clientX - bounds.left) / bounds.width * WIDTH;
     const nearest = plotted.reduce((best, item) => Math.abs(item.x - svgX) < Math.abs(best.x - svgX) ? item : best);
     onSelect(nearest.point.ply);
   }
 
   return (
-    <section className={styles.trend} aria-labelledby="evaluation-trend-title">
-      <div className={styles.heading}>
-        <div>
-          <h3 id="evaluation-trend-title">경기 평가 흐름</h3>
-          <p>독립 체스 엔진의 백 기준 평가입니다. 모델의 사고 과정이 아닙니다.</p>
-        </div>
-        <div className={styles.legend} aria-label="그래프 범례">
-          <span><i className={styles.finalKey} />최종</span>
-          <span><i className={styles.previewKey} />미리보기</span>
-          <span><i className={styles.mateKey} />메이트</span>
-        </div>
+    <section className={styles.trend} aria-label="경기 평가 흐름">
+      <div className={styles.plot}>
+        <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} preserveAspectRatio="none" role="img" aria-label="수순별 백 기준 엔진 평가. 선이 위로 갈수록 백 우세이며 밝은 영역이 넓어집니다. 선이 아래로 갈수록 흑 우세이며 어두운 영역이 넓어집니다. 그래프 범위는 −10부터 +10까지이며 빈 구간은 평가가 없는 수입니다." onClick={selectAt}>
+          {runs.filter((samples) => samples.length > 1).map((samples, index) => {
+            const path = line(samples);
+            const first = samples[0].x;
+            const last = samples[samples.length - 1].x;
+            return <g key={index}>
+              <path d={`${path} L${last} 0 L${first} 0 Z`} className={styles.blackArea} />
+              <path d={`${path} L${last} ${HEIGHT} L${first} ${HEIGHT} Z`} className={styles.whiteArea} />
+            </g>;
+          })}
+          {[0, MID, HEIGHT].map((y) => <line key={y} x1="0" y1={y} x2={WIDTH} y2={y} className={y === MID ? styles.zero : styles.grid} />)}
+          {contours.map((contour, index) => <path key={index} d={line(contour.samples)} className={contour.preview ? styles.previewLine : styles.finalLine} />)}
+        </svg>
+        {marker?.y != null && <span aria-hidden="true" className={styles.marker} style={{ left: `${marker.x / WIDTH * 100}%`, top: `${marker.y / HEIGHT * 100}%` }} />}
       </div>
-      {points.length === 0 ? (
-        <p className={styles.empty}>아직 둔 수가 없습니다. 경기가 시작되면 엔진 평가가 표시됩니다.</p>
-      ) : (
-        <>
-          <div className={styles.chart}>
-            <div className={styles.scale} aria-hidden="true"><span>백 +{limit / 100}</span><span>0</span><span>흑 −{limit / 100}</span></div>
-            <svg viewBox="0 0 800 210" preserveAspectRatio="none" role="img" aria-label="수순별 엔진 평가 그래프. 위쪽은 백 우세, 아래쪽은 흑 우세입니다. 그래프를 클릭하거나 아래 수순 선택으로 이동하세요." onClick={selectAt}>
-              <rect x={LEFT} y={TOP} width={RIGHT - LEFT} height={MID - TOP} className={styles.whiteHalf} />
-              <rect x={LEFT} y={MID} width={RIGHT - LEFT} height={BOTTOM - MID} className={styles.blackHalf} />
-              {[TOP, MID, BOTTOM].map((y) => <line key={y} x1={LEFT} y1={y} x2={RIGHT} y2={y} className={y === MID ? styles.zero : styles.grid} />)}
-              {plotted.slice(1).map((item, index) => {
-                const previous = plotted[index];
-                if (previous.y == null || item.y == null) return null;
-                return <line key={`line-${item.point.ply}`} x1={previous.x} y1={previous.y} x2={item.x} y2={item.y} className={previous.point.stage === "preview" || item.point.stage === "preview" ? styles.previewLine : styles.finalLine} />;
-              })}
-              {selectedIndex >= 0 && <line x1={plotted[selectedIndex].x} y1={TOP} x2={plotted[selectedIndex].x} y2={BOTTOM} className={styles.cursor} />}
-              {plotted.map(({ point, x: px, y }) => y == null ? null : point.mate != null ? (
-                <rect key={point.ply} x={px - 4} y={y - 4} width="8" height="8" className={`${styles.mate} ${point.stage === "preview" ? styles.previewPoint : ""}`} />
-              ) : (
-                <circle key={point.ply} cx={px} cy={y} r={point.ply === selectedPly ? 5 : 3} className={point.stage === "preview" ? styles.previewPoint : styles.finalPoint} />
-              ))}
-            </svg>
-          </div>
-          <div className={styles.moveAxis} aria-hidden="true"><span>{points[0].notation}</span>{points.length > 1 && <span>{points[points.length - 1].notation}</span>}</div>
-          <p className={styles.note}>±10을 넘는 평가는 가장자리에 표시됩니다. 빈 구간은 평가가 없는 수입니다.</p>
-          <div className={styles.selection}>
-            <label htmlFor="evaluation-trend-move">수순 선택</label>
-            <input id="evaluation-trend-move" type="range" min="0" max={points.length - 1} value={currentIndex} onChange={(event) => onSelect(points[Number(event.target.value)].ply)} aria-valuetext={description(current)} />
-            <output aria-live="polite">{description(current)}{selectedIndex < 0 ? " (최근 수)" : ""}</output>
-          </div>
-        </>
-      )}
+      <div className={styles.moveAxis} aria-hidden="true">
+        {ticks.map(({ position, label }) => <span key={label} style={{
+          left: `${position}%`, transform: position === 0 ? "none" : position === 100 ? "translateX(-100%)" : "translateX(-50%)",
+        }}>{label}</span>)}
+      </div>
+      {points.length > 0 && <input className={styles.selection} type="range" min="0" max={points.length - 1} value={currentIndex} onChange={(event) => onSelect(points[Number(event.target.value)].ply)} aria-label="평가 그래프 수순 선택" aria-valuetext={description(points[currentIndex])} />}
     </section>
   );
 }

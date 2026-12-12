@@ -20,7 +20,7 @@ def match(white="a", black="b", result="1-0", status="completed", events=None):
 def test_study_games_swap_colors_and_position_calls():
     body = StudyRequest(white="a", black="b", mode="position", openings=[{"moves": ["e2e4"]}], max_calls=100)
     games = build_games(body)
-    assert [(g["white"], g["black"], g["max_calls"]) for g in games] == [("a", "b", 1), ("b", "a", 1)]
+    assert [(g["white"], g["black"], g["max_calls"]) for g in games] == [("a", "b", 2), ("b", "a", 2)]
     assert games[0]["moves"] == games[1]["moves"] == ["e2e4"]
     assert games[0]["start_fen"] == chess.STARTING_FEN
     with pytest.raises(ValidationError):
@@ -30,6 +30,66 @@ def test_study_games_swap_colors_and_position_calls():
     with pytest.raises(ValidationError):
         StudyRequest(white="a", black="b", mode="paired", openings=[{"moves": [
             "f2f3", "e7e5", "g2g4", "d8h4", "e2e4"]}], max_calls=1)
+
+
+def test_position_variants_share_positions_and_reverse_trial_order():
+    body = StudyRequest(white="a", black="b", mode="position", openings=[{}, {"moves": ["e2e4"]}],
+                        prompt_variants=["baseline", "mixed"], max_calls=1)
+    games = build_games(body)
+    assert [(g["prompt_variant"], g["white"], g["moves"]) for g in games] == [
+        (variant, white, moves)
+        for moves, order in [([], ("baseline", "mixed")), (["e2e4"], ("mixed", "baseline"))]
+        for variant in order for white in ("a", "b")
+    ]
+    assert all(g["max_calls"] == 1 for g in games)
+
+
+def test_position_study_accepts_all_five_prompt_variants():
+    variants = ["baseline", "uci", "mixed", "san", "visual"]
+    body = StudyRequest(white="a", black="b", mode="position", openings=[{}],
+                        prompt_variants=variants, max_calls=1)
+    assert [game["prompt_variant"] for game in build_games(body)] == [
+        variant for variant in variants for _ in range(2)
+    ]
+
+
+def test_paired_prompt_is_shared_when_colors_swap():
+    games = build_games(StudyRequest(white="a", black="b", mode="paired", openings=[{}],
+                                     prompt_variants=["mixed"], max_calls=80))
+    assert [(g["white"], g["black"], g["prompt_variant"]) for g in games] == [
+        ("a", "b", "mixed"), ("b", "a", "mixed")]
+
+
+@pytest.mark.parametrize("mode,variants", [
+    ("paired", ["baseline", "mixed"]), ("position", []), ("position", ["uci", "uci"]), ("position", ["unknown"]),
+])
+def test_no_duplicate_or_unfair_prompt_experiments(mode, variants):
+    with pytest.raises(ValidationError):
+        StudyRequest(white="a", black="b", mode=mode, openings=[{}], prompt_variants=variants, max_calls=1)
+
+
+def test_variants_separate_provider_and_move_cost_including_retries_not_forced_moves():
+    first = match(events=[
+        event("attempt", 1, model="a", attempt=1, error="format", latency_ms=100, queue_ms=5,
+              first_event_ms=10, usage={"output_tokens": 5, "estimated_cost_usd": .02}),
+        event("attempt", 1, model="a", attempt=2, error=None, latency_ms=300, queue_ms=15,
+              first_event_ms=20, first_content_ms=290, usage={"output_tokens": 15, "estimated_cost_usd": .03}),
+        event("move", 1, model="a", provider_ms=400, move_ms=430),
+        event("move", 3, model="a", forced=True, provider_ms=0, move_ms=1),
+    ])
+    second = match(events=[event("attempt", 1, model="a", attempt=1, error="provider_timeout", latency_ms=1100)])
+    first["settings"] = {"prompt_variant": "uci"}
+    second["settings"] = {"prompt_variant": "mixed"}
+    groups = summarize("position", [first, second])["variants"]
+    uci, mixed = groups["uci"]["a"], groups["mixed"]["a"]
+    assert (uci["move_median_ms"], uci["move_p95_ms"], uci["move_samples"]) == (430, 430, 1)
+    assert (uci["queue_median_ms"], uci["provider_median_ms"], uci["latency_median_ms"]) == (10, 400, 200)
+    assert uci["first_event_median_ms"] == 15 and uci["first_content_median_ms"] == 290
+    assert uci["estimated_cost_per_move"] == pytest.approx(.05)
+    assert uci["effective_tokens_per_second"] == 50
+    assert mixed["accepted_moves"] == 0 and mixed["move_median_ms"] is None
+    assert mixed["latency_median_ms"] == 1100 and mixed["effective_tokens_per_second"] is None
+    assert mixed["first_success_rate"] == 0 and mixed["estimated_cost_per_move"] is None
 
 
 def test_popular_opening_pool_uses_observed_counts_and_ranks():
@@ -94,6 +154,37 @@ def test_pair_interval_excludes_incomplete_or_mismatched_pairs():
     assert summarize("paired", games)["paired_score_ci"]["samples"] == 0
 
 
+def test_resignation_is_not_a_legal_first_move_but_usage_and_result_count():
+    events = [
+        event("attempt", 1, model="a", attempt=1, error=None, resigned=True, latency_ms=100,
+              usage={"input_tokens": 5, "output_tokens": 2, "cost_usd": .01}),
+        event("finished", status="completed", result="0-1", reason="resignation", resigned_color="white"),
+    ]
+    game = {"white": "a", "black": "b", "start_fen": None, "moves": [], "events": events}
+    stats = summarize("paired", [game])["models"]
+    a = stats["a"]
+    assert a["attempts"] == 1 and a["first_attempts"] == a["legal_first_attempts"] == 0
+    assert a["first_success_rate"] is None and a["accepted_moves"] == 0
+    assert a["tokens"]["input_tokens"] == 5 and a["cost"] == .01
+    assert a["losses"] == 1 and stats["b"]["wins"] == 1 and a["rule_forfeits"] == 0
+
+
+def test_retry_resignation_keeps_retry_usage_without_legal_move():
+    events = [
+        event("attempt", 1, model="a", attempt=1, error="format",
+              usage={"input_tokens": 2, "output_tokens": 1, "estimated_cost_usd": .01}),
+        event("attempt", 1, model="a", attempt=2, error=None, resigned=True,
+              usage={"input_tokens": 3, "output_tokens": 2, "estimated_cost_usd": .02}),
+        event("finished", status="completed", result="0-1", reason="resignation", resigned_color="white"),
+    ]
+    game = {"white": "a", "black": "b", "start_fen": None, "moves": [], "events": events}
+    a = summarize("paired", [game])["models"]["a"]
+    assert (a["first_attempts"], a["legal_first_attempts"], a["retries"], a["accepted_moves"]) == (1, 0, 1, 0)
+    assert a["first_attempt_errors"]["format"] == 1
+    assert a["retry_tokens"] == {"input_tokens": 3, "output_tokens": 2}
+    assert a["retry_estimated_cost"] == .02 and a["estimated_cost"] == pytest.approx(.03)
+
+
 def test_position_metrics_ignore_limit_results_for_game_score_and_forced_reviews():
     events = [event("attempt", 1, model="a", attempt=1, error="illegal", latency_ms=100,
                     usage={"input_tokens": 10, "output_tokens": 2, "reasoning_tokens": 1}),
@@ -116,7 +207,8 @@ def test_partial_usage_and_final_review():
               event("move", 1, model="a"),
               event("review", 1, stage="final", forced=False, accuracy=75, expected_loss=.25)]
     a = summarize("position", [match(events=events)])["models"]["a"]
-    assert a["tokens"] == {"input_tokens": 3, "output_tokens": None, "reasoning_tokens": None}
+    assert a["tokens"] == {"input_tokens": 3, "output_tokens": None, "reasoning_tokens": None,
+                           "cached_input_tokens": None, "cache_write_input_tokens": None}
     assert a["latency_p95_ms"] is None and a["cost"] is None
     assert a["accuracy"] == 75 and a["large_mistakes"] == 1
 
@@ -178,6 +270,56 @@ def test_retried_invalid_answers_count_as_one_first_attempt_without_loss():
     assert stats["first_attempt_errors"] == {"format": 1, "illegal": 0}
     assert stats["legal_first_attempts"] == 0 and stats["rule_forfeits"] == 0
     assert stats["wins"] == stats["losses"] == stats["draws"] == 0
+
+
+def test_first_call_output_limit_retry_and_interrupted_turn_are_counted():
+    usage = {"input_tokens": 10, "output_tokens": 4, "reasoning_tokens": 2,
+             "cached_input_tokens": 3, "cache_write_input_tokens": 1, "estimated_cost_usd": .01}
+    events = [
+        event("turn", 1, model="a", attempt=1),
+        event("attempt", 1, model="a", attempt=1, answer_number=None, error="provider_output_limit", usage=usage),
+        event("turn", 1, model="a", attempt=2),
+        event("attempt", 1, model="a", attempt=2, answer_number=1, error=None, usage=usage),
+        event("move", 1, model="a", forced=False),
+        event("move", 3, model="a", forced=True),
+        event("review", 3, stage="final", forced=False, accuracy=100, expected_loss=0),
+        event("turn", 5, model="a", attempt=1),
+    ]
+    a = summarize("position", [match(status="interrupted", result="*", events=events)])["models"]["a"]
+    assert (a["attempts"], a["first_attempts"], a["legal_first_attempts"]) == (3, 2, 0)
+    assert a["first_success_rate"] == 0
+    assert (a["retries"], a["output_limit_failures"], a["interrupted_turns"]) == (1, 1, 1)
+    assert a["accepted_moves"] == 1 and a["calls_per_move"] == 3
+    assert a["tokens"]["cached_input_tokens"] is None and a["estimated_cost_per_move"] is None
+    assert a["retry_tokens"] == {"input_tokens": 10, "output_tokens": 4}
+    assert a["retry_estimated_cost"] == .01
+    assert a["accuracy"] is None
+
+
+def test_paired_costs_exclude_incomplete_pairs_and_completed_game_costs_exclude_incomplete_games():
+    usage = {"input_tokens": 1, "output_tokens": 2, "reasoning_tokens": 0,
+             "cached_input_tokens": 1, "cache_write_input_tokens": 0,
+             "cost_usd": .02, "estimated_cost_usd": .03}
+    events = [event("attempt", 1, model="a", attempt=1, error=None, usage=usage),
+              event("move", 1, model="a", forced=False)]
+    games = [match(events=events), match("b", "a", "0-1", events=events),
+             match(status="limit", result="*", events=[event("turn", 1, model="a", attempt=1)])]
+    stats = summarize("paired", games)
+    a = stats["models"]["a"]
+    assert (a["completed_games"], a["games"], a["completion_rate"]) == (2, 3, 2 / 3)
+    assert a["cost"] is None and a["cost_per_move"] is None
+    assert a["cost_per_completed_game"] == .02
+    assert stats["paired_opening_cost"] == .04
+    assert stats["paired_opening_estimated_cost"] == .06
+    assert stats["paired_score_ci"]["samples"] == 1
+
+
+def test_unknown_pair_cost_is_not_treated_as_zero():
+    events = [event("attempt", 1, model="a", attempt=1, error=None, usage={})]
+    stats = summarize("paired", [match(events=events), match("b", "a", "0-1")])
+    assert stats["paired_opening_cost"] is None
+    assert stats["paired_opening_estimated_cost"] is None
+    assert stats["models"]["a"]["cost_per_completed_game"] is None
 
 
 def test_time_results_are_a_subset_not_provider_failures_or_extra_games():

@@ -16,6 +16,7 @@ import {
 import AvatarThumb from "@/shared/components/ui/AvatarThumb";
 import SettingsModal from "@/shared/components/settings/SettingsModal";
 import { useSettings } from "@/shared/components/settings/SettingsContext";
+import { ARENA_ORIGIN, isArenaPath } from "@/shared/lib/siteRoutes";
 
 const NAV_ITEMS = [
   { href: "/opening-tier", labelKey: "nav.openingTier" as const },
@@ -28,7 +29,7 @@ const NAV_ITEMS = [
   { href: "/board", labelKey: "nav.board" as const },
 ];
 
-export default function Navbar() {
+export default function Navbar({ chessProductionHost = false }: { chessProductionHost?: boolean }) {
   const pathname = usePathname();
   const router = useRouter();
   const [username, setUsername] = useState("");
@@ -128,9 +129,15 @@ export default function Navbar() {
   const openMenu = () => setMenuOpenPath(pathname);
   const closeMenu = () => setMenuOpenPath(null);
 
+  const navHref = (href: string) => chessProductionHost && isArenaPath(href)
+    ? `${ARENA_ORIGIN}${href.slice("/arena".length) || "/"}`
+    : href;
+
   const closeMenuAndNavigate = (href: string) => {
     closeMenu();
-    router.push(href);
+    const destination = navHref(href);
+    if (destination.startsWith(ARENA_ORIGIN)) window.location.assign(destination);
+    else router.push(destination);
   };
 
   return (
@@ -153,7 +160,7 @@ export default function Navbar() {
                 return (
                   <Link
                     key={href}
-                    href={href}
+                    href={navHref(href)}
                     aria-current={active ? "page" : undefined}
                     className={`px-2 py-2 text-sm font-medium whitespace-nowrap border-b-2 transition-colors ${
                       active

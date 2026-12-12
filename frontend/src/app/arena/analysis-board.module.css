@@ -1,0 +1,22 @@
+.analysis { min-width: 0; width: 100%; color: #dbe3ef; }
+.toolbar { display: flex; gap: 4px; margin-bottom: 8px; height: 28px; }
+.toolbar select { min-width: 0; border-radius: 5px; padding-inline: 4px; text-overflow: ellipsis; background: #141e2b; color: #dceafa; }
+.legend { display: flex; margin-left: auto; align-items: center; gap: 7px; padding-inline: 5px; }
+.legend i { width: 8px; height: 8px; border-radius: 50%; background: #8ed3ff; }
+.legend i:nth-child(2) { background: #ff6768; border-radius: 1px; clip-path: polygon(0 0, 100% 0, 100% 100%); }
+.legend i:nth-child(3) { background: #54eab4; border-radius: 1px; rotate: 45deg; }
+.board { position: relative; width: 100%; aspect-ratio: 1; border-radius: 5px; overflow: hidden; container-type: inline-size; }
+.squares { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(8, 1fr); }
+.square { position: relative; min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: 0; background: transparent; cursor: pointer; }
+.square:focus-visible { z-index: 2; outline: 2px solid #fff; outline-offset: -2px; }
+.square[aria-pressed="true"] { box-shadow: inset 0 0 0 3px #8ed3ff; }
+.legal::after, .attack::before, .defended::before { content: ""; position: absolute; pointer-events: none; }
+.legal::after { inset: 34%; border-radius: 50%; background: #8ed3ff; box-shadow: 0 0 0 1px #142f4c; }
+.capture::after { inset: 7%; border: 2px solid #8ed3ff; background: transparent; }
+.attack::before { top: 3%; right: 3%; width: 31%; height: 31%; background: #ff5158; clip-path: polygon(0 0, 100% 0, 100% 100%); }
+.defended::before { top: 9%; right: 9%; width: 21%; height: 21%; background: #54eab4; rotate: 45deg; box-shadow: 0 0 0 1px #195540; }
+.focus { box-shadow: inset 0 0 0 2px #efc16b; }
+.arrows { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.arrows > path { fill: none; stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round; opacity: .9; }
+.candidateArrow { stroke: #8ed3ff; }
+.playedArrow { stroke: #f5bd74; stroke-dasharray: 4 2; }

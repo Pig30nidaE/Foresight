@@ -7,6 +7,8 @@ from app.core.config import settings
 from app.db.base import Base
 import app.db.models  # noqa: F401
 from app.features.arena import store as arena_store  # noqa: F401 — register tables
+from app.features.arena import management as arena_management  # noqa: F401 — register tables
+from app.features.arena import registry as arena_registry  # noqa: F401 — register tables
 
 config = context.config
 if config.config_file_name is not None:
