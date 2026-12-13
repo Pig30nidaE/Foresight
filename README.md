@@ -6,27 +6,28 @@
 - Backend: FastAPI, SQLAlchemy, Alembic
 - Infra(로컬): Docker Compose + Makefile
 
+**다른 기기에서 이어서 작업하기:** [디자인 원칙·화면 설계·작업 이력](docs/design-handoff.md)에서 `integration/local-design-mvp`를 받는 방법, 최신 Figma 시안과 실제 구현의 차이, [오프라인 캡처와 모션](design/figma/)을 확인하세요.
+
 ## 빠른 시작 (권장)
 
-1. 환경 변수 준비
+저장소 루트에 `.env`가 없을 때만 템플릿을 복사합니다. 기존 설정을 덮어쓰지 마세요.
 
 ```bash
 cp .env.template .env
 ```
 
-1. 개발 스택 실행
+- `.env`의 `AUTH_SECRET`, `JWT_SECRET`, `BRIDGE_JWT_SECRET`에 `openssl rand -hex 32`를 각각 실행해 만든 서로 다른 값을 넣으세요. Compose는 `BRIDGE_JWT_SECRET`을 프런트엔드와 백엔드에 공통으로 전달합니다.
+- 기본 로컬 DB를 쓰면 `DATABASE_URL`과 `DATABASE_URL_SYNC`는 비워 둡니다. 로그인 후 복기하려면 [OAuth 제공자 설정](docs/forum-setup-checklist.md)도 필요합니다. 로컬 운영 콘솔을 쓰려면 별도로 생성한 `ARENA_ADMIN_TOKEN`을 설정하세요.
+- 실제 `.env`나 API 키는 커밋하지 마세요. 화면을 살펴보는 데 유료 모델 키는 필요하지 않습니다.
+
+Docker Compose로 개발 스택을 실행하고 상태를 확인합니다. Make가 없다면 `docker compose up -d --build --wait`를 사용하세요.
 
 ```bash
 make up
+make ps
 ```
 
-1. 로그 확인
-
-```bash
-make logs
-```
-
-1. 접속
+접속이 안 되면 `make logs`로 시작 로그를 확인하세요.
 
 - Frontend: <http://localhost:3000>
 - Backend API: <http://localhost:8000>
@@ -38,7 +39,7 @@ make logs
 
 `/design/screens`는 별도의 시안 모음입니다. 이 경로의 예시 대국·순위·작성 폼은 실제 경기 기록이나 게시물을 만들지 않습니다. 연구 PR의 코드와 산출물은 `research-local/`에 분리해 앱에서 제공하지 않습니다.
 
-기존 통합 환경 파일과 DB를 그대로 사용하려면 저장소 루트에서 실행하세요.
+**같은 기기**에 기존 `.env.integration.local`과 `foresight-integration` 프로젝트의 DB 볼륨이 있을 때만 아래 명령을 사용하세요. 새 클론에는 둘 다 포함되지 않습니다.
 
 ```bash
 FORESIGHT_BACKEND_ENV=.env.integration.local docker compose \
