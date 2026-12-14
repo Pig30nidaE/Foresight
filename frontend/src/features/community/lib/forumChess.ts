@@ -43,11 +43,6 @@ export function getFinalFenFromPgn(pgn: string | null | undefined): string | nul
   }
 }
 
-/** 글쓰기/수정 폼: 현재 보드 FEN 기준 썸네일 */
-export function composerPreviewFen(boardFen: string): string | null {
-  return normalizeFenForDisplay(boardFen);
-}
-
 /** 텍스트로 붙여 넣은 FEN을 보드에 반영할 수 있게 정규화. 실패 시 null */
 export function applyFenStringToBoard(raw: string): string | null {
   const t = raw.trim();
@@ -225,18 +220,7 @@ export function fenAfterUcis(startFen: string, ucis: string[]): string | null {
   }
 }
 
-function _startFenNeedsPgnHeaders(startFen: string): boolean {
-  try {
-    const def = new Chess();
-    const cur = loadChessRelaxed(startFen);
-    if (!cur) return true;
-    return def.fen().split(" ")[0] !== cur.fen().split(" ")[0];
-  } catch {
-    return true;
-  }
-}
-
-/** 수 기록 모드 저장용 PGN (비표준 시작이면 SetUp/FEN 헤더 포함). */
+/** 수 기록 모드 저장용 PGN (비표준 시작이면 chess.js가 SetUp/FEN 헤더를 생성). */
 export function buildPgnFromStartAndUcis(startFen: string, ucis: string[]): string | null {
   const board = loadChessRelaxed(startFen);
   if (!board) return null;
@@ -259,12 +243,7 @@ export function buildPgnFromStartAndUcis(startFen: string, ucis: string[]): stri
   } catch {
     return null;
   }
-  let pgn = board.pgn({ maxWidth: 0, newline: "\n" });
-  if (_startFenNeedsPgnHeaders(startFen)) {
-    const esc = startFen.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-    pgn = `[Event "Forum"]\n[SetUp "1"]\n[FEN "${esc}"]\n\n${pgn}`;
-  }
-  return pgn;
+  return board.pgn();
 }
 
 /** PGN 헤더에서 `[FEN "..."]` 값만 추출 (이스케이프된 따옴표·역슬래시 단순 복원). */
@@ -299,12 +278,6 @@ export function positionsFromPgnText(pgn: string): PgnReplayPosition[] | null {
   } catch {
     return null;
   }
-}
-
-/** 목록/카드에서 `ForumPgnReplay`를 쓸 수 있는지 (최소 2개 국면 = 수 1수 이상) */
-export function isForumPgnReplayable(pgn: string | null | undefined): boolean {
-  const pos = positionsFromPgnText(pgn?.trim() ?? "");
-  return Boolean(pos && pos.length >= 2);
 }
 
 /** PGN 본문에서 순서대로 UCI 문자열 배열 (편집 복원용). */

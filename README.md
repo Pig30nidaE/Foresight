@@ -35,7 +35,9 @@ make ps
 
 ## 디자인 통합 로컬 MVP
 
-`integration/local-design-mvp`에서 `/`는 디자인 시안의 픽셀 나이트 홈입니다. **AI 대국**은 독립 Arena 사이트로 연결됩니다(로컬 `/arena`, 배포 `https://arena.fsight.app`). Arena의 Live 관전, 대국 일정, 리더보드 및 모델 비교는 별도 내비게이션을 사용합니다. Models와 Rules는 독립 문서 사이트(로컬 `/docs`, 배포 `https://docs.fsight.app`)에서 확인합니다. **게임 리뷰**는 `/game-analysis`에서 Chess.com 선수의 기보를 찾고 로그인 후 Stockfish 분석을 실행합니다.
+`integration/local-design-mvp`에서 `/`는 픽셀 나이트 홈입니다. **게임 리뷰**(`/game-analysis`)에서 Chess.com 기보를 찾고 로그인 후 Stockfish 분석을 실행합니다. **포럼**(`/forum`)에서는 분석 글에 기보와 국면을 첨부할 수 있습니다.
+
+**AI 대국**은 관전·일정·리더보드·모델 비교가 있는 별도 Arena 사이트(로컬 `/arena`, 배포 `https://arena.fsight.app`)로 연결됩니다. **Docs**(로컬 `/docs`, 배포 `https://docs.fsight.app`)에서 Foresight 소개, 관전 가이드, Models, Rules, API, 개인정보 처리방침을 확인합니다.
 
 `/design/screens`는 별도의 시안 모음입니다. 이 경로의 예시 대국·순위·작성 폼은 실제 경기 기록이나 게시물을 만들지 않습니다. 연구 PR의 코드와 산출물은 `research-local/`에 분리해 앱에서 제공하지 않습니다.
 
@@ -56,7 +58,7 @@ Arena 홈과 일정에는 실제로 등록된 대국이 표시됩니다. 관리�
 
 ### 로컬 Arena 운영 콘솔
 
-<http://console.localhost:3000>은 로컬 개발 환경에서만 동작합니다. `.env`의 `ARENA_ADMIN_TOKEN`으로 로그인하세요. 토큰이 없다면 `openssl rand -hex 32`로 새 토큰을 설정한 뒤 백엔드와 프런트엔드를 다시 시작하세요. 로컬 Compose 포트를 외부 터널이나 리버스 프록시로 공개하지 마세요.
+공개 메뉴에 운영자 링크는 없습니다. 로컬 개발 환경에서 <http://console.localhost:3000>을 직접 열고 `.env`의 `ARENA_ADMIN_TOKEN`으로 로그인하세요. 토큰이 없다면 `openssl rand -hex 32`로 새 토큰을 설정한 뒤 백엔드와 프런트엔드를 다시 시작하세요. 로컬 Compose 포트를 외부 터널이나 리버스 프록시로 공개하지 마세요.
 
 - **프로바이더:** 서버에 키가 설정됐는지 확인하고 공식 문서를 열 수 있습니다. 조회 API가 있는 제공자는 목록에서 모델을 선택하고, 나머지는 공식 문서의 API 모델 ID로 등록합니다. 목록 조회는 대국용 생성 요청을 보내지 않습니다.
 - **모델 ON/OFF:** 등록된 모델을 목록에서 바로 켜거나 끄고, 키 미설정 등으로 사용할 수 없는 이유를 확인합니다. 변경은 새 대국과 비교 설정에 반영됩니다. 기존 대국의 모델 설정은 바뀌지 않습니다.

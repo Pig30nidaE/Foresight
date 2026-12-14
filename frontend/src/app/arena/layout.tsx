@@ -12,5 +12,14 @@ export const metadata: Metadata = {
 
 export default async function ArenaLayout({ children }: { children: React.ReactNode }) {
   const requestHeaders = await headers();
-  return <ArenaShell subdomain={requestHeaders.get(ARENA_HOST_HEADER) === "1"} docsBase={siteBaseForHost(requestHeaders.get("host"), "docs")}>{children}</ArenaShell>;
+  const host = requestHeaders.get("host");
+  return (
+    <ArenaShell
+      subdomain={requestHeaders.get(ARENA_HOST_HEADER) === "1"}
+      docsBase={siteBaseForHost(host, "docs")}
+      chessBase={siteBaseForHost(host, "chess")}
+    >
+      {children}
+    </ArenaShell>
+  );
 }

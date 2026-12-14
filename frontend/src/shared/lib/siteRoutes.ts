@@ -37,27 +37,32 @@ export function isDocsPath(path: string) {
   return path === "/docs" || path.startsWith("/docs/");
 }
 
+export const DOCS_PAGES = ["/", "/guide", "/models", "/rules", "/api", "/privacy"] as const;
+export const ARENA_PAGES = ["/", "/live", "/schedule", "/leaderboard", "/compare"] as const;
+
 export function isDocsPage(path: string) {
-  return path === "/models" || path === "/rules";
+  return DOCS_PAGES.some(page => page === path);
 }
 
 // Cross-site links retain the port on the supported local subdomains.
 // Plain localhost also supports the path-based previews.
-export function siteBaseForHost(host: string | null, site: "arena" | "docs") {
+export function siteBaseForHost(host: string | null, site: "arena" | "docs" | "chess") {
   const name = hostname(host);
   if (isChessProductionHost(host) || name === "arena.fsight.app" || name === "docs.fsight.app") {
+    if (site === "chess") return "https://fsight.app";
     return site === "arena" ? ARENA_ORIGIN : DOCS_ORIGIN;
   }
   const local = host?.match(/^(?:arena|docs|console)\.localhost(?::(\d{1,5}))?$/i);
   if (local && (!local[1] || Number(local[1]) <= 65535)) {
-    return `http://${site}.localhost${local[1] ? `:${local[1]}` : ""}`;
+    const domain = site === "chess" ? "localhost" : `${site}.localhost`;
+    return `http://${domain}${local[1] ? `:${local[1]}` : ""}`;
   }
-  return `/${site}`;
+  return site === "chess" ? "" : `/${site}`;
 }
 
 // Only the Arena's public page routes are rewritten; assets, API and Chess
 // routes are not captured by a broad subdomain wildcard.
 export function arenaInternalPath(path: string) {
-  return ["/", "/live", "/schedule", "/leaderboard", "/compare"].includes(path)
+  return ARENA_PAGES.some(page => page === path)
     ? `/arena${path === "/" ? "" : path}` : null;
 }

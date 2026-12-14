@@ -37,6 +37,9 @@ export function TermsModal({ open, onClose }: Props) {
               <p className="mt-2 whitespace-pre-line text-chess-muted">{s.body}</p>
             </section>
           ))}
+          <a className="text-sm text-chess-accent underline underline-offset-4" href="/docs/privacy" target="_blank" rel="noopener noreferrer">
+            개인정보처리방침 전문 보기 (새 탭)
+          </a>
         </div>
         <div className="border-t border-chess-border px-4 py-3">
           <button

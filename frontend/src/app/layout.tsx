@@ -82,15 +82,15 @@ export default async function RootLayout({
   return (
     <html lang="ko">
       <head>
-        <meta name="google-adsense-account" content="ca-pub-5762865853978682" />
+        {!adminHost && <meta name="google-adsense-account" content="ca-pub-5762865853978682" />}
       </head>
       <body className="min-h-screen bg-[var(--background)] text-[var(--foreground)]">
-        <Providers apiBaseUrl={apiBaseUrl}>
+        <Providers apiBaseUrl={apiBaseUrl} adminHost={adminHost}>
           <SiteChrome arenaHost={arenaHost} docsHost={docsHost} adminHost={adminHost} chessProductionHost={requestHeaders.get(CHESS_HOST_HEADER) === "1"}>
             {children}
           </SiteChrome>
         </Providers>
-        <Analytics />
+        {!adminHost && <Analytics />}
       </body>
     </html>
   );

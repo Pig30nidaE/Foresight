@@ -1,10 +1,11 @@
 "use client";
 
 import { useMemo } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeRaw from "rehype-raw";
 import DOMPurify from "isomorphic-dompurify";
+import styles from "./forum-paper.module.css";
 
 const ALLOWED_TAGS = [
   "p", "br", "strong", "em", "del", "s", "u",
@@ -45,12 +46,27 @@ function safeMarkdownUrl(
   return null;
 }
 
+const paperParagraph: Components["p"] = ({ node, children }) => {
+  const image = node?.children.length === 1 ? node.children[0] : null;
+  if (image?.type !== "element" || image.tagName !== "img") return <p>{children}</p>;
+  const { src, title, alt } = image.properties;
+  if (!safeMarkdownUrl(src, { allowHash: false, allowMailto: false })) return null;
+  const caption = typeof title === "string" && title.trim() ? title : alt;
+  return (
+    <figure>
+      {children}
+      {typeof caption === "string" && caption.trim() && <figcaption aria-hidden={title !== caption || undefined}>{caption}</figcaption>}
+    </figure>
+  );
+};
+
 type Props = {
   children: string;
   className?: string;
+  paper?: boolean;
 };
 
-export default function MarkdownBody({ children, className }: Props) {
+export default function MarkdownBody({ children, className, paper = false }: Props) {
   const sanitized = useMemo(
     () =>
       DOMPurify.sanitize(children, {
@@ -62,11 +78,12 @@ export default function MarkdownBody({ children, className }: Props) {
   );
 
   return (
-    <div className={`markdown-body ${className ?? ""}`}>
+    <div className={`markdown-body ${paper ? styles.prose : ""} ${className ?? ""}`}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeRaw]}
         components={{
+          ...(paper && { p: paperParagraph }),
           img: ({ src: rawSrc, alt, title }) => {
             const src = safeMarkdownUrl(rawSrc, { allowHash: false, allowMailto: false });
             if (!src) return null;
@@ -88,7 +105,7 @@ export default function MarkdownBody({ children, className }: Props) {
             return (
               <a
                 href={href}
-                target="_blank"
+                target={paper && href.startsWith("#") ? undefined : "_blank"}
                 rel="noopener noreferrer"
                 className="text-chess-accent underline underline-offset-2 hover:brightness-110"
               >

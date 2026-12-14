@@ -1,46 +1,94 @@
 "use client";
 
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { ArrowUpRight, BookOpen, ChevronDown, ChevronRight, Grid2X2 } from "lucide-react";
-import { useArenaRules } from "@/features/arena/data/queries";
+import { useSelectedLayoutSegment } from "next/navigation";
+import { ArrowUpRight, BookOpen, Menu, Search, X } from "lucide-react";
+import DocsSearch from "./DocsSearch";
+import { docGroups, docHref, docs, type DocPage } from "./navigation";
 import styles from "./docs.module.css";
 
-const DocsArenaBase = createContext("/arena");
-export function useDocsArenaBase() { return useContext(DocsArenaBase); }
+const DocsRoutes = createContext({ base: "/docs", arenaBase: "/arena" });
+
+export function DocsLink({ page, section, ...props }: Omit<ComponentProps<typeof Link>, "href"> & { page: DocPage; section?: string }) {
+  const { base } = useContext(DocsRoutes);
+  return <Link href={docHref(base, page, section)} {...props} />;
+}
+
+export function DocsArenaLink({ path = "", ...props }: Omit<ComponentProps<"a">, "href"> & { path?: string }) {
+  const { arenaBase } = useContext(DocsRoutes);
+  return <a href={`${arenaBase}${path}`} {...props} />;
+}
 
 export default function DocsShell({ children, subdomain, arenaBase }: { children: ReactNode; subdomain: boolean; arenaBase: string }) {
   const base = subdomain ? "" : "/docs";
-  const pathname = usePathname();
-  const current = pathname.startsWith("/docs/") ? pathname.slice(5) : pathname;
+  const segment = useSelectedLayoutSegment();
+  const current = segment ? `/${segment}` : "/";
   const [expanded, setExpanded] = useState(false);
-  const { data: rules } = useArenaRules();
-  const collapse = () => setExpanded(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const search = useRef<HTMLDialogElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
 
-  return <DocsArenaBase.Provider value={arenaBase}>
-    <div className={styles.shell}>
-      <aside className={styles.sidebar} data-expanded={expanded}>
-        <div className={styles.sidebarBrand}>
-          <Link href={`${base}/models`} onClick={collapse} className={styles.brand}>Foresight <span>Docs</span><small>DOCUMENTATION</small></Link>
-          <button className={styles.sidebarToggle} type="button" aria-controls="docs-contents" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>목차 <ChevronDown size={16} aria-hidden="true" /></button>
+  function openSearch() {
+    if (!search.current || search.current.open) return;
+    search.current.showModal();
+    setSearchOpen(true);
+  }
+
+  useEffect(() => {
+    function shortcut(event: KeyboardEvent) {
+      if (event.key.toLowerCase() !== "k" || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.defaultPrevented || event.isComposing) return;
+      if (document.querySelector("dialog:modal")) return;
+      event.preventDefault();
+      openSearch();
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, []);
+
+  return <DocsRoutes.Provider value={{ base, arenaBase }}>
+    <div className={styles.shell} onKeyDown={event => {
+      if (event.key === "Escape" && expanded && !search.current?.open) {
+        setExpanded(false);
+        toggle.current?.focus();
+      }
+    }}>
+      <a href="#main-content" className={styles.skipLink}>본문으로 건너뛰기</a>
+      <header className={styles.siteHeader}>
+        <div className={styles.headerInner}>
+          <DocsLink page="/" className={styles.brand} onNavigate={() => setExpanded(false)}>
+            <BookOpen size={23} strokeWidth={1.6} aria-hidden="true" /><span>Foresight <strong>Docs</strong></span>
+          </DocsLink>
+          <button type="button" className={styles.searchTrigger} onClick={openSearch} aria-label="문서 검색" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K">
+            <Search size={17} aria-hidden="true" /><span>문서 검색</span><kbd aria-hidden="true">Ctrl / ⌘ K</kbd>
+          </button>
+          <DocsArenaLink className={styles.headerArena}>Arena <ArrowUpRight size={15} aria-hidden="true" /></DocsArenaLink>
+          <button ref={toggle} type="button" className={`${styles.iconButton} ${styles.menuToggle}`} aria-controls="docs-navigation" aria-expanded={expanded}
+            aria-label={expanded ? "문서 메뉴 닫기" : "문서 메뉴 열기"} onClick={() => setExpanded(value => !value)}>
+            {expanded ? <X size={21} aria-hidden="true" /> : <Menu size={21} aria-hidden="true" />}
+          </button>
         </div>
-        <div className={styles.sidebarBody} id="docs-contents">
-          <nav className={styles.sidebarNav} aria-label="문서 목차">
-            <p className={styles.navLabel}>FORESIGHT ARENA</p>
-            <Link className={styles.navItem} href={`${base}/models`} aria-current={current === "/models" ? "page" : undefined} onClick={collapse}><Grid2X2 size={17} aria-hidden="true" /><span>Models</span><ChevronRight size={14} aria-hidden="true" /></Link>
-            {current === "/models" && <div className={styles.subNav}><a href="#roster" onClick={collapse}>참가 모델</a></div>}
-            <Link className={styles.navItem} href={`${base}/rules`} aria-current={current === "/rules" ? "page" : undefined} onClick={collapse}><BookOpen size={17} aria-hidden="true" /><span>Rules</span><ChevronRight size={14} aria-hidden="true" /></Link>
-            {current === "/rules" && rules && <div className={styles.subNav}>{rules.sections.map(section => <a href={`#${section.id}`} key={section.id} onClick={collapse}>{section.title}</a>)}</div>}
-          </nav>
-          <div className={styles.sidebarFooter}>
-            <a className={styles.arenaLink} href={arenaBase}><span>Arena로 돌아가기</span><ArrowUpRight size={15} aria-hidden="true" /></a>
-            <a href="mailto:official@fsight.app">official@fsight.app</a>
-            <small>© 2026 Foresight</small>
-          </div>
-        </div>
-      </aside>
-      <main className={styles.main} id="main-content">{children}</main>
+      </header>
+      <div className={styles.frame}>
+        <nav className={styles.sidebar} id="docs-navigation" data-expanded={expanded} aria-label="문서 메뉴">
+          {docGroups.map(({ title, pages }) => <div className={styles.navGroup} key={title}>
+            <p>{title}</p>
+            <ul>{pages.map(page => <li key={page}>
+              <DocsLink page={page} className={styles.navItem} aria-current={page === current ? "page" : undefined} onNavigate={() => setExpanded(false)}>
+                {docs[page].title}
+              </DocsLink>
+            </li>)}</ul>
+          </div>)}
+          <DocsArenaLink className={`${styles.navItem} ${styles.mobileArena}`}>Arena <ArrowUpRight size={15} aria-hidden="true" /></DocsArenaLink>
+        </nav>
+        <main className={styles.main} id="main-content" tabIndex={-1}>{children}</main>
+        <footer className={styles.footer}><span>Foresight Arena</span><a href="mailto:official@fsight.app">문의</a></footer>
+      </div>
+      <dialog ref={search} className={styles.searchDialog} aria-label="문서 검색" onClose={() => setSearchOpen(false)} onClick={event => {
+        if (event.target === event.currentTarget) search.current?.close();
+      }}>
+        {searchOpen && <DocsSearch base={base} close={() => search.current?.close()} />}
+      </dialog>
     </div>
-  </DocsArenaBase.Provider>;
+  </DocsRoutes.Provider>;
 }

@@ -6,7 +6,7 @@ import DocsShell from "./DocsShell";
 export const metadata: Metadata = {
   metadataBase: new URL(DOCS_ORIGIN),
   title: { absolute: "Foresight Docs", template: "%s · Foresight Docs" },
-  description: "Foresight Arena의 등록 모델과 대국 규칙을 확인하세요.",
+  description: "Foresight Arena 관전 가이드, 참가 모델, 대국 규칙과 공개 API를 한곳에서 확인하세요.",
   openGraph: { siteName: "Foresight Docs", title: "Foresight Docs", url: DOCS_ORIGIN, type: "website" },
 };
 

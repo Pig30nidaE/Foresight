@@ -1,7 +1,7 @@
 "use client";
 
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Camera, Loader2, X } from "lucide-react";
 
 import ForumPositionEditor, { type ForumAnnotationTool } from "@/features/community/components/ForumPositionEditor";
@@ -50,6 +50,58 @@ type ForumBoardEditOverlayProps = {
   preserveMovesWhenEnteringRecord?: boolean;
 };
 
+function FenInput({ fen, readOnly, busy, inputClassName, onApply, children }: {
+  fen: string;
+  readOnly: boolean;
+  busy: boolean;
+  inputClassName: string;
+  onApply: (fen: string) => void;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const [draft, setDraft] = useState(fen);
+  const [invalid, setInvalid] = useState(false);
+
+  function apply() {
+    const next = applyFenStringToBoard(draft);
+    if (!next) {
+      setInvalid(true);
+      return;
+    }
+    setDraft(next);
+    setInvalid(false);
+    onApply(next);
+  }
+
+  return <>
+    <label className="block text-xs font-semibold text-chess-primary">
+      FEN
+      <textarea
+        value={draft}
+        onChange={(e) => { setDraft(e.target.value); setInvalid(false); }}
+        rows={3}
+        placeholder="2kr3r/pp1b1p2/2pq1p1p/8/8/1Q3B2/PP3PPP/2RR2K1 b - - 1 18"
+        spellCheck={false}
+        disabled={readOnly}
+        aria-invalid={invalid}
+        className={`${inputClassName} mt-1.5 resize-y py-2 font-mono text-xs font-normal leading-snug disabled:opacity-60`}
+      />
+    </label>
+    {invalid && <p role="alert" className="text-xs text-red-600 dark:text-red-400">{t("forum.overlay.invalidFen")}</p>}
+    <div className="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        disabled={busy || readOnly}
+        onClick={apply}
+        className="inline-flex items-center gap-1 rounded-md border border-chess-border bg-chess-surface/80 px-2.5 py-1.5 text-xs font-medium text-chess-primary transition hover:bg-chess-elevated/80 disabled:opacity-50"
+      >
+        {t("forum.overlay.applyFen")}
+      </button>
+      {children}
+    </div>
+  </>;
+}
+
 export default function ForumBoardEditOverlay({
   open,
   onClose,
@@ -71,9 +123,7 @@ export default function ForumBoardEditOverlay({
   preserveMovesWhenEnteringRecord = false,
 }: ForumBoardEditOverlayProps) {
   const { t } = useTranslation();
-  const [mounted, setMounted] = useState(false);
-  const [fenDraft, setFenDraft] = useState(boardFen);
-  const [fenError, setFenError] = useState<string | null>(null);
+  const inputFen = recordMoves ? recordStartFen : boardFen;
   const [annotationTool, setAnnotationTool] = useState<ForumAnnotationTool>("none");
   const [highlightPick, setHighlightPick] = useState<string>(FORUM_ANNOTATION_COLORS[0].value);
   const [emojiPick, setEmojiPick] = useState<string>(FORUM_ANNOTATION_EMOJIS[0]);
@@ -81,6 +131,7 @@ export default function ForumBoardEditOverlay({
   const [recognizeError, setRecognizeError] = useState<string | null>(null);
   const [recognizeWarning, setRecognizeWarning] = useState<string | null>(null);
   const recognizeInputRef = useRef<HTMLInputElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
 
   const handleRecognizeBoard = async (file: File) => {
     setRecognizing(true);
@@ -91,7 +142,6 @@ export default function ForumBoardEditOverlay({
       if (!token) throw new Error("No token");
       const result = await recognizeBoardImage(token, file);
       onBoardFenChange(result.fen);
-      setFenDraft(result.fen);
       onAnnotationsChange(emptyBoardAnnotations());
       if (recordMoves) {
         onRecordStartFenChange(result.fen);
@@ -123,19 +173,6 @@ export default function ForumBoardEditOverlay({
     [recordStartFen, moveUcis]
   );
 
-  const moveUcisRef = useRef(moveUcis);
-  moveUcisRef.current = moveUcis;
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
-
-  useEffect(() => {
-    if (!open) return;
-    setFenDraft(recordMoves ? recordStartFen : boardFen);
-    setFenError(null);
-  }, [open, boardFen, recordMoves, recordStartFen]);
-
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -147,33 +184,19 @@ export default function ForumBoardEditOverlay({
 
   useEffect(() => {
     if (!open) return;
+    const opener = document.activeElement;
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    closeButtonRef.current?.focus();
     return () => {
       document.body.style.overflow = prev;
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
     };
   }, [open]);
 
   const handleDeleteBoard = () => {
     onDeleteBoard();
     onClose();
-  };
-
-  const handleApplyFen = () => {
-    const next = applyFenStringToBoard(fenDraft);
-    if (!next) {
-      setFenError(t("forum.overlay.invalidFen"));
-      return;
-    }
-    setFenError(null);
-    if (recordMoves) {
-      onRecordStartFenChange(next);
-      onMoveUcisChange([]);
-      onAnnotationsChange(pruneAnnotationsBeyondPly(annotations, -1));
-    } else {
-      onBoardFenChange(next);
-    }
-    setFenDraft(next);
   };
 
   const toggleRecord = (on: boolean) => {
@@ -249,8 +272,7 @@ export default function ForumBoardEditOverlay({
         byPly: { ...byPly, [plyKey]: bucket },
       };
       if (Object.keys(bucket.highlights).length === 0 && Object.keys(bucket.emojis).length === 0) {
-        const { [plyKey]: _, ...rest } = next.byPly ?? {};
-        next.byPly = Object.keys(rest).length ? rest : {};
+        delete byPly[plyKey];
       }
       onAnnotationsChange(next);
       return;
@@ -280,12 +302,11 @@ export default function ForumBoardEditOverlay({
     (uci: string) => {
       const t = uci?.trim();
       if (!t || t.length < 4) return;
-      const prev = moveUcisRef.current;
-      const next = [...prev, t];
+      const next = [...moveUcis, t];
       if (fenAfterUcis(recordStartFen, next) == null) return;
       onMoveUcisChange(next);
     },
-    [onMoveUcisChange, recordStartFen]
+    [moveUcis, onMoveUcisChange, recordStartFen]
   );
 
   const undoLastMove = () => {
@@ -297,7 +318,7 @@ export default function ForumBoardEditOverlay({
     );
   };
 
-  if (!mounted || !open || typeof document === "undefined") return null;
+  if (!open || typeof document === "undefined") return null;
 
   return createPortal(
     <div
@@ -305,9 +326,25 @@ export default function ForumBoardEditOverlay({
       role="dialog"
       aria-modal="true"
       aria-labelledby={ariaTitleId}
+      onKeyDown={(e) => {
+        if (e.key !== "Tab") return;
+        const targets = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]',
+        )).filter((el) => el.tabIndex >= 0 && el.getClientRects().length);
+        const first = targets[0];
+        const last = targets.at(-1);
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last?.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first?.focus();
+        }
+      }}
     >
       <button
         type="button"
+        tabIndex={-1}
         className="absolute inset-0 bg-black/60 transition-opacity dark:bg-black/70"
         onClick={onClose}
         aria-label={t("forum.overlay.closeBackdrop")}
@@ -318,6 +355,7 @@ export default function ForumBoardEditOverlay({
             {t("forum.overlay.title")}
           </h3>
           <button
+            ref={closeButtonRef}
             type="button"
             onClick={onClose}
             className="rounded-lg p-1.5 text-chess-muted transition hover:bg-chess-surface hover:text-chess-primary"
@@ -328,29 +366,14 @@ export default function ForumBoardEditOverlay({
         </div>
         <div className="overflow-y-auto overscroll-contain p-3">
           <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-chess-primary">FEN</label>
-            <textarea
-              value={fenDraft}
-              onChange={(e) => {
-                setFenDraft(e.target.value);
-                setFenError(null);
-              }}
-              rows={3}
-              placeholder="2kr3r/pp1b1p2/2pq1p1p/8/8/1Q3B2/PP3PPP/2RR2K1 b - - 1 18"
-              spellCheck={false}
-              disabled={recordMoves}
-              className={`${inputClassName} resize-y py-2 font-mono text-xs leading-snug disabled:opacity-60`}
-            />
-            {fenError && <p className="text-xs text-red-600 dark:text-red-400">{fenError}</p>}
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={busy || recordMoves}
-                onClick={handleApplyFen}
-                className="inline-flex items-center gap-1 rounded-md border border-chess-border bg-chess-surface/80 px-2.5 py-1.5 text-xs font-medium text-chess-primary transition hover:bg-chess-elevated/80 disabled:opacity-50"
-              >
-                {t("forum.overlay.applyFen")}
-              </button>
+            <FenInput
+              key={`${recordMoves}:${inputFen}`}
+              fen={inputFen}
+              readOnly={recordMoves}
+              busy={busy}
+              inputClassName={inputClassName}
+              onApply={onBoardFenChange}
+            >
               <input
                 ref={recognizeInputRef}
                 type="file"
@@ -379,7 +402,7 @@ export default function ForumBoardEditOverlay({
                   </>
                 )}
               </button>
-            </div>
+            </FenInput>
             {recognizeError && <p className="mt-1 text-xs text-red-600 dark:text-red-400">{recognizeError}</p>}
             {recognizeWarning && <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">{recognizeWarning}</p>}
           </div>

@@ -1,10 +1,11 @@
 "use client";
 
-import { useMemo } from "react";
+import { useId, useMemo } from "react";
 import { Chessboard } from "react-chessboard";
 
 import ForumBoardAnnotationLayer from "@/features/community/components/ForumBoardAnnotationLayer";
 import { normalizeFenForDisplay, positionsFromPgnText } from "@/features/community/lib/forumChess";
+import { paperBoardSquares } from "@/features/community/lib/forumPaper";
 import {
   highlightsToSquareStyles,
   mergeAnnotationsForReplayIndex,
@@ -75,6 +76,7 @@ type ForumPostThumbnailProps = {
    * 목록·썸네일 등 작은 영역: a–h/1–8을 작게 (기본 false = 상세용 clamp)
    */
   compactNotation?: boolean;
+  paper?: boolean;
 };
 
 /**
@@ -89,7 +91,9 @@ export default function ForumPostThumbnail({
   className,
   nonInteractive = false,
   compactNotation = false,
+  paper = false,
 }: ForumPostThumbnailProps) {
+  const id = useId();
   const fen = normalizeFenForDisplay(thumbnailFen);
   const finalReplayIndex = useMemo(() => {
     const pos = positionsFromPgnText(pgnText?.trim() ?? "");
@@ -125,6 +129,7 @@ export default function ForumPostThumbnail({
         <div className={`relative h-full w-full overflow-hidden rounded-lg ${noPointer}`}>
           <Chessboard
             options={{
+              ...(paper && { ...paperBoardSquares, id }),
               position: fen,
               allowDragging: false,
               showAnimations: false,

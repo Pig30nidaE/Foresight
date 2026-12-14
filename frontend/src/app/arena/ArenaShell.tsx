@@ -25,7 +25,12 @@ export function useArenaHref() {
 
 const pages = [["Home", "/"], ["Live", "/live"], ["Schedule", "/schedule"], ["LeaderBoard", "/leaderboard"]] as const;
 
-export default function ArenaShell({ children, subdomain, docsBase }: { children: ReactNode; subdomain: boolean; docsBase: string }) {
+export default function ArenaShell({ children, subdomain, docsBase, chessBase }: {
+  children: ReactNode;
+  subdomain: boolean;
+  docsBase: string;
+  chessBase: string;
+}) {
   const base = subdomain ? "" : "/arena";
   const pathname = usePathname();
   const router = useRouter();
@@ -90,8 +95,8 @@ export default function ArenaShell({ children, subdomain, docsBase }: { children
     }, () => {}); // A newer navigation may cancel this animation.
     return true;
   }, [clearTransition, router]);
-  const chessHome = subdomain ? "https://fsight.app" : "/";
-  const signIn = `${subdomain ? "https://fsight.app" : ""}/api/auth/signin?callbackUrl=%2Fpost-login`;
+  const chessHome = chessBase || "/";
+  const signIn = `${chessBase}/auth/signin`;
   return <ArenaBase.Provider value={base}>
     <ArenaNavigate.Provider value={navigate}>
     <div className={styles.shell} data-arena-home={home}>
@@ -108,7 +113,11 @@ export default function ArenaShell({ children, subdomain, docsBase }: { children
       <footer className={styles.footer}>
         <div className={styles.footerInner}>
           <div><span title="Instagram 준비 중" aria-disabled="true"><Image src="/arena/instagram.svg" alt="Instagram" width={18} height={18} unoptimized /></span><a href="mailto:official@fsight.app">official@fsight.app</a></div>
-          <div><span title="준비 중">이용약관</span><span title="준비 중">개인정보처리방침</span><a href={chessHome}>© 2026 Foresight Chess</a></div>
+          <div>
+            <a href={`${docsBase}/privacy#terms`}>이용약관</a>
+            <a href={`${docsBase}/privacy`}>개인정보처리방침</a>
+            <a href={chessHome}>© 2026 Foresight Chess</a>
+          </div>
         </div>
       </footer>
     </div>

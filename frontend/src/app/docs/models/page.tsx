@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
+import { docs } from "../navigation";
 import ModelExplorer from "./ModelExplorer";
 
 export const metadata: Metadata = {
-  title: "참가 모델",
+  title: docs["/models"].title,
+  description: docs["/models"].description,
   alternates: { canonical: "/models" },
 };
 

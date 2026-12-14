@@ -10,8 +10,10 @@ import { AnalysisQueueProvider } from "@/features/dashboard/contexts/AnalysisQue
 export default function Providers({
   children,
   apiBaseUrl,
+  adminHost,
 }: {
   children: React.ReactNode;
+  adminHost: boolean;
   /** 서버(layout)에서 읽은 API 베이스 — 클라이언트 번들의 localhost fallback 을 덮어씀 */
   apiBaseUrl: string;
 }) {
@@ -31,6 +33,8 @@ export default function Providers({
         },
       })
   );
+
+  if (adminHost) return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
 
   return (
     <SessionProvider>

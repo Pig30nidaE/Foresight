@@ -62,6 +62,12 @@ export function proxy(request: NextRequest) {
   const docsHost = isDocsHost(host);
   const adminHost = isAdminHost(host);
   const chessHost = isChessProductionHost(host);
+  // Keep public pages off the operator origin. Admin APIs enforce their own host and session checks.
+  const adminPage = path === "/admin" || path.startsWith("/admin/");
+  if ((!adminHost && adminPage) || (adminHost && path !== "/" && !adminPage
+    && !path.startsWith("/_next/") && path !== "/foresight.svg" && !/^\/(?:arena|images)\/.+\.(?:svg|webp|png|jpe?g)$/.test(path))) {
+    return new NextResponse(null, { status: 404, headers: { "Cache-Control": "no-store" } });
+  }
   // Rewrites may normalize Host to the internal target. Carry the original
   // routing decision in request headers, overriding any inbound values.
   requestHeaders.set(ARENA_HOST_HEADER, arenaHost ? "1" : "0");
@@ -69,13 +75,17 @@ export function proxy(request: NextRequest) {
   requestHeaders.set(ADMIN_HOST_HEADER, adminHost ? "1" : "0");
   requestHeaders.set(CHESS_HOST_HEADER, chessHost ? "1" : "0");
   const chessArenaPath = path === "/arena" ? "/" : path.slice("/arena".length);
-  const prefixedDocsPath = path === "/docs" ? "/models" : path.slice("/docs".length);
-  const docsPath = isArenaPath(path) && isDocsPage(chessArenaPath) ? chessArenaPath
-    : arenaHost && isDocsPage(path) ? path
-    : (chessHost || arenaHost || docsHost) && isDocsPath(path) && isDocsPage(prefixedDocsPath) ? prefixedDocsPath
-    : null;
+  // /docs is the introduction, but /arena and the Arena host's / stay on Arena.
+  let docsPath: string | null = null;
+  if (isDocsPath(path) && (chessHost || arenaHost || docsHost)) {
+    docsPath = path.slice("/docs".length) || "/";
+  } else if (path.startsWith("/arena/")) {
+    docsPath = chessArenaPath;
+  } else if (arenaHost && path !== "/") {
+    docsPath = path;
+  }
   let response: NextResponse;
-  if (docsPath) {
+  if (docsPath && isDocsPage(docsPath)) {
     const destination = new URL(`${siteBaseForHost(host, "docs")}${docsPath}`, request.url);
     destination.search = request.nextUrl.search;
     response = NextResponse.redirect(destination);
@@ -97,5 +107,6 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!api|_next/static|_next/image|favicon.ico|robots.txt|sitemap.xml).*)", "/api/v1/arena/admin/:path*"],
+  // /api is a Docs article; /api/* remains a separate route namespace.
+  matcher: ["/((?!api/|_next/static|_next/image|favicon.ico|robots.txt|sitemap.xml).*)", "/api/v1/arena/admin/:path*"],
 };

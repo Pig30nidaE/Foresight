@@ -45,6 +45,9 @@ if (lichessClientId) {
   );
 }
 
+// Only the IDs, never the OAuth configuration, cross the sign-in page's server boundary.
+export const signInProviderIds = providers.map(({ id }) => id);
+
 /** 세션 쿠키 최대 수명(초). 기본 30분. */
 const sessionMaxAgeSeconds = Math.max(
   300,

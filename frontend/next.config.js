@@ -35,7 +35,7 @@ const nextConfig = {
         { source: "/", has: arenaHost, destination: "/arena" },
         { source: "/:page(live|schedule|leaderboard|compare)", has: arenaHost, destination: "/arena/:page" },
         { source: "/", has: docsHost, destination: "/docs" },
-        { source: "/:page(models|rules)", has: docsHost, destination: "/docs/:page" },
+        { source: "/:page(guide|models|rules|api|privacy)", has: docsHost, destination: "/docs/:page" },
         { source: "/", has: adminHost, destination: "/admin" },
       ],
       afterFiles: [

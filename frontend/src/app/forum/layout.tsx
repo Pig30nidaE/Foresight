@@ -1,12 +1,9 @@
 import type { ReactNode } from "react";
 
-import CommunityPageHeader from "@/shared/components/layout/CommunityPageHeader";
+import styles from "@/features/community/components/forum-paper.module.css";
 
 export default function ForumLayout({ children }: { children: ReactNode }) {
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6">
-      <CommunityPageHeader variant="forum" />
-      <div className="min-h-[12rem]">{children}</div>
-    </div>
+    <div className={styles.shell}>{children}</div>
   );
 }

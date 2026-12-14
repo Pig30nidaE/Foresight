@@ -1,6 +1,6 @@
 # Foresight 디자인·개발 인수인계
 
-2026-12-13 기준 · 브랜치 `integration/local-design-mvp` · 구현 기준 `2516ce8`
+브랜치 `integration/local-design-mvp`
 
 **복기 화면을 이어 만든다면** [선택 수 시안](../design/figma/chess-review.png)과 [깃털펜 영상](../design/figma/what-foresight.mp4)을 먼저 본다. 실제 앱의 수정 지점은 [GameAnalysisPanel.tsx](../frontend/src/features/dashboard/components/GameAnalysisPanel.tsx)다. Figma의 `Foresight` 표기, 서명 모션과 국면 공유 카드는 아직 이 컴포넌트에 없다.
 
@@ -59,10 +59,17 @@ Figma에서 한글은 Noto Sans KR, 복기 숫자·영문은 Space Grotesk, 홈 
 | 흐름 | 시안에서 정한 동작 | 현재 구현·수정 지점 |
 |---|---|---|
 | [홈](../design/figma/chess-home.png) → [전적](../design/figma/chess-records.png) | 플랫폼과 닉네임으로 검색한다. 종합·래피드·블리츠·불릿·클래시컬 탭에서 레이팅, 오프닝, 진영별 승률과 대국 목록을 본다. | 현재 검색 진입은 [`/game-analysis`](../frontend/src/app/game-analysis/page.tsx)의 Chess.com 폼 → `/dashboard` → 대국 선택이다. 홈은 [ChessClub](../frontend/src/features/foresight-ui/ChessClub.tsx)에서 구성한다. |
+| 로그인 · [데스크톱](../design/figma/chess-login.png) / [모바일](../design/figma/chess-login-mobile.png) | [Figma의 로그인 화면](https://www.figma.com/design/jh3hI1ErdCzGQM7uguMVTW/Foresight?node-id=140-17198)은 공통 메뉴의 Login에서 열고, 홈으로 돌아갈 수 있다. | [`/auth/signin`](../frontend/src/app/auth/signin/page.tsx)에서 Google·Discord·Lichess 계정을 선택한다. [OAuth 설정](forum-setup-checklist.md)이 없는 버튼은 비활성화된다. Compose는 루트 `.env`, 프런트엔드 단독 실행은 `frontend/.env.local`에 설정한다. |
 | [요약](../design/figma/chess-summary.png) ↔ [기보](../design/figma/chess-review.png) | 보드는 그대로 두고 오른쪽만 전환한다. 요약은 양쪽 정확도·등급별 비율과 수·평가 흐름, 기보는 선택 수 카드와 최신 수부터 정렬한 백·흑 두 열이다. | 앱에는 양쪽 정확도, 평가 그래프, 등급 필터, 추천 수순 재생이 있다. 시안의 탭·원형 차트·기보 배열은 현재 패널과 다르다. |
 | [최선 수순](https://www.figma.com/design/jh3hI1ErdCzGQM7uguMVTW/Foresight?node-id=120-21080) | 예: 실전 `5...Bxd1`에서 대안 `5...dxe5 6.Qxg4 Nf6`을 한 반수씩 따라가고 ‘실전으로’ 돌아온다. | 앱은 `fen_before`에서 `top_moves[].pv`를 재생한다. 복귀 시 선택 수의 `fen_after`를 쓴다. 표시 순서를 뒤집어도 실제 `halfmove`와 수순 순서는 유지한다. |
 | [국면 공유](../design/figma/chess-share.png) → [포럼](https://www.figma.com/design/jh3hI1ErdCzGQM7uguMVTW/Foresight?node-id=102-6823) | 보드·선택 수·오프닝·후속 수순·대국 정보가 담긴 카드를 연다. 닫기와 기보 보기는 해당 수로, 다른 동작은 실험 보드 또는 포럼 작성으로 이어진다. | `/forum`과 [커뮤니티 기능](../frontend/src/features/community/)은 존재한다. 이 공유 카드에서 출발하는 연결은 시안이다. |
 | [Lab 퍼즐](https://www.figma.com/design/jh3hI1ErdCzGQM7uguMVTW/Foresight?node-id=98-3010) · [실험 보드](https://www.figma.com/design/jh3hI1ErdCzGQM7uguMVTW/Foresight?node-id=99-4144) · [오프닝](https://www.figma.com/design/jh3hI1ErdCzGQM7uguMVTW/Foresight?node-id=100-5099) · [레슨](https://www.figma.com/design/jh3hI1ErdCzGQM7uguMVTW/Foresight?node-id=101-6229) | 실전 국면에서 힌트·재시도·풀이, 변화도 비교, 후보별 표본과 단계별 레슨으로 이어진다. | Figma 프로토타입이다. 기존 `/opening-tier`나 `/design` 예시 화면을 이 흐름의 구현 완료로 보지 않는다. |
+
+### 글·문서·운영 화면
+
+- **[포럼](https://www.figma.com/design/jh3hI1ErdCzGQM7uguMVTW/Foresight?node-id=156-16344)** — `/forum`에서 제목, 글쓴이, 본문, 근거 국면 순으로 읽을 수 있게 한다. 소제목과 인용은 본문 안에서 구분하고, 수순과 도판이 문단을 가리지 않게 한다. 목록과 읽기 화면에 편집 도구를 늘어놓지 않는다.
+- **[Docs](https://www.figma.com/design/jh3hI1ErdCzGQM7uguMVTW/Foresight?node-id=156-16345)** — [MediaWiki Vector](https://www.mediawiki.org/wiki/Skin:Vector/2022/Design_documentation)처럼 문서 이동과 글 안의 목차를 구분하고 [Stripe API](https://docs.stripe.com/api)처럼 요청과 예시를 붙여 둔다. `docs.localhost:3000`의 `/`, `/guide`, `/models`, `/rules`, `/api`, `/privacy`는 일반 로컬 주소에서 `/docs`를 앞에 붙이면 된다. `/api`는 문서, `/api/v1/`은 실제 요청 경로다.
+- **[Console](https://www.figma.com/design/jh3hI1ErdCzGQM7uguMVTW/Foresight?node-id=156-16346)** — [GitHub Actions](https://docs.github.com/actions/managing-workflow-runs/viewing-workflow-run-history)의 실행 이력과 [Vercel](https://vercel.com/docs/deployments/managing-deployments)의 상태 필터를 참고했다. 상태는 목록에서 비교하고 상세 설정은 선택한 항목에서 다룬다. 운영자 화면은 공개 사이트와 프로토타입 메뉴에서 연결하지 않는다.
 
 ### 선택 수 강조: What foresight!
 
@@ -100,6 +107,8 @@ Figma에서 한글은 Noto Sans KR, 복기 숫자·영문은 Space Grotesk, 홈 
 - **비용과 복구:** 실제 대국·비교는 과금될 수 있다. 제공자 키는 서버에만 둔다. 대기·진행 경기가 없는 상태에서만 키를 바꾸거나 워커를 재시작한다. 재시작 시 진행 중이던 경기는 중복 호출을 피하려고 `interrupted`로 마감한다. [대국 규칙과 제공자 설정](../README.md#ai-체스-대국-로컬)을 참고한다.
 
 ## 이어서 작업할 때 확인할 것
+
+Figma에 접속할 수 없으면 [포럼 목록](../design/figma/chess-forum.png) → [원고 작성](../design/figma/chess-forum-compose.png) → [기보가 있는 본문](../design/figma/chess-forum-article.png), [Docs 첫 화면](../design/figma/arena-docs.png), [운영 개요](../design/figma/arena-console.png)를 참고한다. 시안의 대국과 일정은 예시다.
 
 1. **기본 구동:** `docker compose ps`, `curl -fsS http://localhost:8000/health`로 서비스와 API를 확인한다. [홈](http://localhost:3000/), [복기 진입](http://localhost:3000/game-analysis), [Live](http://localhost:3000/arena/live), [모델 문서](http://docs.localhost:3000/models)를 연다. 키 없이 화면만 확인할 때는 대국을 만들 필요가 없다.
 2. **복기 변경:** 요약 ↔ 기보, 선택 수 변경, 추천 수순 진입·복귀에서 보드와 선택 행이 일치하는지 본다. 서명 구현 시 위의 표시·미표시 조건과 정적 공유 카드, 동작 줄이기도 확인한다.

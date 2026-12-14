@@ -15,9 +15,12 @@ type Props = {
   onError?: (msg: string) => void;
   className?: string;
   label?: string;
+  onUnavailable?: () => void;
+  onUploadChange?: (active: boolean) => void;
+  disabled?: boolean;
 };
 
-export default function ForumImageUploadButton({ onUploaded, onError, className, label }: Props) {
+export default function ForumImageUploadButton({ onUploaded, onError, className, label, onUnavailable, onUploadChange, disabled }: Props) {
   const { t } = useTranslation();
   const inputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
@@ -32,6 +35,8 @@ export default function ForumImageUploadButton({ onUploaded, onError, className,
       return;
     }
     setUploading(true);
+    onUploadChange?.(true);
+    onError?.("");
     try {
       const token = await getBackendJwt();
       if (!token) throw new Error("No token");
@@ -41,7 +46,7 @@ export default function ForumImageUploadButton({ onUploaded, onError, className,
       onError?.(t("forum.image.uploadFailed"));
     } finally {
       setUploading(false);
-      if (inputRef.current) inputRef.current.value = "";
+      onUploadChange?.(false);
     }
   };
 
@@ -54,13 +59,17 @@ export default function ForumImageUploadButton({ onUploaded, onError, className,
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
+          e.target.value = "";
           if (f) void handleFile(f);
         }}
       />
       <button
         type="button"
-        disabled={uploading}
-        onClick={() => inputRef.current?.click()}
+        disabled={disabled || uploading}
+        onClick={() => {
+          if (onUnavailable) onUnavailable();
+          else inputRef.current?.click();
+        }}
         className={
           className ??
           "font-pixel pixel-btn inline-flex items-center gap-1.5 px-3 py-2 text-xs bg-chess-surface/70 text-chess-primary hover:bg-chess-elevated/60 disabled:opacity-50"

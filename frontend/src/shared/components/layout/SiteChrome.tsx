@@ -13,6 +13,7 @@ export default function SiteChrome({ children, arenaHost, docsHost, adminHost, c
   chessProductionHost: boolean;
 }) {
   const pathname = usePathname();
+  if (pathname === "/auth/signin") return children;
   if (arenaHost || docsHost || adminHost || isArenaPath(pathname) || isDocsPath(pathname) || pathname === "/admin" || pathname.startsWith("/admin/")) return children;
   return <>
     <Navbar chessProductionHost={chessProductionHost} />
