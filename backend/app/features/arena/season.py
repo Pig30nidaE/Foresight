@@ -1,20 +1,22 @@
 """Round-robin seasons backed by ordinary arena matches and events."""
 
+import asyncio
+from time import monotonic
 from typing import Annotated, Literal
 from uuid import UUID
 
 import chess
 import sqlalchemy as sa
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from . import opening_pool, store
-from .play import Benchmark, DEFAULT_VARIANT, MAX_CALLS
+from .play import Benchmark, DEFAULT_VARIANT, MAX_CALLS, play
+from .provider_policy import Effort
 from .worker import MAX_MATCH_CONCURRENCY, match_concurrency
 
 
-# Each seat is a model, not a gateway. A second registration of the same
-# model can change how it is billed, but must never fill a second seat.
+# Initial selections only. A team may use any enabled registration.
 ROSTER = {
     "claude-sonnet-5-5": ("Claude Sonnet 5.5", ("anthropic", "baze")),
     "claude-opus-5-5": ("Claude Opus 5.5", ("anthropic", "baze")),
@@ -32,11 +34,28 @@ def roster(models) -> list[dict]:
             for model_id, (name, providers) in ROSTER.items()]
 
 
-class SeasonRequest(BaseModel):
+ModelId = Annotated[str, Field(min_length=1, max_length=100)]
+
+
+class Selection(BaseModel):
     model_config = {"extra": "forbid"}
 
+    models: list[ModelId] = Field(min_length=1, max_length=len(ROSTER))
+    reasoning_efforts: dict[ModelId, Effort] = Field(default_factory=dict, max_length=len(ROSTER))
+
+    @model_validator(mode="after")
+    def selected_models(self):
+        ids = set(self.models)
+        if len(self.models) != len(ids):
+            raise ValueError("Choose each model only once")
+        if not self.reasoning_efforts.keys() <= ids:
+            raise ValueError("Reasoning levels must belong to selected models")
+        return self
+
+
+class SeasonRequest(Selection):
     name: str = Field(min_length=1, max_length=60)
-    models: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(min_length=len(ROSTER), max_length=len(ROSTER))
+    models: list[ModelId] = Field(min_length=len(ROSTER), max_length=len(ROSTER))
     legs: Literal[1, 2] = 1
     concurrency: int = Field(default_factory=match_concurrency, ge=1, le=MAX_MATCH_CONCURRENCY)
     engine: bool = True
@@ -48,12 +67,31 @@ class SeasonRequest(BaseModel):
     def trim_name(cls, value):
         return value.strip() if isinstance(value, str) else value
 
-    @field_validator("models")
-    @classmethod
-    def unique_models(cls, value):
-        if len(value) != len(set(value)):
-            raise ValueError("Choose each model only once")
-        return value
+
+async def verify_model(model: dict) -> dict:
+    """One real turn, without saving a match, summaries, or provider output."""
+    result = {"id": model["id"], "move": None, "error": None}
+
+    async def record(kind, ply, data):
+        if kind == "attempt":
+            result["error"] = data["error"]
+
+    def accepted(ply, board, move):
+        result["move"] = move.uci()
+
+    started = monotonic()
+    try:
+        # Leave time for the same-origin proxy to return a per-model result.
+        async with asyncio.timeout(25):
+            outcome = await play(model["id"], model["id"], None, [], 1, record, accepted,
+                                 model_settings={"white": model, "black": model},
+                                 position_only=True, copy_before=False)
+        if result["move"] is None and not result["error"]:
+            result["error"] = outcome["reason"]
+    except TimeoutError:
+        result["error"] = "provider_timeout"
+    result["latency_ms"] = round((monotonic() - started) * 1000)
+    return result
 
 
 def build_games(body: SeasonRequest) -> list[dict]:
@@ -63,6 +101,7 @@ def build_games(body: SeasonRequest) -> list[dict]:
     # one empty seat so every model gets either two or three games as white.
     color_cycle = len(players) + 1
     rounds = len(players) - 1
+    concurrency = min(body.concurrency, rounds * (len(players) // 2) * body.legs)
     first_leg = []
     for round_index in range(rounds):
         for index in range(len(players) // 2):
@@ -74,7 +113,7 @@ def build_games(body: SeasonRequest) -> list[dict]:
                               "moves": moves, "opening_draw": opening, "max_calls": body.max_calls,
                               "prompt_variant": DEFAULT_VARIANT,
                               "season": {"name": body.name, "round": round_index + 1,
-                                         "concurrency": body.concurrency, "legs": body.legs}})
+                                         "concurrency": concurrency, "legs": body.legs}})
         players = [players[0], players[-1], *players[1:-1]]
     if body.legs == 1:
         return first_leg
@@ -130,6 +169,8 @@ async def get_season(conn: AsyncConnection, key: UUID) -> dict | None:
         .order_by(e.c.seq.desc()).limit(1).scalar_subquery())
     query = (sa.select(m.c.id, m.c.created_at, m.c.status, config["season"].label("season"),
                        config["white"].as_string().label("white"), config["black"].as_string().label("black"),
+                       config["model_settings"]["white"]["reasoning_effort"].as_string().label("white_effort"),
+                       config["model_settings"]["black"]["reasoning_effort"].as_string().label("black_effort"),
                        config["max_calls"].as_integer().label("max_calls"), engine.label("engine"),
                        config["settings"]["benchmark"].as_string().label("benchmark"),
                        config["opening_draw"]["line"].label("opening"), finished.label("finished"),
@@ -143,9 +184,10 @@ async def get_season(conn: AsyncConnection, key: UUID) -> dict | None:
     games = []
     for row in rows:
         white, black = row.white, row.black
-        for model in (white, black):
+        for model, effort in ((white, row.white_effort), (black, row.black_effort)):
             if model not in standings:
-                standings[model] = {"model": model, "played": 0, "wins": 0, "draws": 0, "losses": 0, "points": 0}
+                standings[model] = {"model": model, "reasoning_effort": effort, "played": 0,
+                                    "wins": 0, "draws": 0, "losses": 0, "points": 0}
         outcome = row.finished or {}
         result = outcome.get("result")
         if row.status == "completed" and outcome.get("status") == "completed" and result in ("1-0", "0-1", "1/2-1/2"):

@@ -46,7 +46,9 @@ def test_paid_creation_is_opt_in_and_origin_checked(monkeypatch):
     async def scenario():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=arena_app()), base_url="http://localhost:8000") as client:
             assert (await client.post("/matches", json={})).status_code == 403
+            assert (await client.post("/seasons/verify", json={})).status_code == 403
             monkeypatch.setenv("ARENA_LOCAL_CONTROL", "1")
+            assert (await client.post("/seasons/verify", headers={"Origin": "https://foreign.example"}, json={})).status_code == 403
             assert (await client.post("/matches", headers={"Origin": "https://foreign.example"}, json={})).status_code == 403
             assert (await client.post("/matches", headers={"Host": "foreign.example"}, json={})).status_code == 403
             assert (await client.post("/matches", content="{}", headers={"content-type": "text/plain"})).status_code == 415
@@ -252,7 +254,7 @@ def test_reconnect_is_read_only_and_restart_never_replays_paid_turn(monkeypatch)
                 assert [s["api_model_id"] for s in seats] == roster
                 assert seats[0]["ids"] == [roster[0], "second-sonnet"]
                 for changes in ({"models": roster[:-1]}, {"concurrency": 3}, {"models": roster[:-1] + ["unknown"]},
-                                {"models": roster[:-1] + ["gpt-6-luna"]}, {"models": roster[:-1] + ["second-sonnet"]}):
+                                {"models": roster[:-1] + ["second-sonnet"]}):
                     assert (await client.post("/seasons", json=body | changes)).status_code == 422
                 assert (await client.get("/seasons")).json()["seasons"] == []
                 created = await client.post("/seasons", json=body)
@@ -293,11 +295,10 @@ def test_reconnect_is_read_only_and_restart_never_replays_paid_turn(monkeypatch)
                 path = "/seasons/" + league.json()["id"]
                 assert (await client.post(path + "/cancel", json={})).json() == {"cancelled": 15}
 
-                # The six-board default spans rounds 1 and 2, but cannot start
-                # round 3 while any board from round 1 is still in play.
+                # A smaller explicit window still limits the number of overlapping rounds.
                 monkeypatch.delenv("ARENA_MATCH_CONCURRENCY")
-                assert (await client.get("/config")).json()["match_concurrency"] == 6
-                league = await client.post("/seasons", json={"name": "Six boards", "models": six, "max_calls": 4})
+                league = await client.post("/seasons", json={"name": "Six boards", "models": six,
+                                                              "max_calls": 4, "concurrency": 6})
                 assert league.status_code == 201, league.text
                 path = "/seasons/" + league.json()["id"]
                 async with db.begin() as conn:
@@ -315,6 +316,55 @@ def test_reconnect_is_read_only_and_restart_never_replays_paid_turn(monkeypatch)
                         await store.cancel_match(conn, board.id)
                     assert (await worker.claim(conn)).config["season"]["round"] == 3
                 assert (await client.post(path + "/cancel", json={})).json() == {"cancelled": 11}
+
+                chosen = [*roster[:-1], "gpt-6-luna"]
+                levels = {chosen[0]: "high", chosen[-1]: "low"}
+                selection = {"models": chosen, "reasoning_efforts": levels}
+                original = (await client.get("/config")).json()["models"]
+                for legs, total in ((1, 15), (2, 30)):
+                    league = await client.post("/seasons", json=selection | {"name": "Open", "max_calls": 4, "legs": legs})
+                    assert league.status_code == 201, league.text
+                    path = "/seasons/" + league.json()["id"]
+                    async with db.begin() as conn:
+                        games = [(await worker.claim(conn)).config for _ in range(total)]
+                        assert await worker.claim(conn) is None
+                    for game in games:
+                        for model in game["model_settings"].values():
+                            assert model["id"] in chosen
+                            assert model["reasoning_effort"] == levels.get(model["id"], "medium")
+                    state = (await client.get(path)).json()
+                    assert state["concurrency"] == total
+                    assert all(row["status"] == "running" for row in state["matches"])
+                    assert {r["model"]: r["reasoning_effort"] for r in state["standings"]} == {
+                        key: levels.get(key, "medium") for key in chosen}
+                    assert (await client.post(path + "/cancel", json={})).json() == {"cancelled": total}
+
+                checks = []
+                async def probe(model, prompt, summary, *, configuration, total_timeout):
+                    checks.append((model, configuration["reasoning_effort"]))
+                    await summary("not exposed")
+                    if model == chosen[0]:
+                        raise providers.ProviderInterrupted("provider_auth")
+                    if model == chosen[1]:
+                        return providers.ProviderResult("illegal response", 2, {}, model)
+                    if model == chosen[2]:
+                        raise TimeoutError
+                    return providers.ProviderResult("e2e4", 2, {}, model)
+
+                before = (await client.get("/matches")).json()
+                with monkeypatch.context() as patch:
+                    patch.setattr(providers, "request_move", probe)
+                    for invalid in ({"models": []}, {"models": [chosen[0], "second-sonnet"]},
+                                    {"models": ["unknown"]}, {"models": ["gateway"], "reasoning_efforts": {"gateway": "high"}}):
+                        assert (await client.post("/seasons/verify", json=invalid)).status_code == 422
+                    assert not checks
+                    verified = await client.post("/seasons/verify", json=selection)
+                assert verified.status_code == 200 and "not exposed" not in verified.text
+                assert sorted(checks) == sorted((key, levels.get(key, "medium")) for key in chosen)
+                assert [r["error"] for r in verified.json()] == ["provider_auth", "format", "provider_timeout", None, None, None]
+                assert [r["move"] for r in verified.json()] == [None] * 3 + ["e2e4"] * 3
+                assert (await client.get("/matches")).json() == before
+                assert (await client.get("/config")).json()["models"] == original
 
                 # Isolate deterministic, tied timestamps and multiple finished events.
                 ids = [UUID(int=i) for i in (1, 2, 3, 4)]

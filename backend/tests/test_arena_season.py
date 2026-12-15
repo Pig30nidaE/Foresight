@@ -61,7 +61,8 @@ def test_round_robin_schedule(monkeypatch, legs):
 @pytest.mark.parametrize("changes", [
     {"name": "  "}, {"name": "x" * 61}, {"models": list("abcdee")},
     {"models": list("abcde")}, {"models": list("abcdefg")},
-    {"models": [*list("abcde"), ""]}, {"concurrency": 0}, {"concurrency": 7},
+    {"models": [*list("abcde"), ""]}, {"concurrency": 0}, {"concurrency": 31},
+    {"reasoning_efforts": {"unselected": "low"}}, {"reasoning_efforts": {"gpt-6.1-terra": "max"}},
     {"legs": 3}, {"max_calls": 0}, {"max_calls": 201}, {"extra": True},
 ])
 def test_request_validation(changes):

@@ -9,7 +9,7 @@ export type ModelRegistrationInput = Omit<RuntimeModel, "id" | "provider"> & { p
 export type ModelRuntimeInput = { reasoning_effort: ReasoningEffort; active: boolean };
 type TokenCounts = { input_tokens: number; output_tokens: number };
 export type ArenaConfig = {
-  models: RegisteredModel[];
+  models: (RegisteredModel & { effort_options: ReasoningEffort[] })[];
   season_roster: { name: string; api_model_id: string; ids: string[] }[];
   start_allowed: boolean; max_calls: number; match_concurrency: number;
   settings: { time_control: TimeControl; prompt_variant: PromptVariant; token_reference: TokenCounts };
@@ -27,15 +27,17 @@ export type OpeningDraw = OpeningLabel & { rank: number; games: number; since: s
 export type ArenaEvent = { seq: number; type: string; ply: number; data: Record<string, unknown>; at: string; opening?: OpeningLabel };
 export type Adjudication = { win_permille: number; consecutive_plies: number } & ({ rule: "stockfish-wdl-v1" } | { rule: "stockfish-decisive-v2"; min_board_ply: number; min_cp: number; min_material: number; max_mate: number });
 export type Match = { id: string; white: string; black: string; model_settings?: { white: RuntimeModel; black: RuntimeModel }; start_fen: string; moves: string[]; opening_draw?: OpeningDraw; opening_positions?: (OpeningLabel | null)[]; max_calls: number; settings?: { review?: { engine: string } | null; adjudication?: Adjudication; benchmark?: Benchmark; prompt_variant?: PromptVariant; public_analysis?: boolean; time_control?: TimeControl | null; token_reference?: TokenCounts; token_budget?: TokenCounts }; status: string; events: ArenaEvent[]; season?: { id: string; name: string; round: number } };
-export type SeasonInput = { name: string; models: string[]; legs: 1 | 2; concurrency: number; engine: boolean; max_calls: number; benchmark: Benchmark };
+export type SeasonSelection = { models: string[]; reasoning_efforts: Record<string, ReasoningEffort> };
+export type SeasonCheck = { id: string; move: string | null; error: string | null; latency_ms: number };
+export type SeasonInput = SeasonSelection & { name: string; legs: 1 | 2; concurrency: number; engine: boolean; max_calls: number; benchmark: Benchmark };
 export type SeasonMatch = {
   id: string; round: number; white: string; black: string; status: "queued" | "running" | "completed" | "limit" | "interrupted";
   result: string | null; reason: string | null; opening: OpeningLabel; fen: string | null; last_move: string | null;
   evaluation: Pick<Review, "stage" | "cp" | "mate" | "wdl"> | { stage: "opening" } | { stage: "error" } | null;
 };
-export type Season = Omit<SeasonInput, "models"> & {
+export type Season = Omit<SeasonInput, keyof SeasonSelection> & {
   id: string; created_at: string; matches: SeasonMatch[];
-  standings: { model: string; played: number; wins: number; draws: number; losses: number; points: number }[];
+  standings: { model: string; reasoning_effort: ReasoningEffort | null; played: number; wins: number; draws: number; losses: number; points: number }[];
 };
 export type SeasonList = {
   seasons: { id: string; name: string; created_at: string; total: number; finished: number; running: number; queued: number }[];

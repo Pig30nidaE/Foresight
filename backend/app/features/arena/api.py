@@ -14,11 +14,12 @@ from pydantic import Field, model_validator
 
 from app.db import session
 from app.shared.services import opening_db
-from . import management, registry, season, store
+from . import management, providers, registry, season, store
 from .comparison import Opening, StudyRequest, build_games, summarize
 from .opening_pool import OpeningPoolUnavailable, draw_opening
 from .play import Benchmark, DEFAULT_VARIANT, MAX_CALLS, MATCH_SETTINGS, PromptVariant, public_analysis_requested
 from .provider_catalog import ProviderCatalogError, discover_models, provider_catalog
+from .provider_policy import EFFORTS, baze_adapter
 from .review import REVIEW_SETTINGS
 from .worker import match_concurrency
 
@@ -78,10 +79,21 @@ def _db():
     return session.engine
 
 
+def _efforts(model):
+    # Generic BAZE chat has no effort argument. Its native adapters do.
+    if model["provider"] == "baze" and baze_adapter(model["api_model_id"]) == "baze":
+        return ()
+    if model["provider"] == "nvidia":
+        return ("medium", "high")
+    return EFFORTS
+
+
 @router.get("/config")
 async def config(request: Request):
     async with _db().connect() as conn:
         models = await registry.model_catalog(conn)
+    for model in models:
+        model["effort_options"] = _efforts(model)
     return {"models": models, "season_roster": season.roster(models),
             "start_allowed": _can_start(request), "max_calls": MAX_CALLS,
             "settings": MATCH_SETTINGS, "review": REVIEW_SETTINGS, "match_concurrency": match_concurrency()}
@@ -208,31 +220,37 @@ async def update_schedule(key: UUID, body: management.ScheduleInput):
     return row
 
 
-async def _enqueue(configs, *, benchmark: Benchmark, mode=None, engine: bool = True):
-    participants = {game[side] for game in configs for side in ("white", "black")}
+async def _participants(conn, ids, selection: season.Selection | None = None):
+    query = (sa.select(registry.registry).where(registry.registry.c.id.in_(ids))
+             .order_by(registry.registry.c.id).with_for_update(read=True))
+    catalog = {}
+    for row in (await conn.execute(query)).mappings():
+        if selection and (effort := selection.reasoning_efforts.get(row["id"])):
+            if effort not in _efforts(row):
+                raise HTTPException(422, "이 모델에서 지원하지 않는 추론 수준입니다.")
+            row = {**row, "reasoning_effort": effort}
+        model = registry.effective(row)
+        if not model["enabled"]:
+            raise HTTPException(409, model["reason"])
+        catalog[model["id"]] = {key: model[key] for key in
+                                ("id", "provider", "api_model_id", "reasoning_effort")}
+    if len(catalog) != len(ids):
+        raise HTTPException(422, "등록되지 않은 모델입니다.")
+    if selection and len({m["api_model_id"] for m in catalog.values()}) != len(catalog):
+        raise HTTPException(422, "같은 모델을 다른 제공자로 중복 선택할 수 없습니다.")
+    return catalog
+
+
+async def _enqueue(configs, *, benchmark: Benchmark, mode=None, selection: season.SeasonRequest | None = None):
+    ids = {game[side] for game in configs for side in ("white", "black")}
     async with _db().begin() as conn:
-        query = (sa.select(registry.registry)
-                 .where(registry.registry.c.id.in_(participants))
-                 .order_by(registry.registry.c.id).with_for_update(read=True))
-        catalog = {}
-        for row in (await conn.execute(query)).mappings():
-            model = registry.effective(row)
-            if not model["enabled"]:
-                raise HTTPException(409, model["reason"])
-            catalog[model["id"]] = {key: model[key] for key in
-                                    ("id", "provider", "api_model_id", "reasoning_effort")}
-        if len(catalog) != len(participants):
-            raise HTTPException(422, "등록되지 않은 모델입니다.")
-        if mode == "season":
-            for seat in season.roster(catalog.values()):
-                if not seat["ids"]:
-                    raise HTTPException(422, f"시즌 참가 모델 {seat['name']}을 선택하세요.")
+        catalog = await _participants(conn, ids, selection)
         for game in configs:
             snapshots = {side: catalog[game[side]] for side in ("white", "black")}
             variant = game.pop("prompt_variant")
             game.update(start_fen=game.get("start_fen") or chess.STARTING_FEN,
                         settings={**MATCH_SETTINGS, "max_calls": game["max_calls"],
-                                  "review": REVIEW_SETTINGS if engine else None,
+                                  "review": REVIEW_SETTINGS if not selection or selection.engine else None,
                                   "benchmark": benchmark, "prompt_variant": variant,
                                   "public_analysis": public_analysis_requested(variant, snapshots),
                                   "time_control": MATCH_SETTINGS["time_control"] if benchmark == "timed" else None},
@@ -302,7 +320,15 @@ async def create_season(body: season.SeasonRequest):
         games = await asyncio.to_thread(season.build_games, body)
     except OpeningPoolUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
-    return await _enqueue(games, benchmark=body.benchmark, mode="season", engine=body.engine)
+    return await _enqueue(games, benchmark=body.benchmark, mode="season", selection=body)
+
+
+@router.post("/seasons/verify", dependencies=[Depends(_creation)])
+async def verify_season(body: season.Selection):
+    async with _db().begin() as conn:
+        catalog = await _participants(conn, body.models, body)
+    async with providers.worker_session():
+        return await asyncio.gather(*(season.verify_model(catalog[key]) for key in body.models))
 
 
 @router.get("/seasons")

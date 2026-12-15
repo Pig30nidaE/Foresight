@@ -45,7 +45,10 @@ function Standings({ rows }: { rows: Season["standings"] }) {
     <table aria-label="시즌 순위">
       <thead><tr><th scope="col">순위</th><th scope="col">팀 (모델)</th><th scope="col">승</th><th scope="col">무</th><th scope="col">패</th><th scope="col">승점</th></tr></thead>
       <tbody>{rows.map(row => <tr key={row.model}>
-        <td>{ranked ? rows.findIndex(other => other.points === row.points) + 1 : "–"}</td><th scope="row"><Player name={row.model} /></th>
+        <td>{ranked ? rows.findIndex(other => other.points === row.points) + 1 : "–"}</td><th scope="row">
+          <Player name={row.model} />
+          {row.reasoning_effort && <small>추론 {row.reasoning_effort}</small>}
+        </th>
         <td>{row.wins}</td><td>{row.draws}</td><td>{row.losses}</td><td>{row.points}</td>
       </tr>)}</tbody>
     </table>

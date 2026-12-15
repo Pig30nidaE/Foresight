@@ -1,8 +1,9 @@
 import api from "@/shared/lib/api";
-import type { ArenaConfig, Benchmark, Match, PromptVariant, SeasonInput, Study, StudyMode } from "./types";
+import type { ArenaConfig, Benchmark, Match, PromptVariant, SeasonCheck, SeasonInput, SeasonSelection, Study, StudyMode } from "./types";
 
 export const getArenaConfig = () => api.get<ArenaConfig>("/arena/config");
 export const createSeason = (input: SeasonInput) => api.post<{ id: string }>("/arena/seasons", input);
+export const verifySeason = (input: SeasonSelection) => api.post<SeasonCheck[]>("/arena/seasons/verify", input);
 export const cancelSeason = (id: string) => api.post<{ cancelled: number }>(`/arena/seasons/${encodeURIComponent(id)}/cancel`, {});
 export const getMatch = (id: string) => api.get<Match>(`/arena/matches/${encodeURIComponent(id)}`);
 export const matchStreamUrl = (id: string, after: number) => `${String(api.defaults.baseURL || "").replace(/\/+$/, "")}/arena/matches/${encodeURIComponent(id)}/stream?after=${after}`;
