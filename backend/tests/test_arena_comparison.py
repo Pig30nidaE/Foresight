@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.features.arena.comparison import StudyRequest, build_games, summarize
-from app.features.arena import comparison, opening_pool
+from app.features.arena import opening_pool
 from app.features.arena.opening_pool import popular_top30
 
 
@@ -113,21 +113,33 @@ def test_pool_deduplicates_repeated_bucket_position(monkeypatch, tmp_path):
     assert popular_top30() == expected
 
 
+def test_each_rank_has_playable_eco_continuations():
+    for opening in popular_top30():
+        root = opening["moves"]
+        lines = opening["lines"]
+        assert len(lines) >= 2, opening["name"]
+        for line in lines:
+            board = chess.Board()
+            moves = [board.push_san(san).uci() for san in line["san"]]
+            assert moves[:len(root)] == root and len(moves) > len(root)
+            assert not board.is_game_over(claim_draw=True)
+
+
 def test_popular_study_draws_once_and_shares_opening(monkeypatch):
     pool = popular_top30()
-    draws = []
-    def choose(options):
-        draws.append(options)
-        return options[29]
-    monkeypatch.setattr(comparison.random, "choice", choose)
+    choices = iter([29, 0])
+    monkeypatch.setattr(opening_pool.random, "choice", lambda options: options[next(choices)])
     games = build_games(StudyRequest(white="a", black="b", mode="paired",
                                      opening_source="popular_top30", max_calls=5))
-    assert len(draws) == 1 and draws[0] == pool
+    line = pool[29]["lines"][0]
+    board = chess.Board()
+    expected = [board.push_san(san).uci() for san in line["san"]]
     assert [(g["white"], g["black"]) for g in games] == [("a", "b"), ("b", "a")]
     assert games[0]["start_fen"] == games[1]["start_fen"] == chess.STARTING_FEN
-    assert games[0]["moves"] == games[1]["moves"] == pool[29]["moves"]
-    assert games[0]["opening_draw"] == games[1]["opening_draw"] == {
-        key: pool[29][key] for key in ("name", "eco", "games", "rank", "since", "until")}
+    assert games[0]["moves"] == games[1]["moves"] == expected
+    assert games[0]["opening_draw"] == games[1]["opening_draw"]
+    assert games[0]["opening_draw"]["name"] == pool[29]["name"]
+    assert games[0]["opening_draw"]["line"] == {"name": line["name"], "eco": line["eco"]}
 
 
 @pytest.mark.parametrize("extra", [

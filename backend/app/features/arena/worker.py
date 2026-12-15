@@ -91,6 +91,7 @@ async def execute(conn, key, game, ownership=None):
                                  game["max_calls"], emit, on_move,
                                  time_control=settings.get("time_control"), model_settings=game.get("model_settings"),
                                  position_only=settings.get("position_only", False),
+                                 auto_opening="line" in game.get("opening_draw", {}),
                                  prompt_variant=settings.get("prompt_variant", DEFAULT_VARIANT))
         finally:
             queue.put_nowait(None)

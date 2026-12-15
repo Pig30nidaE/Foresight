@@ -77,6 +77,11 @@ def test_popular_study_reports_unavailable_pool(monkeypatch, tmp_path):
                 "opening_source": "popular_top30", "max_calls": 2})
             assert response.status_code == 503
             assert "opening pool unavailable" in response.json()["detail"]
+            single = await client.post("/matches", json={"opening_source": "popular_top30"})
+            assert single.status_code == 503
+            for manual in ({"moves": []}, {"start_fen": api.chess.STARTING_FEN}):
+                conflict = await client.post("/matches", json={"opening_source": "popular_top30", **manual})
+                assert conflict.status_code == 422
 
     asyncio.run(scenario())
 
@@ -187,7 +192,7 @@ def test_reconnect_is_read_only_and_restart_never_replays_paid_turn(monkeypatch)
                 assert all(g["settings"]["time_control"] == {"initial_ms": 1_800_000, "increment_ms": 0} for g in games)
                 assert games[0]["moves"] == games[1]["moves"]
                 assert games[0]["opening_draw"] == games[1]["opening_draw"]
-                assert set(games[0]["opening_draw"]) == {"name", "eco", "games", "rank", "since", "until"}
+                assert games[0]["opening_draw"]["line"]["name"]
                 assert calls == ["gpt-6-luna"]
 
                 strength = await client.post("/studies", json={
@@ -203,6 +208,9 @@ def test_reconnect_is_read_only_and_restart_never_replays_paid_turn(monkeypatch)
                     assert g["max_calls"] == 1 and g["moves"] == ["e2e4"]
                 unclocked = await client.post("/matches", json={"benchmark": "strength", "prompt_variant": "san"})
                 snapshot = (await client.get("/matches/" + unclocked.json()["id"])).json()
+                assert snapshot["start_fen"] == api.chess.STARTING_FEN
+                assert snapshot["opening_draw"]["line"]["eco"] and snapshot["moves"]
+                assert snapshot["events"] == []
                 assert snapshot["settings"]["time_control"] is None
                 assert snapshot["settings"]["benchmark"] == "strength"
                 rows = (await client.get("/matches?active=true")).json()["matches"]

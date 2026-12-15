@@ -46,6 +46,23 @@ test("opening follows the viewed position, retains the last known variation and 
   assert.equal(game.openings[11].eco, "B90");
 });
 
+test("streamed opening starts on the full board, hides future plies and hands off once", () => {
+  const opening = ["e2e4", "c7c5", "g1f3", "d7d6"];
+  const draw = { name: "Sicilian Defense", eco: "B20", line: { name: "Modern Variations", eco: "B50" } };
+  const labels = [null, null, { name: draw.name, eco: draw.eco }];
+  const initial = replayGame(DEFAULT_POSITION, opening, [], labels, draw);
+  assert.deepEqual(initial.positions, [DEFAULT_POSITION]);
+  assert.deepEqual(initial.rows, []);
+  const partial = replayGame(DEFAULT_POSITION, opening, [], labels, draw, 3);
+  assert.deepEqual(partial.moves.map(move => move.san), ["e4", "c5", "Nf3"]);
+  assert.equal(partial.openings.at(-1).eco, "B20");
+  const game = replayGame(DEFAULT_POSITION, opening, [accepted("d2d4", 1)], labels, draw, 4);
+  assert.equal(game.openings.at(-1).eco, "B50");
+  assert.deepEqual(game.moves.map(move => move.ply), [null, null, null, null, 1]);
+  assert.equal(game.rows[0].white.san, "d4");
+  assert.equal(game.rows[0].number, 3);
+});
+
 test("move times use the actor's charged time and distinguish forced, missing and preset moves", () => {
   const game = replayGame(DEFAULT_POSITION, ["e2e4"], [
     { ply: 1, data: { uci: "c7c5", provider_ms: 3343, move_ms: 16500 } },

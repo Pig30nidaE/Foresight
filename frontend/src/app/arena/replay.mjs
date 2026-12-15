@@ -4,7 +4,7 @@ const material = { p: 1, n: 3, b: 3, r: 5, q: 9 };
 const captureOrder = "pnbrq";
 const byCaptureOrder = (a, b) => captureOrder.indexOf(a) - captureOrder.indexOf(b);
 
-export function replayGame(startFen, opening, events, labels = [], draw) {
+export function replayGame(startFen, opening, events, labels = [], draw, openingPly = 0) {
   const game = new Chess(startFen);
   const moves = [];
   const positions = [game.fen()];
@@ -28,8 +28,10 @@ export function replayGame(startFen, opening, events, labels = [], draw) {
     positions.push(game.fen());
     openings.push(label ?? openings.at(-1));
   }
-  for (const uci of opening) play(uci, null, labels[openings.length]);
-  if (draw) openings[opening.length] = draw;
+  // Legacy and manually entered moves are starting history, not streamed book moves.
+  const count = draw?.line ? openingPly : opening.length;
+  for (let i = 0; i < count; i++) play(opening[i], null, labels[i + 1]);
+  if (draw && count === opening.length) openings[count] = draw.line ?? draw;
   for (const event of events) play(event.data.uci, event.ply, event.opening, event.data);
   return { positions, openings, moves, rows: rows.reverse() };
 }

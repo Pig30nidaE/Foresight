@@ -153,6 +153,12 @@ def _all_rows_for_cache(rows: list[dict]) -> list[dict]:
     return rows
 
 
+def cached_rows() -> list[dict]:
+    """Read the full ECO book, preserving distinct move orders and named lines."""
+    with _CACHE_PATH.open(encoding="utf-8") as f:
+        return json.load(f)["rows"]
+
+
 # ── 로딩 (FastAPI startup에서 호출) ──────────────────────────
 async def load_opening_db(force_refresh: bool = False) -> int:
     """
@@ -171,9 +177,7 @@ async def load_opening_db(force_refresh: bool = False) -> int:
     # ── 캐시 로드 ────────────────────────────────────────────
     if _CACHE_PATH.exists() and not force_refresh:
         try:
-            with open(_CACHE_PATH, encoding="utf-8") as f:
-                cached = json.load(f)
-            all_rows = cached.get("rows", [])
+            all_rows = cached_rows()
             logger.info(f"[OpeningDB] 캐시에서 {len(all_rows)}개 항목 로드")
         except Exception as e:
             logger.warning(f"[OpeningDB] 캐시 읽기 실패, 재다운로드: {e}")

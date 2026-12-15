@@ -176,6 +176,7 @@ function Arena() {
   const [benchmark, setBenchmark] = useState<Benchmark>("timed");
   const [promptVariant, setPromptVariant] = useState<PromptVariant>();
   const notice = analysisNotice(enabledModels, white, black, (promptVariant ?? config?.settings.prompt_variant) === "visual");
+  const [openingSource, setOpeningSource] = useState("popular_top30");
   const [fen, setFen] = useState("");
   const [opening, setOpening] = useState("");
   const [creating, setCreating] = useState(false);
@@ -231,8 +232,12 @@ function Arena() {
       if (!active) return;
       const events = [...data.events].sort((a, b) => a.seq - b.seq);
       const played = events.filter((event) => event.type === "move");
-      setMatch({ ...data, events, played, buffer: [], moving: null,
-        motion: data.status === "running" && !played.length ? "intro" : null });
+      const openingInProgress = data.opening_draw?.line && data.status === "running"
+        && events.every(event => event.type === "opening_move") && !document.hidden;
+      setMatch(openingInProgress
+        ? receive({ ...data, events: [], played, buffer: [], moving: null, motion: null }, events, true)
+        : { ...data, events, played, buffer: [], moving: null,
+          motion: !data.opening_draw?.line && data.status === "running" && !played.length ? "intro" : null });
       let cursor = events.at(-1)?.seq ?? 0;
       if (events.at(-1)?.type === "finished") { setConnectionState({ id: matchId, status: "종료됨" }); return; }
       source = new EventSource(matchStreamUrl(matchId, cursor));
@@ -267,7 +272,10 @@ function Arena() {
         !config.models.some(model => model.id === black && model.enabled)) return;
     creatingRef.current = true; setCreating(true); setCreateError("");
     try {
-      const { data } = await createMatch({ white, black, benchmark, prompt_variant: promptVariant ?? config.settings.prompt_variant, max_calls: maxCalls, ...(fen.trim() ? { start_fen: fen.trim() } : {}), ...(opening.trim() ? { moves: opening.trim().split(/\s+/) } : {}) });
+      const source = openingSource === "popular_top30" ? { opening_source: "popular_top30" as const }
+        : openingSource === "manual" ? { start_fen: fen.trim() || undefined, moves: opening.trim().split(/\s+/).filter(Boolean) }
+        : { moves: [] };
+      const { data } = await createMatch({ white, black, benchmark, prompt_variant: promptVariant ?? config.settings.prompt_variant, max_calls: maxCalls, ...source });
       setShowSetup(false);
       router.push(href(`/live?match=${encodeURIComponent(data.id)}`));
     } catch (error) { setCreateError(errorMessage(error)); }
@@ -277,10 +285,9 @@ function Arena() {
   const game = match?.id === matchId ? match : null;
   const startFen = game?.start_fen, openingMoves = game?.moves, played = game?.played;
   const openingLabels = game?.opening_positions, draw = game?.opening_draw;
-  const replay = useMemo(() => startFen && openingMoves && played ? replayGame(startFen, openingMoves, played, openingLabels, draw) : null,
-    [startFen, openingMoves, played, openingLabels, draw]);
   const events = game?.events ?? EMPTY_EVENTS;
-  const { finished, turn, turnActive, plies, reviewByPly, forcedPlies } = useMemo(() => {
+  const { finished, turn, turnActive, plies, reviewByPly, forcedPlies, openingPly } = useMemo(() => {
+    let openingPly = 0;
     const plies = new Map<number, { color: Side; reasoning: Attempt[] }>();
     const reviewByPly = new Map<number, Review>();
     let finished: Event | undefined, turn: Event | undefined, current: Attempt | undefined;
@@ -289,6 +296,7 @@ function Arena() {
     const forcedPlies = new Set<number>();
     for (const event of events) {
       const { type, ply, data } = event;
+      if (type === "opening_move") openingPly = ply;
       if (type === "move" && data.forced === true) forcedPlies.add(ply);
       if (type === "turn") {
         const color = data.color as Side;
@@ -314,8 +322,11 @@ function Arena() {
         if (reviewByPly.get(ply)?.stage !== "final" || review.stage === "final") reviewByPly.set(ply, review);
       }
     }
-    return { finished, turn, turnActive, plies, reviewByPly, forcedPlies };
+    return { finished, turn, turnActive, plies, reviewByPly, forcedPlies, openingPly };
   }, [events]);
+  const replay = useMemo(() => startFen && openingMoves && played
+    ? replayGame(startFen, openingMoves, played, openingLabels, draw, openingPly) : null,
+    [startFen, openingMoves, played, openingLabels, draw, openingPly]);
   useEffect(() => {
     if (!turnActive) return;
     const immediate = window.setTimeout(() => setNow(Date.now()), 0);
@@ -374,7 +385,9 @@ function Arena() {
     performance.clearMeasures("arena:move-commit");
     performance.measure("arena:move-commit", { start, detail: { ply: displayedEvent.ply } });
   }, [displayedEvent]);
-  const clock = game?.settings?.time_control ? clockSnapshot(events, selected === null ? undefined : selectedPly, now) : null;
+  const timeControl = game?.settings?.time_control;
+  const clock = timeControl ? clockSnapshot(events, selected === null ? undefined : selectedPly, now)
+    ?? (draw?.line ? { white: timeControl.initial_ms, black: timeControl.initial_ms } : null) : null;
   const pending = selected === null && turn && turn.ply > (selectedPly ?? 0) ? turn : undefined;
   const shownPly = pending?.ply ?? selectedPly ?? 0;
   const modelScope = `${game?.id}:${selected === null ? "live" : `replay:${visibleIndex}`}`;
@@ -410,10 +423,11 @@ function Arena() {
       cp: r?.cp ?? null, mate: r?.mate ?? null, wdl: r?.wdl ?? null }];
   }) ?? [], [replay, reviewByPly]);
   const outcome = finished ? outcomes[String(finished.data.result)] : undefined;
-  const currentStatus = turn ? "running" : activeMatches.data?.matches.find(item => item.id === game?.id)?.status ?? game?.status;
+  const currentStatus = turn || openingPly ? "running" : activeMatches.data?.matches.find(item => item.id === game?.id)?.status ?? game?.status;
   const waiting = !finished && currentStatus === "queued";
   const boardStatus = finished?.data.reason === "resignation" ? `${finished.data.resigned_color === "white" ? "백" : "흑"} 항복 · GG` :
-    finished ? translated(finished.data.reason) : waiting ? "대기 중" : connection;
+    finished ? translated(finished.data.reason) : waiting ? "대기 중" : connection ||
+      (draw?.line && !turn && !played?.length ? `오프닝 자동 진행 · ${openingPly}/${openingLength}` : "");
   const rawStopDetails = finished?.data.reason === "provider_refusal" ? finished.data.stop_details : null;
   const stopDetails = rawStopDetails && typeof rawStopDetails === "object"
     ? rawStopDetails as { category?: unknown; explanation?: unknown } : null;
@@ -471,7 +485,16 @@ function Arena() {
           <label>최대 모델 호출 횟수<input type="number" min={1} max={config.max_calls} required value={maxCalls} onChange={(e) => setMaxCalls(Number(e.target.value))} /><small>기본 4회는 짧은 시험용입니다. 한도에 도달하면 승패 없이 종료하며 호출에는 비용이 발생할 수 있습니다.</small></label>
           <button type="button" onClick={() => setMaxCalls(config.max_calls)}>긴 대국용: 서버 최대 {config.max_calls}회 선택</button>
           <p className={styles.muted}>진영별 참고량: 입력 {config.settings.token_reference.input_tokens.toLocaleString()} · 출력 {config.settings.token_reference.output_tokens.toLocaleString()} 토큰. 초과해도 대국은 계속되며, 유료 모델은 실제 사용량에 따라 과금됩니다.</p>
-          <details><summary>시작 포지션 설정</summary><label>시작 FEN (선택)<input value={fen} onChange={(e) => setFen(e.target.value)} placeholder="기본 시작 포지션" /></label><label>시작 수순 (UCI, 공백으로 구분)<input value={opening} onChange={(e) => setOpening(e.target.value)} placeholder="예: e2e4 e7e5" /></label></details>
+          <label>오프닝<select value={openingSource} onChange={e => setOpeningSource(e.target.value)}>
+            <option value="popular_top30">인기 30개에서 오프닝과 라인 추첨</option>
+            <option value="standard">첫 수부터 모델이 착수</option>
+            <option value="manual">시작 위치 직접 입력</option>
+          </select></label>
+          {openingSource === "popular_top30" && <p className={styles.muted}>초기 배치부터 추첨한 ECO 라인까지 한 수씩 자동으로 둡니다. 이때는 모델을 호출하지 않고 시계도 흐르지 않습니다.</p>}
+          {openingSource === "manual" && <>
+            <label>시작 FEN (선택)<input value={fen} onChange={(e) => setFen(e.target.value)} placeholder="기본 시작 포지션" /></label>
+            <label>시작 수순 (UCI, 공백으로 구분)<input value={opening} onChange={(e) => setOpening(e.target.value)} placeholder="예: e2e4 e7e5" /></label>
+          </>}
           {!config.start_allowed && <p className={styles.error}>이 주소에서는 새 대국을 시작할 권한이 없습니다.</p>}
           {!enabledModels.length && <p className={styles.error}>선택할 수 있는 모델이 없습니다. Console에서 모델 활성화와 API 키를 확인하세요.</p>}
           {enabledModels.length > 0 && ((whiteSelection !== null && !enabledModels.some(model => model.id === white)) || (blackSelection !== null && !enabledModels.some(model => model.id === black))) && <p className={styles.error}>선택한 모델을 사용할 수 없습니다. 해당 진영의 모델을 다시 선택하세요.</p>}
@@ -564,16 +587,18 @@ function Arena() {
                     {SIDES.map((side) => {
                       const move = row[side];
                       const time = formatMoveTime(move?.duration);
+                      const book = draw?.line && move?.ply === null;
                       const forced = move?.ply != null && forcedPlies.has(move.ply);
                       const review = wide && move?.ply != null ? reviewByPly.get(move.ply) : undefined;
                       const grade = review?.stage === "final" ? review.grade : null;
                       return <td key={side}>{move && <button type="button"
-                        aria-label={`${row.number}수 ${side === "white" ? "백" : "흑"} ${move.san}${forced ? " 자동 착수 (유일한 합법 수)" : ""}`}
+                        aria-label={`${row.number}수 ${side === "white" ? "백" : "흑"} ${move.san}${book ? " 오프닝 자동 착수" : forced ? " 자동 착수 (유일한 합법 수)" : ""}`}
                         aria-describedby={time || grade ? `move-info-${move.index}` : undefined}
                         aria-pressed={visibleIndex === move.index + 1}
-                        title={forced ? "유일한 합법 수 · 자동 착수" : undefined}
+                        title={book ? "오프닝 · 모델 호출 없이 자동 착수" : forced ? "유일한 합법 수 · 자동 착수" : undefined}
                         onClick={() => setSelected(move.index + 1)}>
                         <span>{move.san}</span>
+                        {book && <small className={styles.moveInfo}>자동</small>}
                         {(time || grade) && <span id={`move-info-${move.index}`} className={styles.moveInfo}>
                           {grade && <span className={styles.grade} data-grade={grade} title={gradeNames[grade]}>{grade}</span>}
                           {time && <time>{time}</time>}

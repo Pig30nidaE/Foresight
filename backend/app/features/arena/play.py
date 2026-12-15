@@ -18,6 +18,7 @@ from .provider_policy import RuntimeModel
 Benchmark = Literal["timed", "strength"]
 PromptVariant = Literal["baseline", "uci", "mixed", "san", "visual"]
 MAX_CALLS = 200
+OPENING_MOVE_SECONDS = 0.65
 PROMPT_VERSION = "arena-adaptive-v14"
 DEFAULT_VARIANT: PromptVariant = "baseline"
 MATCH_SETTINGS = {
@@ -262,7 +263,7 @@ async def _request(model, prompt, options, emit, ply, seconds):
 async def play(
     white, black, start_fen, moves, max_calls, emit, on_move, *,
     time_control=None, model_settings: dict[str, RuntimeModel] | None = None,
-    position_only=False, prompt_variant: PromptVariant = DEFAULT_VARIANT,
+    position_only=False, prompt_variant: PromptVariant = DEFAULT_VARIANT, auto_opening=False,
 ) -> dict:
     """Play from a starting position and its complete UCI history."""
     if not 1 <= max_calls <= MAX_CALLS:
@@ -275,9 +276,16 @@ async def play(
         move = chess.Move.from_uci(uci)
         if move not in board.legal_moves:
             raise ValueError("illegal opening move")
+        san = board.san(move) if auto_opening or use_san_history else None
         if index >= len(moves) - history.maxlen:
-            history.append(board.san(move) if use_san_history else uci)
+            history.append(san if use_san_history else uci)
         board.push(move)
+        if auto_opening:
+            # Book plies have their own sequence, outside model clocks, budgets and review.
+            await asyncio.sleep(OPENING_MOVE_SECONDS)
+            await emit("opening_move", index + 1, {"uci": uci, "san": san, "fen": board.fen()})
+    if auto_opening:
+        await asyncio.sleep(OPENING_MOVE_SECONDS)
 
     calls = ply = 0
     remaining = ({"white": float(time_control["initial_ms"]), "black": float(time_control["initial_ms"])}

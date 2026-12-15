@@ -46,6 +46,22 @@ test("SSE data arriving during playback and during the actual move keeps its ori
   assert.deepEqual(game.played, [first]);
 });
 
+test("book moves land separately before the first turn and never count as model moves", () => {
+  const e4 = { type: "opening_move", ply: 1 };
+  const c5 = { type: "opening_move", ply: 2 };
+  const queued = receive(empty, [e4, c5, turn, attempt, first], true);
+  assert.deepEqual(queued.events, []);
+  let game = landed(reveal(queued, e4), e4);
+  assert.deepEqual(game.events, [e4]);
+  game = reveal(game, c5);
+  assert.deepEqual(game.events, [e4, c5]);
+  assert.deepEqual(game.played, []);
+  game = landed(game, c5);
+  assert.deepEqual(game.events, [e4, c5, turn, attempt]);
+  assert.deepEqual(reveal(game, first).played, [first]);
+  assert.deepEqual(receive(queued, [], false).played, [first]);
+});
+
 test("leaving live or reducing motion catches up without replaying delayed callbacks", () => {
   const queued = receive(empty, [turn, attempt, first], true);
   for (const state of [queued, reveal(queued, first)]) {

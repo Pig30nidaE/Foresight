@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 import chess
 from pydantic import BaseModel, Field, model_validator
 
-from .opening_pool import popular_top30
+from .opening_pool import draw_opening
 from .play import Benchmark, DEFAULT_VARIANT, MATCH_SETTINGS, MAX_CALLS, PromptVariant
 
 
@@ -81,9 +81,8 @@ class StudyRequest(BaseModel):
 
 def build_games(body: StudyRequest) -> list[dict]:
     if body.opening_source == "popular_top30":
-        selected = random.choice(popular_top30())
-        metadata = {key: selected[key] for key in ("name", "eco", "games", "rank", "since", "until")}
-        openings = [Opening(moves=selected["moves"])]
+        moves, metadata = draw_opening()
+        openings = [Opening(moves=moves)]
     else:
         metadata = None
         openings = body.openings

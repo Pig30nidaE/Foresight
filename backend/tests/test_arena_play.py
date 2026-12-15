@@ -334,6 +334,36 @@ def test_refusal_records_details_without_retry_or_move(monkeypatch, details):
         assert attempts[0]["stop_details"] == result["stop_details"] == details
 
 
+@pytest.mark.parametrize("timed", [False, True])
+def test_book_moves_finish_before_first_paid_turn(monkeypatch, timed):
+    events, calls, reviews = [], [], []
+    moves = ["e2e4", "c7c5", "g1f3", "d7d6", "d2d4", "c5d4", "f3d4", "g8f6", "b1c3"]
+    clock = {"initial_ms": 1_800_000, "increment_ms": 0} if timed else None
+
+    async def emit(kind, ply, data):
+        events.append((kind, ply, data))
+
+    async def request(model, prompt, summary, *, total_timeout):
+        calls.append((model, prompt, len(events)))
+        return providers.ProviderResult("a7a6", 1, {}, model)
+
+    monkeypatch.setattr(arena, "OPENING_MOVE_SECONDS", 0)
+    monkeypatch.setattr(providers, "request_move", request)
+    result = asyncio.run(arena.play("a", "b", START, moves, 1, emit, lambda *args: reviews.append(args),
+                                    auto_opening=True, time_control=clock))
+    board = chess.Board()
+    for i, uci in enumerate(moves):
+        san = board.san(chess.Move.from_uci(uci))
+        board.push_uci(uci)
+        assert events[i] == ("opening_move", i + 1, {"uci": uci, "san": san, "fen": board.fen()})
+    assert events[len(moves)][:2] == ("turn", 1)
+    assert events[len(moves)][2].get("clock_ms") == ({"white": 1_800_000, "black": 1_800_000} if timed else None)
+    assert len(calls) == 1 and calls[0][0] == "b" and calls[0][2] == len(moves) + 1
+    assert board.fen() in calls[0][1] and " ".join(moves[-8:]) in calls[0][1]
+    assert len(reviews) == 1 and reviews[0][0] == 1 and reviews[0][1].fen() == board.fen()
+    assert result["reason"] == "call_limit"
+
+
 def test_cap_stops_before_retry(monkeypatch):
     result, events, _, _ = run_match(monkeypatch, ["e2e5"], cap=1)
     assert result["status"] == "limit"

@@ -8,7 +8,7 @@ export function receive(game, events, animate) {
   }
   if (game.moving || game.buffer.length) return { ...game, buffer: batch };
   // Never publish the next turn, its clock, review, or a result before this move.
-  const boundary = batch.findIndex(e => e.type === "move" || e.type === "finished");
+  const boundary = batch.findIndex(e => e.type === "opening_move" || e.type === "move" || e.type === "finished");
   const visible = boundary < 0 ? batch : batch.slice(0, boundary);
   return { ...game, events: visible.length ? game.events.concat(visible) : game.events,
     buffer: boundary < 0 ? [] : batch.slice(boundary),
@@ -19,7 +19,7 @@ export function reveal(game, event) {
   if (game.moving || game.buffer[0] !== event) return game;
   const finish = event.type === "finished";
   return { ...game, events: game.events.concat(event), buffer: game.buffer.slice(1),
-    played: finish ? game.played : game.played.concat(event), moving: finish ? null : event,
+    played: event.type === "move" ? game.played.concat(event) : game.played, moving: finish ? null : event,
     motion: finish ? "finish" : game.motion };
 }
 

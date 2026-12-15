@@ -10,13 +10,13 @@ import chess
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from app.db import session
 from app.shared.services import opening_db
 from . import management, registry, store
 from .comparison import Opening, StudyRequest, build_games, summarize
-from .opening_pool import OpeningPoolUnavailable
+from .opening_pool import OpeningPoolUnavailable, draw_opening
 from .play import Benchmark, DEFAULT_VARIANT, MAX_CALLS, MATCH_SETTINGS, PromptVariant, public_analysis_requested
 from .provider_catalog import ProviderCatalogError, discover_models, provider_catalog
 from .review import REVIEW_SETTINGS
@@ -34,6 +34,18 @@ class MatchRequest(Opening):
     white: str = Field(default="gpt-6.1-terra", max_length=100)
     black: str = Field(default="gpt-6-luna", max_length=100)
     max_calls: int = Field(default=4, ge=1, le=MAX_CALLS)
+    opening_source: Literal["popular_top30"] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def opening_selection(cls, value):
+        if isinstance(value, dict):
+            if "moves" in value or "start_fen" in value:
+                if value.get("opening_source") is not None:
+                    raise ValueError("Omit moves and start_fen when drawing an opening")
+            elif "opening_source" not in value:
+                return {**value, "opening_source": "popular_top30"}
+        return value
 
 
 def _can_start(request: Request) -> bool:
@@ -255,7 +267,13 @@ async def cancel_match(key: UUID):
 
 @router.post("/matches", status_code=201, dependencies=[Depends(_creation)])
 async def create_match(body: MatchRequest):
-    return await _enqueue(body.white, body.black, [body.model_dump(exclude={"benchmark"})], benchmark=body.benchmark)
+    game = body.model_dump(exclude={"benchmark", "opening_source"})
+    if body.opening_source:
+        try:
+            game["moves"], game["opening_draw"] = draw_opening()
+        except OpeningPoolUnavailable as exc:
+            raise HTTPException(503, str(exc)) from exc
+    return await _enqueue(body.white, body.black, [game], benchmark=body.benchmark)
 
 
 @router.post("/studies", status_code=201, dependencies=[Depends(_creation)])

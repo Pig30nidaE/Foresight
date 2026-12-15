@@ -306,7 +306,7 @@ def test_reviews_do_not_block_next_turn_and_historical_adjudication_is_ignored(m
             return True
 
         async def play(white, black, start_fen, moves, max_calls, emit, on_move, *, time_control, model_settings,
-                       position_only, prompt_variant):
+                       position_only, prompt_variant, auto_opening):
             assert time_control == {"initial_ms": 900000, "increment_ms": 0}
             assert model_settings is None
             on_move(1, "before", "move")

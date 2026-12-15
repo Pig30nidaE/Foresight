@@ -124,10 +124,10 @@ export default function ComparePage() {
       </label>}
       {mode === "paired" && <fieldset className="space-y-2"><legend className="font-bold">오프닝 선택</legend>
         <div className="flex flex-wrap gap-5 text-sm">
-          <label><input type="radio" name="openingSource" checked={randomPair} onChange={() => setOpeningSource("popular_top30")} /> 빈도 상위 30개에서 추첨</label>
+          <label><input type="radio" name="openingSource" checked={randomPair} onChange={() => setOpeningSource("popular_top30")} /> 인기 30개에서 오프닝과 라인 추첨</label>
           <label><input type="radio" name="openingSource" checked={!randomPair} onChange={() => setOpeningSource("manual")} /> 시작 위치 직접 입력</label>
         </div>
-        {randomPair && <p className="max-w-prose text-sm text-chess-muted">Lichess 레이팅 1000~2500 버킷의 불릿부터 클래시컬까지, 각 국면에 도달한 판 수로 순위를 냅니다. 상위 30개 중 하나를 같은 확률로 뽑아 두 판에 같은 수순을 놓고 모델의 백·흑만 바꿉니다.</p>}
+        {randomPair && <p className="max-w-prose text-sm text-chess-muted">Lichess에서 많이 둔 오프닝 30개 중 하나와 이어지는 ECO 라인을 추첨합니다. 두 판 모두 초기 배치부터 같은 라인까지 모델 호출과 시간 차감 없이 자동으로 두고 백·흑을 바꿔 비교합니다.</p>}
       </fieldset>}
       {randomPair && calls < 60 && <p className="text-xs text-chess-muted">호출 1회는 최대 한쪽의 한 수입니다. 짧은 예산에서는 대국이 끝나기 전에 승패 없이 종료될 수 있습니다.</p>}
       {!randomPair && <label className="block space-y-1 text-sm"><span>시작 위치 (최대 8개)</span><textarea className={field} rows={4} value={openings} onChange={(e) => setOpenings(e.target.value)} placeholder={'비워 두면 기본 시작 위치\n한 줄에 FEN | UCI 수순 입력, 예: | e2e4 e7e5'} /><span className="block text-xs text-chess-muted">한 줄이 한 위치입니다. FEN을 생략하려면 | 앞을 비워 두세요. 수순 없이 FEN만 입력해도 됩니다.</span></label>}
