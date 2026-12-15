@@ -223,8 +223,10 @@ async def _enqueue(configs, *, benchmark: Benchmark, mode=None):
                                     ("id", "provider", "api_model_id", "reasoning_effort")}
         if len(catalog) != len(participants):
             raise HTTPException(422, "등록되지 않은 모델입니다.")
-        if mode == "season" and any(not seat["ids"] for seat in season.roster(catalog.values())):
-            raise HTTPException(422, "시즌에는 Sonnet, Opus, Terra, Sol, Flash, Neon을 각각 하나씩 선택하세요.")
+        if mode == "season":
+            for seat in season.roster(catalog.values()):
+                if not seat["ids"]:
+                    raise HTTPException(422, f"시즌 참가 모델 {seat['name']}을 선택하세요.")
         for game in configs:
             snapshots = {side: catalog[game[side]] for side in ("white", "black")}
             variant = game.pop("prompt_variant")

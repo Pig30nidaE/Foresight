@@ -238,7 +238,7 @@ def test_reconnect_is_read_only_and_restart_never_replays_paid_turn(monkeypatch)
                 # A season is one atomic queue submission, not a comparison study.
                 monkeypatch.setenv("ARENA_MATCH_CONCURRENCY", "2")
                 roster = ["claude-sonnet-5-5", "claude-opus-5-5", "gpt-6.1-terra", "gpt-6.2-sol",
-                          "gemini-3.8-flash", "gemini-4-neon"]
+                          "gemini-3.8-flash", "gemini-4-hydrogen"]
                 body = {"models": roster, "name": "League", "concurrency": 2, "max_calls": 12,
                         "legs": 2, "benchmark": "strength"}
                 monkeypatch.setenv("ANTHROPIC_API_KEY", "unit-test")

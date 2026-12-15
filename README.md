@@ -116,7 +116,7 @@ Arena 홈과 일정에는 실제로 등록된 대국이 표시됩니다. 관리�
 
 ### 시즌 프로토타입
 
-[Season](http://localhost:3000/arena/season)은 Claude Sonnet 5.5·Opus 5.5, GPT-6.1 Terra·6.2 Sol, Gemini 3.8 Flash·4 Neon 전용입니다. 여섯 모델이 모두 준비되어야 시작할 수 있습니다. [Console](http://console.localhost:3000)에서 해당 모델을 등록·활성화하세요. 같은 모델을 여러 제공자에 등록했다면 시즌 화면에서 경로를 선택합니다. Gemini는 활성화된 Vertex AI 경로가 있으면 기본 선택합니다.
+[Season](http://localhost:3000/arena/season)은 Claude Sonnet 5.5·Opus 5.5, GPT-6.1 Terra·6.2 Sol, Gemini 3.8 Flash·4 Hydrogen 전용입니다. 여섯 모델이 모두 준비되어야 시작할 수 있습니다. [Console](http://console.localhost:3000)에서 해당 모델을 등록·활성화하세요. 같은 모델을 여러 제공자에 등록했다면 시즌 화면에서 경로를 선택합니다. Gemini는 활성화된 Vertex AI 경로가 있으면 기본 선택합니다.
 
 - 단판은 5라운드 15판, 백·흑 교대는 10라운드 30판입니다. 색을 바꾼 두 경기는 같은 오프닝 라인을 사용합니다. 한 라운드의 3판이 끝나면 다음 라운드를 시작합니다. 동시 대국 한도는 다른 대국과 공유합니다(`ARENA_MATCH_CONCURRENCY`, 기본 3).
 - 시즌은 Stockfish를 실행하지 않습니다. 관전과 기보 복기는 가능하지만 엔진 평가·착수 등급·정확도는 제공하지 않습니다. 승 1점, 무승부 0.5점, 패 0점이며 중단 및 호출 한도 종료는 집계에서 제외합니다.

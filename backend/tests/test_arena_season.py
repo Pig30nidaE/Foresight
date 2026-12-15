@@ -14,13 +14,13 @@ from app.features.arena import opening_pool, season, store
 
 def test_roster_prefers_vertex_for_gemini_and_excludes_unrelated_routes():
     models = [
-        {"provider": provider, "api_model_id": "gemini-4-neon", "id": provider + "-neon"}
+        {"provider": provider, "api_model_id": "gemini-4-hydrogen", "id": provider + "-hydrogen"}
         for provider in ("baze", "google", "openai", "vertex")
     ]
-    models.append({"provider": "google", "api_model_id": "gemini-4-carbon", "id": "gemini-4-carbon"})
+    models.append({"provider": "google", "api_model_id": "gemini-4-neon", "id": "gemini-4-neon"})
     seats = [seat for seat in season.roster(models) if seat["ids"]]
     assert len(seats) == 1
-    assert seats[0]["ids"] == ["vertex-neon", "google-neon", "baze-neon"]
+    assert seats[0]["ids"] == ["vertex-hydrogen", "google-hydrogen", "baze-hydrogen"]
 
 
 @pytest.mark.parametrize("legs", [1, 2])

@@ -20,7 +20,7 @@ ROSTER = {
     "gpt-6.1-terra": ("GPT-6.1 Terra", ("openai", "baze")),
     "gpt-6.2-sol": ("GPT-6.2 Sol", ("openai", "baze")),
     "gemini-3.8-flash": ("Gemini 3.8 Flash", ("vertex", "google", "baze")),
-    "gemini-4-neon": ("Gemini 4 Neon", ("vertex", "google", "baze")),
+    "gemini-4-hydrogen": ("Gemini 4 Hydrogen", ("vertex", "google", "baze")),
 }
 
 
