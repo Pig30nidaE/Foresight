@@ -30,6 +30,7 @@
 .toolbar, .actions, .row, .round { display: flex; align-items: center; gap: 12px; }
 .toolbar, .row { justify-content: space-between; }
 .toolbar { margin-bottom: 28px; flex-wrap: wrap; }
+.setup:not(:last-child) { margin-bottom: 32px; padding-bottom: 32px; border-bottom: 1px solid var(--line); }
 .actions { flex-wrap: wrap; min-width: 0; }
 .actions select { width: auto; max-width: min(100%, 340px); flex: 1; }
 .actions a { white-space: nowrap; }
