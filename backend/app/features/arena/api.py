@@ -14,7 +14,7 @@ from pydantic import Field, model_validator
 
 from app.db import session
 from app.shared.services import opening_db
-from . import management, registry, store
+from . import management, registry, season, store
 from .comparison import Opening, StudyRequest, build_games, summarize
 from .opening_pool import OpeningPoolUnavailable, draw_opening
 from .play import Benchmark, DEFAULT_VARIANT, MAX_CALLS, MATCH_SETTINGS, PromptVariant, public_analysis_requested
@@ -82,7 +82,8 @@ def _db():
 async def config(request: Request):
     async with _db().connect() as conn:
         models = await registry.model_catalog(conn)
-    return {"models": models, "start_allowed": _can_start(request), "max_calls": MAX_CALLS,
+    return {"models": models, "season_roster": season.roster(models),
+            "start_allowed": _can_start(request), "max_calls": MAX_CALLS,
             "settings": MATCH_SETTINGS, "review": REVIEW_SETTINGS, "match_concurrency": match_concurrency()}
 
 
@@ -207,24 +208,29 @@ async def update_schedule(key: UUID, body: management.ScheduleInput):
     return row
 
 
-async def _enqueue(white, black, configs, *, benchmark: Benchmark, mode=None):
+async def _enqueue(configs, *, benchmark: Benchmark, mode=None):
+    participants = {game[side] for game in configs for side in ("white", "black")}
     async with _db().begin() as conn:
         query = (sa.select(registry.registry)
-                 .where(registry.registry.c.id.in_({white, black}))
+                 .where(registry.registry.c.id.in_(participants))
                  .order_by(registry.registry.c.id).with_for_update(read=True))
-        catalog = {row["id"]: registry.effective(row) for row in (await conn.execute(query)).mappings()}
-        for name in (white, black):
-            if name not in catalog:
-                raise HTTPException(422, "등록되지 않은 모델입니다.")
-            if not catalog[name]["enabled"]:
-                raise HTTPException(409, catalog[name]["reason"])
+        catalog = {}
+        for row in (await conn.execute(query)).mappings():
+            model = registry.effective(row)
+            if not model["enabled"]:
+                raise HTTPException(409, model["reason"])
+            catalog[model["id"]] = {key: model[key] for key in
+                                    ("id", "provider", "api_model_id", "reasoning_effort")}
+        if len(catalog) != len(participants):
+            raise HTTPException(422, "등록되지 않은 모델입니다.")
+        if mode == "season" and any(not seat["ids"] for seat in season.roster(catalog.values())):
+            raise HTTPException(422, "시즌에는 Sonnet, Opus, Terra, Sol, Flash, Neon을 각각 하나씩 선택하세요.")
         for game in configs:
-            snapshots = {side: {key: catalog[game[side]][key] for key in
-                                ("id", "provider", "api_model_id", "reasoning_effort")}
-                         for side in ("white", "black")}
+            snapshots = {side: catalog[game[side]] for side in ("white", "black")}
             variant = game.pop("prompt_variant")
             game.update(start_fen=game.get("start_fen") or chess.STARTING_FEN,
-                        settings={**MATCH_SETTINGS, "max_calls": game["max_calls"], "review": REVIEW_SETTINGS,
+                        settings={**MATCH_SETTINGS, "max_calls": game["max_calls"],
+                                  "review": None if mode == "season" else REVIEW_SETTINGS,
                                   "benchmark": benchmark, "prompt_variant": variant,
                                   "public_analysis": public_analysis_requested(variant, snapshots),
                                   "time_control": MATCH_SETTINGS["time_control"] if benchmark == "timed" else None},
@@ -273,7 +279,7 @@ async def create_match(body: MatchRequest):
             game["moves"], game["opening_draw"] = draw_opening()
         except OpeningPoolUnavailable as exc:
             raise HTTPException(503, str(exc)) from exc
-    return await _enqueue(body.white, body.black, [game], benchmark=body.benchmark)
+    return await _enqueue([game], benchmark=body.benchmark)
 
 
 @router.post("/studies", status_code=201, dependencies=[Depends(_creation)])
@@ -282,7 +288,43 @@ async def create_study(body: StudyRequest):
         games = build_games(body)
     except OpeningPoolUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
-    return await _enqueue(body.white, body.black, games, benchmark=body.benchmark, mode=body.mode)
+    return await _enqueue(games, benchmark=body.benchmark, mode=body.mode)
+
+
+@router.post("/seasons", status_code=201, dependencies=[Depends(_creation)])
+async def create_season(body: season.SeasonRequest):
+    capacity = match_concurrency()
+    if body.concurrency > capacity:
+        raise HTTPException(422, f"현재 참가 모델과 서버 설정에서는 최대 {capacity}판까지 동시에 진행할 수 있습니다.")
+    try:
+        games = await asyncio.to_thread(season.build_games, body)
+    except OpeningPoolUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    return await _enqueue(games, benchmark=body.benchmark, mode="season")
+
+
+@router.get("/seasons")
+async def list_seasons(limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0)):
+    async with _db().connect() as conn:
+        return await season.list_seasons(conn, limit=limit, offset=offset)
+
+
+@router.get("/seasons/{key}")
+async def get_season(key: UUID):
+    async with _db().connect() as conn:
+        result = await season.get_season(conn, key)
+    if result is None:
+        raise HTTPException(404, "시즌을 찾을 수 없습니다.")
+    return result
+
+
+@router.post("/seasons/{key}/cancel", dependencies=[Depends(_creation)])
+async def cancel_season(key: UUID):
+    async with _db().begin() as conn:
+        count = await season.cancel_season(conn, key)
+    if count is None:
+        raise HTTPException(404, "시즌을 찾을 수 없습니다.")
+    return {"cancelled": count}
 
 
 @router.get("/matches/{key}")

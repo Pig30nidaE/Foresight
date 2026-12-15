@@ -1,7 +1,26 @@
 "use client";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import api from "@/shared/lib/api";
-import type { ArenaConfig, ArenaModel, MatchPage, RulesDocument, SchedulePage } from "./types";
+import type { ArenaConfig, ArenaModel, MatchPage, RulesDocument, SchedulePage, Season, SeasonList } from "./types";
+
+export function useSeasons() {
+  return useInfiniteQuery({
+    queryKey: ["arena", "seasons"],
+    initialPageParam: 0,
+    queryFn: async ({ signal, pageParam }) =>
+      (await api.get<SeasonList>("/arena/seasons", { params: { offset: pageParam }, signal })).data,
+    getNextPageParam: (page, _, offset) => page.has_more ? offset + page.seasons.length : undefined,
+  });
+}
+
+export function useSeason(id: string) {
+  return useQuery({
+    queryKey: ["arena", "season", id],
+    enabled: !!id,
+    queryFn: async ({ signal }) => (await api.get<Season>(`/arena/seasons/${encodeURIComponent(id)}`, { signal })).data,
+    refetchInterval: query => query.state.data?.matches.some(m => m.status === "running" || m.status === "queued") ? 2000 : false,
+  });
+}
 
 export function useArenaMatches({ limit = 40, offset = 0, active = false }: { limit?: number; offset?: number; active?: boolean } = {}) {
   return useQuery({ queryKey: ["arena", "matches", limit, offset, active], queryFn: async ({ signal }) => {

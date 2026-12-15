@@ -413,15 +413,16 @@ function Arena() {
     return earlier;
   }, [shownPly, openingLength, plies, replay]);
   const thinkingSide = !finished && (turnActive || boundary?.type === "move") ? pending?.data.color : undefined;
-  const accuracy = useMemo(() => wide && replay ? accuracyBySide(replay.moves, reviewByPly, forcedPlies) : null,
-    [wide, replay, reviewByPly, forcedPlies]);
+  const engineOff = !!game?.season;
+  const accuracy = useMemo(() => !engineOff && wide && replay ? accuracyBySide(replay.moves, reviewByPly, forcedPlies) : null,
+    [engineOff, wide, replay, reviewByPly, forcedPlies]);
   const boardMaterial = useMemo(() => replay ? materialAt(replay, visibleIndex) : null, [replay, visibleIndex]);
-  const points = useMemo(() => replay?.moves.flatMap((move) => {
+  const points = useMemo(() => engineOff ? [] : replay?.moves.flatMap((move) => {
     if (move.ply === null) return [];
     const r = reviewByPly.get(move.ply);
     return [{ ply: move.ply, notation: move.notation, san: move.san, stage: r?.stage ?? null,
       cp: r?.cp ?? null, mate: r?.mate ?? null, wdl: r?.wdl ?? null }];
-  }) ?? [], [replay, reviewByPly]);
+  }) ?? [], [engineOff, replay, reviewByPly]);
   const outcome = finished ? outcomes[String(finished.data.result)] : undefined;
   const currentStatus = turn || openingPly ? "running" : activeMatches.data?.matches.find(item => item.id === game?.id)?.status ?? game?.status;
   const waiting = !finished && currentStatus === "queued";
@@ -454,7 +455,11 @@ function Arena() {
         {outcome && <>{" "}<span className={styles.liveScore}>{outcome.score}</span></>}
       </h1>
       <div className={styles.liveActions}>
-        <nav aria-label="대국 메뉴"><button type="button" onClick={() => setShowSetup((value) => !value)}>{showSetup ? "설정 닫기" : "새 대국 설정"}</button><Link href={href("/compare")}>모델 비교</Link></nav>
+        <nav aria-label="대국 메뉴">
+          {game?.season && <Link href={href(`/season?id=${game.season.id}`)} title={game.season.name}>시즌 {game.season.round}라운드 · 엔진 분석 없음</Link>}
+          <button type="button" onClick={() => setShowSetup((value) => !value)}>{showSetup ? "설정 닫기" : "새 대국 설정"}</button>
+          <Link href={href("/compare")}>모델 비교</Link>
+        </nav>
         <div className={styles.matchPicker}>
           <label htmlFor="arena-match">대국 선택</label>
           <select id="arena-match" value={matchId || ""} onChange={(event) => router.push(href(event.target.value ? `/live?match=${encodeURIComponent(event.target.value)}` : "/live?setup=1"))}>
@@ -541,7 +546,7 @@ function Arena() {
                 </div>
               </aside>;
             })}
-            <div className={styles.mainBoard} aria-label="실제 대국">
+            <div className={styles.mainBoard} data-engine-off={engineOff} aria-label="실제 대국">
               <div className={styles.replayControls}>
                 <button type="button" aria-label="이전 수" aria-keyshortcuts="ArrowLeft" title="이전 수 (←)" disabled={visibleIndex === 0}
                   onClick={() => setSelected(visibleIndex - 1)}><Image src="/arena/live/previous.svg" width={16} height={16} alt="" unoptimized loading="eager" /></button>
@@ -555,7 +560,7 @@ function Arena() {
               <MatchPlayer side="black" model={game.black} icon={game.model_settings?.black.api_model_id ?? game.black}
                 captures={boardMaterial?.captured.black ?? EMPTY_PIECES} score={-(boardMaterial?.whiteScore ?? 0)}
                 clock={clock?.black ?? null} active={thinkingSide === "black"} noClock={game.settings?.benchmark === "strength"} />
-              <AdvantageRail review={selectedPly === null ? undefined : reviewByPly.get(selectedPly)} />
+              {!engineOff && <AdvantageRail review={selectedPly === null ? undefined : reviewByPly.get(selectedPly)} />}
               <section key={game.id} aria-label="대국 보드" className={styles.board} aria-keyshortcuts="ArrowUp ArrowDown">
                 <MatchBoard fen={replay.positions[visibleIndex]} lastMove={selectedMove?.uci}
                   live={selected === null && !finished} reducedMotion={reducedMotion} />
@@ -614,10 +619,10 @@ function Arena() {
             {refusalCategory && <p>거절 분류: {refusalCategory}</p>}
             {refusalExplanation && <p>{refusalExplanation}</p>}
           </div>}
-          <EvaluationTrend points={points} selectedPly={selectedPly} onSelect={(ply) => {
+          {!engineOff && <EvaluationTrend points={points} selectedPly={selectedPly} onSelect={(ply) => {
             const index = replay.moves.findIndex(move => move.ply === ply);
             if (index >= 0) setSelected(index + 1);
-          }} />
+          }} />}
         </>}
       </section>
     </div>

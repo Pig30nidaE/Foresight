@@ -235,6 +235,62 @@ def test_reconnect_is_read_only_and_restart_never_replays_paid_turn(monkeypatch)
                 listed = (await client.get("/matches?active=true")).json()["matches"]
                 assert all(next(m for m in listed if m["id"] == g["id"])["public_analysis"] for g in games)
 
+                # A season is one atomic queue submission, not a comparison study.
+                monkeypatch.setenv("ARENA_MATCH_CONCURRENCY", "2")
+                roster = ["claude-sonnet-5-5", "claude-opus-5-5", "gpt-6.1-terra", "gpt-6.2-sol",
+                          "gemini-3.8-flash", "gemini-4-neon"]
+                body = {"models": roster, "name": "League", "concurrency": 2, "max_calls": 12,
+                        "legs": 2, "benchmark": "strength"}
+                monkeypatch.setenv("ANTHROPIC_API_KEY", "unit-test")
+                monkeypatch.setenv("GEMINI_API_KEY", "unit-test")
+                assert (await client.post("/seasons", json=body)).status_code == 409
+                async with db.begin() as conn:
+                    await conn.execute(registry.registry.update().where(registry.registry.c.id.in_(roster)).values(active=True))
+                    await conn.execute(registry.registry.insert().values(
+                        id="second-sonnet", provider="baze", api_model_id=roster[0], active=True, reasoning_effort="medium"))
+                seats = (await client.get("/config")).json()["season_roster"]
+                assert [s["api_model_id"] for s in seats] == roster
+                assert seats[0]["ids"] == [roster[0], "second-sonnet"]
+                for changes in ({"models": roster[:-1]}, {"concurrency": 3}, {"models": roster[:-1] + ["unknown"]},
+                                {"models": roster[:-1] + ["gpt-6-luna"]}, {"models": roster[:-1] + ["second-sonnet"]}):
+                    assert (await client.post("/seasons", json=body | changes)).status_code == 422
+                assert (await client.get("/seasons")).json()["seasons"] == []
+                created = await client.post("/seasons", json=body)
+                assert created.status_code == 201, created.text
+                key = created.json()["id"]
+                assert (await client.get("/studies/" + key)).status_code == 404
+                assert (await client.get("/seasons")).json()["seasons"][0]["queued"] == 30
+                fixtures = (await client.get("/seasons/" + key)).json()["matches"]
+                assert len(fixtures) == 30 and all("events" not in game for game in fixtures)
+                first = (await client.get("/matches/" + fixtures[0]["id"])).json()
+                assert first["season"]["id"] == key and first["season"]["round"] == 1
+                assert first["settings"]["review"] is None and first["settings"]["time_control"] is None
+                assert first["opening_draw"]["line"] == fixtures[0]["opening"] and first["moves"]
+                assert first["model_settings"]["white"]["id"] == fixtures[0]["white"]
+                cancel = "/seasons/" + key + "/cancel"
+                monkeypatch.setenv("ARENA_LOCAL_CONTROL", "0")
+                assert (await client.post(cancel, json={})).status_code == 403
+                assert (await client.post("/seasons", json=body)).status_code == 403
+                monkeypatch.setenv("ARENA_LOCAL_CONTROL", "1")
+                assert (await client.post(cancel, json={})).json() == {"cancelled": 30}
+                assert (await client.post(cancel, json={})).json() == {"cancelled": 0}
+                stopped = (await client.get("/matches/" + fixtures[0]["id"])).json()
+                assert [e["data"]["reason"] for e in stopped["events"]] == ["operator_cancelled"]
+
+                async with db.begin() as conn:
+                    await store.cancel_active(conn, store.matches.c.status == "queued")
+                monkeypatch.setenv("ARENA_MATCH_CONCURRENCY", "3")
+                six = ["second-sonnet", *roster[1:]]
+                league = await client.post("/seasons", json=body | {"models": six, "legs": 1, "concurrency": 3})
+                assert league.status_code == 201
+                async with db.begin() as conn:
+                    games = [(await worker.claim(conn)).config for _ in range(3)]
+                    assert all(g["season"]["round"] == 1 for g in games)
+                    assert {g[color] for g in games for color in ("white", "black")} == set(six)
+                    assert await worker.claim(conn) is None
+                path = "/seasons/" + league.json()["id"]
+                assert (await client.post(path + "/cancel", json={})).json() == {"cancelled": 15}
+
                 # Isolate deterministic, tied timestamps and multiple finished events.
                 ids = [UUID(int=i) for i in (1, 2, 3, 4)]
                 timestamp = datetime(2024, 1, 1, tzinfo=timezone.utc)

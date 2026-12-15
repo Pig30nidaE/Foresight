@@ -76,25 +76,34 @@ async def execute(conn, key, game, ownership=None):
     if settings.get("prompt_version", PROMPT_VERSION) != PROMPT_VERSION:
         await emit("finished", 0, {"status": "interrupted", "result": "*", "reason": "policy_changed"})
         return
-    queue = asyncio.Queue()
+    review_enabled = settings.get("review", True) is not None
+    queue = asyncio.Queue() if review_enabled else None
     last_ply = 0
 
     def on_move(ply, board, move):
         nonlocal last_ply
         last_ply = ply
-        queue.put_nowait((ply, board, move))
+        if queue is not None:
+            queue.put_nowait((ply, board, move))
 
-    async with asyncio.TaskGroup() as group:
-        group.create_task(_reviews(queue, emit))
-        try:
-            outcome = await play(game["white"], game["black"], game["start_fen"], game["moves"],
-                                 game["max_calls"], emit, on_move,
-                                 time_control=settings.get("time_control"), model_settings=game.get("model_settings"),
-                                 position_only=settings.get("position_only", False),
-                                 auto_opening="line" in game.get("opening_draw", {}),
-                                 prompt_variant=settings.get("prompt_variant", DEFAULT_VARIANT))
-        finally:
-            queue.put_nowait(None)
+    async def run():
+        return await play(game["white"], game["black"], game["start_fen"], game["moves"],
+                          game["max_calls"], emit, on_move,
+                          time_control=settings.get("time_control"), model_settings=game.get("model_settings"),
+                          position_only=settings.get("position_only", False),
+                          auto_opening="line" in game.get("opening_draw", {}),
+                          prompt_variant=settings.get("prompt_variant", DEFAULT_VARIANT),
+                          copy_before=review_enabled)
+
+    if queue is None:
+        outcome = await run()
+    else:
+        async with asyncio.TaskGroup() as group:
+            group.create_task(_reviews(queue, emit))
+            try:
+                outcome = await run()
+            finally:
+                queue.put_nowait(None)
     await emit("finished", last_ply if outcome.get("reason") == "resignation" else 0, outcome)
 
 
@@ -107,9 +116,25 @@ async def recover(conn):
 
 
 async def claim(conn):
-    row = (await conn.execute(sa.select(store.matches.c.id, store.matches.c.config)
-            .where(store.matches.c.status == "queued").order_by(store.matches.c.created_at, store.matches.c.study_index,
-                                                                 store.matches.c.id).limit(1).with_for_update(skip_locked=True))).one_or_none()
+    # The coordinator is the sole claimer; these counts and the update happen
+    # under its ownership guard in one transaction.
+    m = store.matches
+    season = m.c.config["season"]
+    # Aggregate once per active season, not once per queued board.
+    active = (sa.select(m.c.study_id,
+                        sa.func.min(season["round"].as_integer()).label("round"),
+                        sa.func.count().filter(m.c.status == "running").label("running"))
+              .where(m.c.mode == "season", m.c.status.in_(("queued", "running")))
+              .group_by(m.c.study_id).subquery())
+    query = (sa.select(m.c.id, m.c.config)
+             .outerjoin(active, active.c.study_id == m.c.study_id)
+             .where(m.c.status == "queued", sa.or_(
+                 m.c.mode.is_distinct_from("season"),
+                 sa.and_(active.c.running < season["concurrency"].as_integer(),
+                         active.c.round == season["round"].as_integer())))
+             .order_by(m.c.created_at, m.c.study_index, m.c.id)
+             .limit(1).with_for_update(of=m, skip_locked=True))
+    row = (await conn.execute(query)).one_or_none()
     if row:
         await conn.execute(store.matches.update().where(store.matches.c.id == row.id).values(status="running"))
     return row

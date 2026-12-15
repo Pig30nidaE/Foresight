@@ -53,20 +53,29 @@ async def append(conn: AsyncConnection, match_id: UUID, kind: str, ply: int, dat
     return True
 
 
+async def cancel_active(conn: AsyncConnection, condition) -> int:
+    # The cursor increment and final SSE event must commit together for every board.
+    stopped = (matches.update().where(condition, matches.c.status.in_(("queued", "running")))
+               .values(status="interrupted", last_seq=matches.c.last_seq + 1)
+               .returning(matches.c.id, matches.c.last_seq).cte("stopped"))
+    data = {"status": "interrupted", "result": "*", "reason": "operator_cancelled"}
+    log = events.insert().from_select(
+        ["match_id", "seq", "type", "ply", "data"],
+        sa.select(stopped.c.id, stopped.c.last_seq, sa.literal("finished"), sa.literal(0),
+                  sa.literal(data, type_=JSONB)),
+    ).returning(events.c.match_id).cte("logged")
+    return await conn.scalar(sa.select(sa.func.count()).select_from(log))
+
+
 async def cancel_match(conn: AsyncConnection, match_id: UUID):
     row = (await conn.execute(
-        sa.select(matches.c.status, matches.c.last_seq).where(matches.c.id == match_id).with_for_update()
+        sa.select(matches.c.status).where(matches.c.id == match_id).with_for_update()
     )).one_or_none()
     if row is None:
         return None, False
     if row.status not in ("queued", "running"):
         return row.status, False
-    seq = row.last_seq + 1
-    await conn.execute(matches.update().where(matches.c.id == match_id).values(status="interrupted", last_seq=seq))
-    await conn.execute(events.insert().values(
-        match_id=match_id, seq=seq, type="finished", ply=0,
-        data={"status": "interrupted", "result": "*", "reason": "operator_cancelled"},
-    ))
+    await cancel_active(conn, matches.c.id == match_id)
     return "interrupted", True
 
 
@@ -80,11 +89,15 @@ def envelope(row):
 
 
 async def snapshots(conn: AsyncConnection, key: UUID, *, study=False) -> tuple[str | None, list[dict]]:
-    column = matches.c.study_id if study else matches.c.id
-    rows = (await conn.execute(sa.select(matches).where(column == key).order_by(matches.c.study_index))).all()
+    # Seasons share the batch key but have a separate, compact projection.
+    condition = (sa.and_(matches.c.study_id == key, matches.c.mode.in_(("paired", "position")))
+                 if study else matches.c.id == key)
+    rows = (await conn.execute(sa.select(matches).where(condition).order_by(matches.c.study_index))).all()
     if not rows:
         return None, []
     games = {r.id: {**r.config, "id": str(r.id), "status": r.status, "events": []} for r in rows}
+    if rows[0].mode == "season":
+        games[key]["season"]["id"] = str(rows[0].study_id)
     # A move may have committed between the header query and the log query.
     # Respect each header's cursor so a snapshot never straddles transactions.
     cursors = {r.id: r.last_seq for r in rows}

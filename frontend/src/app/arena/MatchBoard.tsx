@@ -9,14 +9,14 @@ import styles from "./arena.module.css";
 
 export const BOARD_MOVE_MS = 310;
 
-export default memo(function MatchBoard({ fen, lastMove, live, reducedMotion }: {
-  fen: string; lastMove?: string; live: boolean; reducedMotion: boolean;
+export default memo(function MatchBoard({ id = "arena-match", fen, lastMove, live, reducedMotion }: {
+  id?: string; fen: string; lastMove?: string; live: boolean; reducedMotion: boolean;
 }) {
   const origin = lastMove?.slice(0, 2);
   const destination = lastMove?.slice(2, 4);
   const king = useMemo(() => checkedKing(new Chess(fen)), [fen]);
   return <Chessboard options={{
-      id: "arena-match",
+      id,
       position: fen,
       allowDragging: false,
       allowDrawingArrows: false,

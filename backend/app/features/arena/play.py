@@ -264,6 +264,7 @@ async def play(
     white, black, start_fen, moves, max_calls, emit, on_move, *,
     time_control=None, model_settings: dict[str, RuntimeModel] | None = None,
     position_only=False, prompt_variant: PromptVariant = DEFAULT_VARIANT, auto_opening=False,
+    copy_before=True,
 ) -> dict:
     """Play from a starting position and its complete UCI history."""
     if not 1 <= max_calls <= MAX_CALLS:
@@ -412,7 +413,7 @@ async def play(
                 return finish({"status": "completed", "result": "0-1" if color == "white" else "1-0",
                                "reason": "invalid_move", "error": error})
 
-        before = board.copy(stack=True)
+        before = board.copy(stack=True) if copy_before else None
         san, uci = board.san(move), move.uci()
         history.append(san if use_san_history else uci)
         board.push(move)
