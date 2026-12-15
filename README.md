@@ -6,21 +6,38 @@
 - Backend: FastAPI, SQLAlchemy, Alembic
 - Infra(로컬): Docker Compose + Makefile
 
-**다른 기기에서 이어서 작업하기:** [디자인 원칙·화면 설계·작업 이력](docs/design-handoff.md)에서 `integration/local-design-mvp`를 받는 방법, 최신 Figma 시안과 실제 구현의 차이, [오프라인 캡처와 모션](design/figma/)을 확인하세요.
+**디자인 참고 자료:** [디자인 인수인계](docs/design-handoff.md)에서 최신 Figma 시안과 실제 구현의 차이, [오프라인 캡처와 모션](design/figma/)을 확인하세요.
 
 ## 빠른 시작 (권장)
+
+디자인 통합 버전은 `feat/develop`에 있습니다. 처음 받는 경우:
+
+```bash
+git clone --branch feat/develop https://github.com/Pig30nidaE/Foresight.git
+cd Foresight
+```
+
+이미 클론했다면 로컬 변경을 먼저 보존한 뒤 저장소 루트에서 실행합니다.
+
+```bash
+git fetch origin
+git switch feat/develop
+git pull --ff-only origin feat/develop
+```
+
+Compose는 현재 체크아웃의 `frontend/`를 마운트합니다. 옛 디자인이 보이면 이미지부터 다시 빌드하지 말고, 먼저 `feat/develop`이 최신인지 확인하세요.
 
 저장소 루트에 `.env`가 없을 때만 템플릿을 복사합니다. 기존 설정을 덮어쓰지 마세요.
 
 ```bash
-cp .env.template .env
+test -f .env || cp .env.template .env
 ```
 
 - `.env`의 `AUTH_SECRET`, `JWT_SECRET`, `BRIDGE_JWT_SECRET`에 `openssl rand -hex 32`를 각각 실행해 만든 서로 다른 값을 넣으세요. Compose는 `BRIDGE_JWT_SECRET`을 프런트엔드와 백엔드에 공통으로 전달합니다.
 - 기본 로컬 DB를 쓰면 `DATABASE_URL`과 `DATABASE_URL_SYNC`는 비워 둡니다. 로그인 후 복기하려면 [OAuth 제공자 설정](docs/forum-setup-checklist.md)도 필요합니다. 로컬 운영 콘솔을 쓰려면 별도로 생성한 `ARENA_ADMIN_TOKEN`을 설정하세요.
 - 실제 `.env`나 API 키는 커밋하지 마세요. 화면을 살펴보는 데 유료 모델 키는 필요하지 않습니다.
 
-Docker Compose로 개발 스택을 실행하고 상태를 확인합니다. Make가 없다면 `docker compose up -d --build --wait`를 사용하세요.
+Docker Compose로 개발 스택을 실행하고 상태를 확인합니다. Make가 없다면 `docker compose up -d --build --renew-anon-volumes --wait`를 사용하세요. 컨테이너를 새로 만들 때 기존 프런트엔드 의존성과 Next.js 캐시는 재사용하지 않습니다. 이름이 지정된 PostgreSQL 볼륨은 유지됩니다.
 
 ```bash
 make up
@@ -35,7 +52,7 @@ make ps
 
 ## 디자인 통합 로컬 MVP
 
-`integration/local-design-mvp`에서 `/`는 픽셀 나이트 홈입니다. **게임 리뷰**(`/game-analysis`)에서 Chess.com 기보를 찾고 로그인 후 Stockfish 분석을 실행합니다. **포럼**(`/forum`)에서는 분석 글에 기보와 국면을 첨부할 수 있습니다.
+`feat/develop`에서 `/`는 픽셀 나이트 홈입니다. **게임 리뷰**(`/game-analysis`)에서 Chess.com 기보를 찾고 로그인 후 Stockfish 분석을 실행합니다. **포럼**(`/forum`)에서는 분석 글에 기보와 국면을 첨부할 수 있습니다.
 
 **AI 대국**은 관전·일정·리더보드·모델 비교가 있는 별도 Arena 사이트(로컬 `/arena`, 배포 `https://arena.fsight.app`)로 연결됩니다. **Docs**(로컬 `/docs`, 배포 `https://docs.fsight.app`)에서 Foresight 소개, 관전 가이드, Models, Rules, API, 개인정보 처리방침을 확인합니다.
 
@@ -45,12 +62,12 @@ make ps
 
 ```bash
 FORESIGHT_BACKEND_ENV=.env.integration.local docker compose \
-  -p foresight-integration --env-file .env.integration.local up -d --build --wait
+  -p foresight-integration --env-file .env.integration.local up -d --build --renew-anon-volumes --wait
 ```
 
 ## AI 체스 대국 (로컬)
 
-`.env`에 사용할 제공자의 API 키를 넣고 `docker compose up -d --build backend arena-worker frontend`를 실행하세요. 콘솔에서 모델을 등록·활성화하면 <http://localhost:3000/arena/live>에서 선택할 수 있습니다. 실제 대국에는 요금이 발생합니다. API 키는 백엔드와 워커의 서버 환경 변수에만 두고 브라우저나 `NEXT_PUBLIC_*` 변수에 넣지 마세요.
+`.env`에 사용할 제공자의 API 키를 넣고 위의 빠른 시작 명령으로 개발 스택을 실행하세요. 콘솔에서 모델을 등록·활성화하면 <http://localhost:3000/arena/live>에서 선택할 수 있습니다. 실제 대국에는 요금이 발생합니다. API 키는 백엔드와 워커의 서버 환경 변수에만 두고 브라우저나 `NEXT_PUBLIC_*` 변수에 넣지 마세요.
 
 BAZE Gateway와 직접 연결 모델은 같은 Arena 서버와 경기 기록을 씁니다. `.env`에 `BAZE_API_KEY`를 넣고 콘솔의 **모델별 → BAZE API Gateway → 모델 목록 조회**에서 지원되는 텍스트 모델을 선택하세요. BAZE의 GPT·Gemini는 각각 전용 스트림으로 공개 요약을 요청합니다. Claude Messages는 적응형 추론을 유지하되 추론 요약을 요청하지 않고 체스 해설과 예상 수순을 받습니다. DeepSeek·Qwen·Gemma 등은 Chat Completions로 연결합니다. 제공자가 요약을 반환하지 않아도 착수할 수 있습니다. 추론 강도를 지원하지 않는 모델은 제공자의 기본값을 쓰며, BAZE 키가 없으면 직접 제공자 키로 우회하지 않습니다.
 
@@ -127,7 +144,7 @@ python3.11 experiments/game_review/prototype_examples.py YOUR_CHESSCOM_USERNAME
 아래 커맨드로 동일하게 실행할 수 있습니다.
 
 ```bash
-docker compose up -d --build
+docker compose up -d --build --renew-anon-volumes --wait
 docker compose logs -f
 ```
 

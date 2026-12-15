@@ -34,7 +34,7 @@ help:
 	@echo "  make oracle-ps       - Show OCI VM stack status"
 
 up:
-	$(COMPOSE) up -d --build
+	$(COMPOSE) up -d --build --renew-anon-volumes
 
 build:
 	$(COMPOSE) build

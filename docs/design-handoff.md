@@ -1,28 +1,15 @@
 # Foresight 디자인·개발 인수인계
 
-브랜치 `integration/local-design-mvp`
+디자인 통합 기준 브랜치: `feat/develop`
 
 **복기 화면을 이어 만든다면** [선택 수 시안](../design/figma/chess-review.png)과 [깃털펜 영상](../design/figma/what-foresight.mp4)을 먼저 본다. 실제 앱의 수정 지점은 [GameAnalysisPanel.tsx](../frontend/src/features/dashboard/components/GameAnalysisPanel.tsx)다. Figma의 `Foresight` 표기, 서명 모션과 국면 공유 카드는 아직 이 컴포넌트에 없다.
 
 ## 다른 로컬에서 시작하기
 
-처음 받는 경우:
-
-```bash
-git clone --branch integration/local-design-mvp https://github.com/Pig30nidaE/Foresight.git
-cd Foresight
-```
-
-이미 클론했다면 작업 중인 변경을 먼저 보존한 뒤 저장소 루트에서 실행한다.
-
-```bash
-git fetch origin
-git switch integration/local-design-mvp
-git pull --ff-only origin integration/local-design-mvp
-```
+새 클론과 기존 체크아웃 업데이트는 [README 빠른 시작](../README.md#빠른-시작-권장)을 따른다.
 
 - **디자인만 확인:** [캡처와 MP4](../design/figma/)는 로그인 없이 열린다. 편집은 [Figma 원본](https://www.figma.com/design/jh3hI1ErdCzGQM7uguMVTW/Foresight)에서 한다. [MCP 설정](../.mcp.json)은 연결 주소만 담고 있다. 새 기기에서는 Figma 인증과 파일 권한이 별도로 필요하다.
-- **앱 실행:** [README 빠른 시작](../README.md#빠른-시작-권장)을 따른다. Docker Compose가 PostgreSQL 16을 준비하고 백엔드에서 `alembic upgrade head`를 실행한다. 백엔드가 정상 상태가 되면 프런트엔드와 `arena-worker`가 시작된다. 첫 빌드에서 Stockfish 18을 컴파일한다.
+- **앱 실행:** Docker Compose가 PostgreSQL 16을 준비하고 백엔드에서 `alembic upgrade head`를 실행한다. 백엔드가 정상 상태가 되면 프런트엔드와 `arena-worker`가 시작된다. 첫 빌드에서 Stockfish 18을 컴파일한다.
 - **이전 기기와 다른 부분:** `.env`, `.env.integration.local`, Docker DB 볼륨, 브라우저의 복기 캐시, 업로드 파일, `research-local/`, `.artifacts`는 Git으로 옮겨지지 않는다. 새 DB에서는 기존 대국·일정·직접 추가한 모델이 보이지 않는 것이 정상이다. 동일한 Compose 프로젝트 이름을 써도 다른 기기의 볼륨과 동기화되지 않는다. 이전 기록이 필요하면 별도 보안 경로로 DB를 이관하고, 대기 대국을 확인하기 전에는 워커를 시작하지 않는다.
 
 ## 어떤 자료를 기준으로 볼까
