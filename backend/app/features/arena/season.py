@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from . import opening_pool, store
 from .play import Benchmark, DEFAULT_VARIANT, MAX_CALLS
+from .worker import MAX_MATCH_CONCURRENCY, match_concurrency
 
 
 # Each seat is a model, not a gateway. A second registration of the same
@@ -37,7 +38,8 @@ class SeasonRequest(BaseModel):
     name: str = Field(min_length=1, max_length=60)
     models: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(min_length=len(ROSTER), max_length=len(ROSTER))
     legs: Literal[1, 2] = 1
-    concurrency: int = Field(default=1, ge=1, le=3)
+    concurrency: int = Field(default_factory=match_concurrency, ge=1, le=MAX_MATCH_CONCURRENCY)
+    engine: bool = True
     max_calls: int = Field(ge=1, le=MAX_CALLS)
     benchmark: Benchmark = "timed"
 
@@ -109,14 +111,26 @@ async def get_season(conn: AsyncConnection, key: UUID) -> dict | None:
         "reason", e.c.data["reason"].as_string()))
         .where(e.c.match_id == m.c.id, e.c.seq == m.c.last_seq, e.c.type == "finished")
         .scalar_subquery())
+    config = m.c.config
+    engine = config["settings"]["review"]["engine"].as_string().is_not(None)
+    # Reviews arrive asynchronously. Only a score for this exact move belongs
+    # next to its FEN; opening plies have a separate, overlapping numbering.
+    r = e.alias("review")
+    evaluation = (sa.select(sa.func.jsonb_build_object(
+        "stage", sa.case((r.c.type == "review_error", "error"), else_=r.c.data["stage"].as_string()),
+        "cp", r.c.data["cp"], "mate", r.c.data["mate"], "wdl", r.c.data["wdl"]))
+        .where(r.c.match_id == e.c.match_id, r.c.seq > e.c.seq, r.c.ply == e.c.ply,
+               r.c.type.in_(("review", "review_error")))
+        .order_by(r.c.seq.desc()).limit(1).scalar_subquery())
     move = (sa.select(sa.func.jsonb_build_object(
-        "fen", e.c.data["fen"].as_string(), "uci", e.c.data["uci"].as_string()))
+        "fen", e.c.data["fen"].as_string(), "uci", e.c.data["uci"].as_string(),
+        "evaluation", sa.case((e.c.type == "opening_move", sa.func.jsonb_build_object("stage", "opening")),
+                              (engine, evaluation))))
         .where(e.c.match_id == m.c.id, e.c.type.in_(("opening_move", "move")))
         .order_by(e.c.seq.desc()).limit(1).scalar_subquery())
-    config = m.c.config
     query = (sa.select(m.c.id, m.c.created_at, m.c.status, config["season"].label("season"),
                        config["white"].as_string().label("white"), config["black"].as_string().label("black"),
-                       config["max_calls"].as_integer().label("max_calls"),
+                       config["max_calls"].as_integer().label("max_calls"), engine.label("engine"),
                        config["settings"]["benchmark"].as_string().label("benchmark"),
                        config["opening_draw"]["line"].label("opening"), finished.label("finished"),
                        sa.case((m.c.status == "running", move), else_=None).label("move"))
@@ -131,7 +145,7 @@ async def get_season(conn: AsyncConnection, key: UUID) -> dict | None:
         white, black = row.white, row.black
         for model in (white, black):
             if model not in standings:
-                standings[model] = {"model": model, "played": 0, "wins": 0, "draws": 0, "losses": 0, "points": 0.0}
+                standings[model] = {"model": model, "played": 0, "wins": 0, "draws": 0, "losses": 0, "points": 0}
         outcome = row.finished or {}
         result = outcome.get("result")
         if row.status == "completed" and outcome.get("status") == "completed" and result in ("1-0", "0-1", "1/2-1/2"):
@@ -141,19 +155,20 @@ async def get_season(conn: AsyncConnection, key: UUID) -> dict | None:
             if result == "1/2-1/2":
                 for item in (w, b):
                     item["draws"] += 1
-                    item["points"] += 0.5
+                    item["points"] += 1
             else:
                 winner, loser = (w, b) if result == "1-0" else (b, w)
                 winner["wins"] += 1
-                winner["points"] += 1
+                winner["points"] += 3
                 loser["losses"] += 1
         last_move = row.move or {}
         games.append({"id": str(row.id), "round": row.season["round"], "white": white, "black": black,
                       "status": row.status, "result": result, "reason": outcome.get("reason"),
-                      "opening": row.opening, "fen": last_move.get("fen"), "last_move": last_move.get("uci")})
+                      "opening": row.opening, "fen": last_move.get("fen"), "last_move": last_move.get("uci"),
+                      "evaluation": last_move.get("evaluation") if row.engine else None})
     return {"id": str(key), "name": info["name"], "created_at": rows[0].created_at.isoformat(),
             "legs": info["legs"], "concurrency": info["concurrency"], "max_calls": rows[0].max_calls,
-            "benchmark": rows[0].benchmark, "matches": games,
+            "benchmark": rows[0].benchmark, "engine": rows[0].engine, "matches": games,
             "standings": sorted(standings.values(), key=lambda item: (-item["points"], item["model"]))}
 
 

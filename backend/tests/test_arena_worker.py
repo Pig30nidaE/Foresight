@@ -12,7 +12,7 @@ from app.features.arena import providers, store, worker
 from app.features.arena.provider_adapters import session
 
 
-@pytest.mark.parametrize("configured,expected", [(None, 3), ("1", 1), ("2", 2), ("3", 3)])
+@pytest.mark.parametrize("configured,expected", [(None, 6), ("1", 1), ("2", 2), ("3", 3), ("4", 4), ("5", 5), ("6", 6)])
 def test_match_concurrency_config(monkeypatch, configured, expected):
     if configured is None:
         monkeypatch.delenv("ARENA_MATCH_CONCURRENCY", raising=False)
@@ -21,7 +21,7 @@ def test_match_concurrency_config(monkeypatch, configured, expected):
     assert worker.match_concurrency() == expected
 
 
-@pytest.mark.parametrize("configured", ["0", "4", "invalid"])
+@pytest.mark.parametrize("configured", ["0", "7", "invalid"])
 def test_match_concurrency_rejects_invalid_values(monkeypatch, configured):
     monkeypatch.setenv("ARENA_MATCH_CONCURRENCY", configured)
     with pytest.raises(ValueError):
@@ -29,7 +29,7 @@ def test_match_concurrency_rejects_invalid_values(monkeypatch, configured):
 
 
 @pytest.mark.skipif(not os.getenv("ARENA_TEST_DATABASE_URL"), reason="requires a disposable PostgreSQL database")
-@pytest.mark.parametrize("concurrency", [1, 2, 3])
+@pytest.mark.parametrize("concurrency", [1, 2, 3, 6])
 def test_coordinator_bounds_calls_and_recovers_without_replay(monkeypatch, concurrency):
     async def scenario():
         url = os.environ["ARENA_TEST_DATABASE_URL"]

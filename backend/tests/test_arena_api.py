@@ -240,7 +240,7 @@ def test_reconnect_is_read_only_and_restart_never_replays_paid_turn(monkeypatch)
                 roster = ["claude-sonnet-5-5", "claude-opus-5-5", "gpt-6.1-terra", "gpt-6.2-sol",
                           "gemini-3.8-flash", "gemini-4-hydrogen"]
                 body = {"models": roster, "name": "League", "concurrency": 2, "max_calls": 12,
-                        "legs": 2, "benchmark": "strength"}
+                        "legs": 2, "benchmark": "strength", "engine": False}
                 monkeypatch.setenv("ANTHROPIC_API_KEY", "unit-test")
                 monkeypatch.setenv("GEMINI_API_KEY", "unit-test")
                 assert (await client.post("/seasons", json=body)).status_code == 409
@@ -260,7 +260,9 @@ def test_reconnect_is_read_only_and_restart_never_replays_paid_turn(monkeypatch)
                 key = created.json()["id"]
                 assert (await client.get("/studies/" + key)).status_code == 404
                 assert (await client.get("/seasons")).json()["seasons"][0]["queued"] == 30
-                fixtures = (await client.get("/seasons/" + key)).json()["matches"]
+                season_detail = (await client.get("/seasons/" + key)).json()
+                assert season_detail["engine"] is False
+                fixtures = season_detail["matches"]
                 assert len(fixtures) == 30 and all("events" not in game for game in fixtures)
                 first = (await client.get("/matches/" + fixtures[0]["id"])).json()
                 assert first["season"]["id"] == key and first["season"]["round"] == 1
@@ -290,6 +292,29 @@ def test_reconnect_is_read_only_and_restart_never_replays_paid_turn(monkeypatch)
                     assert await worker.claim(conn) is None
                 path = "/seasons/" + league.json()["id"]
                 assert (await client.post(path + "/cancel", json={})).json() == {"cancelled": 15}
+
+                # The six-board default spans rounds 1 and 2, but cannot start
+                # round 3 while any board from round 1 is still in play.
+                monkeypatch.delenv("ARENA_MATCH_CONCURRENCY")
+                assert (await client.get("/config")).json()["match_concurrency"] == 6
+                league = await client.post("/seasons", json={"name": "Six boards", "models": six, "max_calls": 4})
+                assert league.status_code == 201, league.text
+                path = "/seasons/" + league.json()["id"]
+                async with db.begin() as conn:
+                    boards = [await worker.claim(conn) for _ in range(6)]
+                    assert [b.config["season"]["round"] for b in boards] == [1, 1, 1, 2, 2, 2]
+                    assert all(b.config["settings"]["review"]["engine"] == "Stockfish 18" for b in boards)
+                    assert await worker.claim(conn) is None
+                state = (await client.get(path)).json()
+                assert state["concurrency"] == 6 and state["engine"] is True
+                assert sum(g["status"] == "running" for g in state["matches"]) == 6
+                async with db.begin() as conn:
+                    await store.cancel_match(conn, boards[3].id)
+                    assert await worker.claim(conn) is None
+                    for board in boards[:3]:
+                        await store.cancel_match(conn, board.id)
+                    assert (await worker.claim(conn)).config["season"]["round"] == 3
+                assert (await client.post(path + "/cancel", json={})).json() == {"cancelled": 11}
 
                 # Isolate deterministic, tied timestamps and multiple finished events.
                 ids = [UUID(int=i) for i in (1, 2, 3, 4)]

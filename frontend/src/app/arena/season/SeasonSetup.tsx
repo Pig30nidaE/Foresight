@@ -41,6 +41,7 @@ export default function SeasonSetup({ config, refresh, refreshing }: {
   const [legs, setLegs] = useState<1 | 2>(1);
   const [benchmark, setBenchmark] = useState<Benchmark>("timed");
   const [parallel, setParallel] = useState(config.match_concurrency);
+  const [engine, setEngine] = useState(true);
   const [calls, setCalls] = useState("4");
   const catalog = new Map(config.models.map(model => [model.id, model]));
   const seats = config.season_roster.map(seat => {
@@ -70,7 +71,7 @@ export default function SeasonSetup({ config, refresh, refreshing }: {
   function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (blocked || !window.confirm(`‘${name.trim()}’ 시즌을 시작할까요?\n${models.length}개 모델, 총 ${total}판, 동시 최대 ${concurrency}판입니다.\n최대 ${budget}회 모델을 호출하며 실제 사용량에 따라 요금이 발생할 수 있습니다.`)) return;
-    create.mutate({ name: name.trim(), models, legs, concurrency, max_calls: maxCalls, benchmark });
+    create.mutate({ name: name.trim(), models, legs, concurrency, engine, max_calls: maxCalls, benchmark });
   }
 
   return <form onSubmit={start} className={styles.layout}>
@@ -79,7 +80,9 @@ export default function SeasonSetup({ config, refresh, refreshing }: {
         <h2 id="players-title">참가 모델 <span>{models.length} / {seats.length} 준비</span></h2>
         <button type="button" disabled={refreshing} onClick={refresh}>{refreshing ? "확인 중" : "등록 상태 새로고침"}</button>
       </div>
-      <p className={styles.note}>여섯 모델이 매 라운드 세 쌍으로 나뉩니다. 한 모델은 한 번에 한 판만 둡니다.</p>
+      <p className={styles.note}>모델별로 한 팀씩, 총 6팀이 경쟁합니다. 같은 회사의 모델끼리도 대국합니다. {concurrency > perRound
+        ? "두 라운드를 함께 진행해 모델마다 최대 두 판을 동시에 둡니다."
+        : "한 라운드가 끝나면 다음 라운드를 시작합니다."}</p>
       <div className={styles.players}>
         {seats.map(({ name, api_model_id, model, options }) => <article key={api_model_id} className={styles.player}>
           <ModelIcon model={api_model_id} size={30} />
@@ -95,7 +98,10 @@ export default function SeasonSetup({ config, refresh, refreshing }: {
         Console에서 모델을 등록·활성화하고 서버의 제공자 API 키를 확인하세요. Gemini는 Vertex AI로 등록하면 Google Cloud를 우선 사용합니다.</p>}
     </section>
     <section className={styles.settings} aria-label="시즌 설정">
-      <div className={styles.row}><h2>시즌 설정</h2><span className={styles.hint}>엔진 분석 없음</span></div>
+      <div className={styles.row}>
+        <h2>시즌 설정</h2>
+        <label className={styles.engine}><input type="checkbox" checked={engine} onChange={e => setEngine(e.target.checked)} />Stockfish 분석</label>
+      </div>
       <label>시즌 이름<input required maxLength={60} placeholder="예: 봄 리그" value={name} onChange={e => setName(e.target.value)} /></label>
       <fieldset><legend>대진 방식</legend>
         <div className={styles.choices}>{([1, 2] as const).map(value => <label key={value}>
@@ -119,7 +125,7 @@ export default function SeasonSetup({ config, refresh, refreshing }: {
       </fieldset>
       <div className={styles.plan}>
         <div className={styles.row}><strong>{rounds}라운드 · 총 {total}판</strong><span>최대 {budget}회 호출</span></div>
-        <div className={styles.lanes} aria-hidden="true">{Array.from({ length: perRound }, (_, i) => <i key={i} data-on={i < concurrency} />)}</div>
+        <div className={styles.lanes} aria-hidden="true">{Array.from({ length: config.match_concurrency }, (_, i) => <i key={i} data-on={i < concurrency} />)}</div>
         <p className={styles.note}>모델 사용량에 따라 요금이 발생할 수 있습니다.</p>
       </div>
       {!config.start_allowed && <p role="alert">이 주소에서는 관전만 가능합니다. 로컬 대국 실행 권한이 필요합니다.</p>}

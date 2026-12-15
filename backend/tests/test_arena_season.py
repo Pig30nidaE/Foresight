@@ -61,7 +61,7 @@ def test_round_robin_schedule(monkeypatch, legs):
 @pytest.mark.parametrize("changes", [
     {"name": "  "}, {"name": "x" * 61}, {"models": list("abcdee")},
     {"models": list("abcde")}, {"models": list("abcdefg")},
-    {"models": [*list("abcde"), ""]}, {"concurrency": 0}, {"concurrency": 4},
+    {"models": [*list("abcde"), ""]}, {"concurrency": 0}, {"concurrency": 7},
     {"legs": 3}, {"max_calls": 0}, {"max_calls": 201}, {"extra": True},
 ])
 def test_request_validation(changes):
@@ -87,7 +87,7 @@ def test_season_projection_and_cancellation(monkeypatch):
                     await conn.run_sync(table.create)
                 games = season.build_games(season.SeasonRequest(name="Cup", models=list(season.ROSTER), max_calls=4))
                 for game in games:
-                    game["settings"] = {"benchmark": "timed", "review": None}
+                    game["settings"] = {"benchmark": "timed", "review": {"engine": "Stockfish 18"}}
                 key = await store.enqueue(conn, games, mode="season")
                 ids = (await conn.execute(sa.select(store.matches.c.id).where(store.matches.c.study_id == key)
                                           .order_by(store.matches.c.study_index))).scalars().all()
@@ -100,9 +100,28 @@ def test_season_projection_and_cancellation(monkeypatch):
                 assert detail["matches"][3]["fen"] == "position"
                 assert detail["matches"][3]["last_move"] == "e2e4"
                 assert detail["matches"][3]["opening"] == {"eco": "B00", "name": "King pawn"}
+                assert detail["matches"][3]["evaluation"] == {"stage": "opening"}
+                await store.append(conn, ids[3], "move", 1, {"uci": "e7e5", "fen": "first"})
+                await store.append(conn, ids[3], "review", 1, {"stage": "preview", "cp": -12})
+                assert (await season.get_season(conn, key))["matches"][3]["evaluation"]["cp"] == -12
+                await store.append(conn, ids[3], "move", 2, {"uci": "g1f3", "fen": "second"})
+                await store.append(conn, ids[3], "review", 1, {"stage": "final", "cp": -9})
+                assert (await season.get_season(conn, key))["matches"][3]["evaluation"] is None
+                await store.append(conn, ids[3], "review", 2, {"stage": "preview", "cp": 31})
+                score = {"stage": "final", "cp": None, "mate": 2, "wdl": [1000, 0, 0]}
+                await store.append(conn, ids[3], "review", 2, {**score, "pv": ["hidden"]})
+                assert (await season.get_season(conn, key))["matches"][3]["evaluation"] == score
+                await store.append(conn, ids[3], "move", 3, {"uci": "d7d6", "fen": "third"})
+                await store.append(conn, ids[3], "review_error", 3, {"reason": "review_failed"})
+                assert (await season.get_season(conn, key))["matches"][3]["evaluation"]["stage"] == "error"
                 assert "secret" not in str(detail)
                 assert sum(item["played"] for item in detail["standings"]) == 4
-                assert sum(item["points"] for item in detail["standings"]) == 2
+                points = {item["model"]: item["points"] for item in detail["standings"]}
+                assert set(points) == set(season.ROSTER)
+                assert points[games[0]["white"]] == 3
+                assert points[games[0]["black"]] == 0
+                assert points[games[1]["white"]] == points[games[1]["black"]] == 1
+                assert points[games[2]["white"]] == points[games[2]["black"]] == 0
                 summary = await season.list_seasons(conn, 1, 0)
                 assert (summary["seasons"][0]["finished"], summary["seasons"][0]["running"], summary["seasons"][0]["queued"]) == (3, 1, 11)
                 assert not summary["has_more"]

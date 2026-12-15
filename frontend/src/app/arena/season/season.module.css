@@ -18,7 +18,7 @@
 .page button { font-size: 13px; font-weight: 600; color: var(--tint); min-height: 32px; }
 .page button:disabled { opacity: .45; }
 .page button:not(:disabled):hover { color: white; }
-.page :is(input:not([type=radio]), select) {
+.page :is(input:not([type=radio], [type=checkbox]), select) {
   width: 100%; min-width: 0; padding: 10px 12px; background: #0d1421; border: 1px solid #414d60;
   color: var(--color-chess-primary); border-radius: 6px; font-size: 14px; font-weight: 500;
 }
@@ -56,6 +56,8 @@
 .settings, .standings { display: grid; gap: 18px; padding: clamp(18px, 2.1vw, 26px); border-radius: 10px; border: 1px solid var(--line); background: #121b2af2; }
 .settings :is(label, legend) { font-size: 13px; font-weight: 600; }
 .settings label { display: grid; gap: 7px; min-width: 0; }
+.settings .engine { display: flex; align-items: center; cursor: pointer; min-height: 32px; }
+.engine input { width: 16px; height: 16px; accent-color: var(--tint); cursor: pointer; }
 .settings fieldset { min-width: 0; }
 .settings legend { margin-bottom: 7px; }
 .settings fieldset + .note, .fields + .row { margin-top: -10px; }
@@ -85,6 +87,11 @@
 .play section { min-width: 0; }
 .boards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 188px), 1fr)); gap: 18px; margin-top: 12px; }
 .boardLink { min-width: 0; max-width: 320px; display: grid; gap: 9px; padding-block: 4px; }
+.boardInfo, .score { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.boardInfo { justify-content: space-between; color: var(--soft); }
+.score { color: var(--color-chess-primary); font-weight: 600; }
+.track { width: clamp(28px, 4vw, 62px); height: 7px; background: #090e17; border: 1px solid #637186; border-radius: 2px; overflow: hidden; }
+.track span { display: block; height: 100%; background: #f7fafc; }
 .board { aspect-ratio: 1; border-radius: 5px; overflow: hidden; pointer-events: none; container-type: inline-size; --mate-square: #b6777a; }
 .boardLink:hover .board { outline: 2px solid var(--tint); outline-offset: 3px; }
 .name { display: flex; gap: 7px; align-items: center; min-width: 0; font-size: 13px; font-weight: 600; }
@@ -134,4 +141,5 @@
   .fixture > svg { grid-area: 1 / 3 / 3; }
   .standings { padding-inline: 10px; }
   .fields { grid-template-columns: minmax(0,1fr); }
+  .choices:has(input[name=parallel]) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }

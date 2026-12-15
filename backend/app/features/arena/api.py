@@ -208,7 +208,7 @@ async def update_schedule(key: UUID, body: management.ScheduleInput):
     return row
 
 
-async def _enqueue(configs, *, benchmark: Benchmark, mode=None):
+async def _enqueue(configs, *, benchmark: Benchmark, mode=None, engine: bool = True):
     participants = {game[side] for game in configs for side in ("white", "black")}
     async with _db().begin() as conn:
         query = (sa.select(registry.registry)
@@ -232,7 +232,7 @@ async def _enqueue(configs, *, benchmark: Benchmark, mode=None):
             variant = game.pop("prompt_variant")
             game.update(start_fen=game.get("start_fen") or chess.STARTING_FEN,
                         settings={**MATCH_SETTINGS, "max_calls": game["max_calls"],
-                                  "review": None if mode == "season" else REVIEW_SETTINGS,
+                                  "review": REVIEW_SETTINGS if engine else None,
                                   "benchmark": benchmark, "prompt_variant": variant,
                                   "public_analysis": public_analysis_requested(variant, snapshots),
                                   "time_control": MATCH_SETTINGS["time_control"] if benchmark == "timed" else None},
@@ -302,7 +302,7 @@ async def create_season(body: season.SeasonRequest):
         games = await asyncio.to_thread(season.build_games, body)
     except OpeningPoolUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
-    return await _enqueue(games, benchmark=body.benchmark, mode="season")
+    return await _enqueue(games, benchmark=body.benchmark, mode="season", engine=body.engine)
 
 
 @router.get("/seasons")

@@ -26,11 +26,12 @@ export type OpeningLabel = { name: string; eco: string };
 export type OpeningDraw = OpeningLabel & { rank: number; games: number; since: string; until: string; line?: OpeningLabel };
 export type ArenaEvent = { seq: number; type: string; ply: number; data: Record<string, unknown>; at: string; opening?: OpeningLabel };
 export type Adjudication = { win_permille: number; consecutive_plies: number } & ({ rule: "stockfish-wdl-v1" } | { rule: "stockfish-decisive-v2"; min_board_ply: number; min_cp: number; min_material: number; max_mate: number });
-export type Match = { id: string; white: string; black: string; model_settings?: { white: RuntimeModel; black: RuntimeModel }; start_fen: string; moves: string[]; opening_draw?: OpeningDraw; opening_positions?: (OpeningLabel | null)[]; max_calls: number; settings?: { adjudication?: Adjudication; benchmark?: Benchmark; prompt_variant?: PromptVariant; public_analysis?: boolean; time_control?: TimeControl | null; token_reference?: TokenCounts; token_budget?: TokenCounts }; status: string; events: ArenaEvent[]; season?: { id: string; name: string; round: number } };
-export type SeasonInput = { name: string; models: string[]; legs: 1 | 2; concurrency: number; max_calls: number; benchmark: Benchmark };
+export type Match = { id: string; white: string; black: string; model_settings?: { white: RuntimeModel; black: RuntimeModel }; start_fen: string; moves: string[]; opening_draw?: OpeningDraw; opening_positions?: (OpeningLabel | null)[]; max_calls: number; settings?: { review?: { engine: string } | null; adjudication?: Adjudication; benchmark?: Benchmark; prompt_variant?: PromptVariant; public_analysis?: boolean; time_control?: TimeControl | null; token_reference?: TokenCounts; token_budget?: TokenCounts }; status: string; events: ArenaEvent[]; season?: { id: string; name: string; round: number } };
+export type SeasonInput = { name: string; models: string[]; legs: 1 | 2; concurrency: number; engine: boolean; max_calls: number; benchmark: Benchmark };
 export type SeasonMatch = {
   id: string; round: number; white: string; black: string; status: "queued" | "running" | "completed" | "limit" | "interrupted";
   result: string | null; reason: string | null; opening: OpeningLabel; fen: string | null; last_move: string | null;
+  evaluation: Pick<Review, "stage" | "cp" | "mate" | "wdl"> | { stage: "opening" } | { stage: "error" } | null;
 };
 export type Season = Omit<SeasonInput, "models"> & {
   id: string; created_at: string; matches: SeasonMatch[];

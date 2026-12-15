@@ -15,6 +15,7 @@ from .review import Reviewer
 logger = logging.getLogger(__name__)
 # Session lock, deliberately held across commits and across the provider request.
 _WORKER_LOCK = 0x464F52454152454E
+MAX_MATCH_CONCURRENCY = 6
 
 
 class _MatchStopped(Exception):
@@ -126,12 +127,15 @@ async def claim(conn):
                         sa.func.count().filter(m.c.status == "running").label("running"))
               .where(m.c.mode == "season", m.c.status.in_(("queued", "running")))
               .group_by(m.c.study_id).subquery())
+    # Six participants make three boards per round. Only open the next
+    # round when requested, so no player has more than two games in flight.
+    limit = season["concurrency"].as_integer()
+    last_round = active.c.round + sa.case((limit > 3, 1), else_=0)
     query = (sa.select(m.c.id, m.c.config)
              .outerjoin(active, active.c.study_id == m.c.study_id)
              .where(m.c.status == "queued", sa.or_(
                  m.c.mode.is_distinct_from("season"),
-                 sa.and_(active.c.running < season["concurrency"].as_integer(),
-                         active.c.round == season["round"].as_integer())))
+                 sa.and_(active.c.running < limit, season["round"].as_integer() <= last_round)))
              .order_by(m.c.created_at, m.c.study_index, m.c.id)
              .limit(1).with_for_update(of=m, skip_locked=True))
     row = (await conn.execute(query)).one_or_none()
@@ -141,9 +145,9 @@ async def claim(conn):
 
 
 def match_concurrency():
-    value = int(os.getenv("ARENA_MATCH_CONCURRENCY", "3"))
-    if not 1 <= value <= 3:
-        raise ValueError("ARENA_MATCH_CONCURRENCY must be 1, 2 or 3")
+    value = int(os.getenv("ARENA_MATCH_CONCURRENCY", MAX_MATCH_CONCURRENCY))
+    if not 1 <= value <= MAX_MATCH_CONCURRENCY:
+        raise ValueError(f"ARENA_MATCH_CONCURRENCY must be between 1 and {MAX_MATCH_CONCURRENCY}")
     return value
 
 
