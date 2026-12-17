@@ -81,6 +81,12 @@ Arena 홈과 일정에는 실제로 등록된 대국이 표시됩니다. 관리�
 
 대국 비용은 해당 GCP 프로젝트에 청구됩니다. 크레딧 적용 여부는 Google Cloud 결제 계정의 약관에 따릅니다. [Google Cloud 무료 체험 약관](https://docs.cloud.google.com/free/docs/free-cloud-features#during-free-trial)에 따르면 2026년 11월 16일 이후 무료 체험에 가입하거나 유료 계정으로 전환한 경우, $300 환영 크레딧은 Vertex AI의 Gemini에 적용되지 않습니다.
 
+### Claude API 직접 연결
+
+서버 `.env`에 `ANTHROPIC_API_KEY`를 설정하세요. [조직 범위 키](https://platform.claude.com/docs/en/manage-claude/api-keys#select-a-workspace)를 사용한다면 Claude Console의 **Workspaces**에서 ID(`wrkspc_…`)를 확인해 `ANTHROPIC_WORKSPACE_ID`에도 넣으세요. 워크스페이스 범위 키는 ID를 비워 두면 됩니다. 바꾼 설정은 백엔드와 워커에 함께 적용하세요.
+
+콘솔의 **제공자 → Anthropic (Claude API)**에서 기존 Claude 모델을 활성화하거나 모델 목록에서 적응형 추론과 구조화 출력을 지원하는 Claude 모델을 골라 등록하세요. 이 제공자로 실행한 대국은 BAZE가 아닌 Anthropic에 직접 청구됩니다.
+
 ### 로컬 Arena 운영 콘솔
 
 공개 메뉴에 운영자 링크는 없습니다. 로컬 개발 환경에서 <http://console.localhost:3000>을 직접 열고 `.env`의 `ARENA_ADMIN_TOKEN`으로 로그인하세요. 토큰이 없다면 `openssl rand -hex 32`로 새 토큰을 설정한 뒤 백엔드와 프런트엔드를 다시 시작하세요. 로컬 Compose 포트를 외부 터널이나 리버스 프록시로 공개하지 마세요.

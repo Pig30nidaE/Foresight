@@ -41,6 +41,7 @@ def test_admin_provider_choices_are_authorized_and_follow_worker_routing(monkeyp
     monkeypatch.setenv("ARENA_LOCAL_ADMIN", "1")
     monkeypatch.setenv("ARENA_ADMIN_TOKEN", TOKEN)
     monkeypatch.setenv("OPENAI_API_KEY", "direct-key-must-not-leak")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "claude-key-must-not-leak")
     monkeypatch.setenv("GROQ_API_KEY", " ")
     monkeypatch.delenv("BAZE_API_KEY", raising=False)
 
@@ -50,9 +51,12 @@ def test_admin_provider_choices_are_authorized_and_follow_worker_routing(monkeyp
             response = await client.get("/admin/providers", headers=HEADERS)
             assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
             assert "direct-key-must-not-leak" not in response.text
+            assert "claude-key-must-not-leak" not in response.text
             sources = {item["id"]: item for item in response.json()["providers"]}
             assert sources["openai"]["key_configured"] is True
             assert sources["openai"]["discovery"] is True
+            assert sources["anthropic"]["label"] == "Anthropic (Claude API)"
+            assert sources["anthropic"]["key_configured"] and sources["anthropic"]["discovery"]
             assert sources["groq"]["key_configured"] is False
             assert sources["baze"]["key_configured"] is False
             assert sources["baze"]["discovery"] is True

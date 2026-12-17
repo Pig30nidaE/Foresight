@@ -5,11 +5,13 @@ import time
 
 import httpx
 
+from ..provider_policy import anthropic_headers
 from .common import (REQUEST_TIMEOUT_SECONDS, OutputBudgetExceeded,
                      ProviderInterrupted, ProviderResult, check_status, events, mark_timing)
 from .session import client_session, observe_response
 
 
+_MESSAGES_ENDPOINT = "https://api.anthropic.com/v1/messages"
 _CHESS_OUTPUT = {
     "type": "json_schema",
     "schema": {
@@ -52,7 +54,7 @@ def _usage(raw):
     return result
 
 
-async def request_move(model, prompt, _on_summary, *, key, effort, endpoint="https://api.anthropic.com/v1/messages",
+async def request_move(model, prompt, _on_summary, *, key, effort, endpoint=_MESSAGES_ENDPOINT,
                        total_timeout=REQUEST_TIMEOUT_SECONDS):
     # Messages requires max_tokens. Use the model maximum for the registered
     # adaptive Claude models, never a per-move allocation or thinking budget.
@@ -67,9 +69,8 @@ async def request_move(model, prompt, _on_summary, *, key, effort, endpoint="htt
     try:
         async with asyncio.timeout(total_timeout):
             async with client_session() as client:
-                async with client.stream("POST", endpoint,
-                                         headers={"x-api-key": key, "anthropic-version": "2026-10-21"},
-                                         json=payload) as response:
+                headers = anthropic_headers(key, direct=endpoint == _MESSAGES_ENDPOINT)
+                async with client.stream("POST", endpoint, headers=headers, json=payload) as response:
                     mark_timing("headers_ms")
                     observe_response(response)
                     check_status(response)

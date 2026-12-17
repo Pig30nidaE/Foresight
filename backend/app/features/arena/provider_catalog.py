@@ -3,7 +3,7 @@ import json
 
 import httpx
 
-from .provider_policy import PROVIDERS, baze_path, provider_configuration, valid_api_model_id
+from .provider_policy import PROVIDERS, anthropic_headers, baze_path, provider_configuration, valid_api_model_id
 
 
 class ProviderCatalogError(Exception):
@@ -33,7 +33,7 @@ _MAX_MODELS = 1000
 
 
 def provider_catalog() -> list[dict]:
-    return [{"id": name, "label": policy.company, "key_env": policy.key_env,
+    return [{"id": name, "label": policy.label or policy.company, "key_env": policy.key_env,
              "key_configured": provider_configuration(name)[2] is None,
              "docs_url": _SOURCES[name][1] if name in _SOURCES else _MANUAL_DOCS[name],
              "discovery": name in _SOURCES}
@@ -50,7 +50,7 @@ async def discover_models(provider: str) -> list[dict]:
         raise ProviderCatalogError(409, reason)
     headers = {"Authorization": f"Bearer {key}"}
     if provider == "anthropic":
-        headers = {"x-api-key": key, "anthropic-version": "2026-10-21"}
+        headers = anthropic_headers(key, direct=True)
     elif provider == "google":
         headers = {"x-goog-api-key": key}
     try:

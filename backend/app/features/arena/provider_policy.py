@@ -30,11 +30,12 @@ class ProviderPolicy:
     company: str
     key_env: str
     namespaced_ids: bool = False
+    label: str | None = None
 
 
 PROVIDERS = {
     "openai": ProviderPolicy("OpenAI", "OPENAI_API_KEY"),
-    "anthropic": ProviderPolicy("Anthropic", "ANTHROPIC_API_KEY"),
+    "anthropic": ProviderPolicy("Anthropic", "ANTHROPIC_API_KEY", label="Anthropic (Claude API)"),
     "google": ProviderPolicy("Google", "GEMINI_API_KEY"),
     "vertex": ProviderPolicy("Google Cloud (Vertex AI)", "VERTEX_AI_API_KEY"),
     "groq": ProviderPolicy("Groq", "GROQ_API_KEY", namespaced_ids=True),
@@ -50,6 +51,13 @@ PROVIDER_COMPANIES = {
     "minimax": "MiniMax", "zhipu": "Zhipu AI",
 }
 LEGACY_OPENAI_MODELS = frozenset(("gpt-6.1-terra", "gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra"))
+
+
+def anthropic_headers(key: str, *, direct: bool) -> dict[str, str]:
+    headers = {"x-api-key": key, "anthropic-version": "2026-10-21"}
+    if direct and (workspace_id := os.getenv("ANTHROPIC_WORKSPACE_ID", "").strip()):
+        headers["anthropic-workspace-id"] = workspace_id
+    return headers
 
 
 def baze_adapter(api_model_id: str) -> str:
