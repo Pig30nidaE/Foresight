@@ -155,9 +155,10 @@
 @media (max-width: 660px) {
   :global(html):has(.shell), .shell { --arena-nav-height: 88px; }
   .navInner { gap: 12px; }
-  .nav { flex: 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 6px; justify-items: center; }
+  .nav { flex: 1; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0 6px; justify-items: center; }
   .nav a, .login { font-size: clamp(11px, 3vw, 13px); }
-  .nav a { min-height: 36px; }
+  .nav a { grid-column: span 2; min-height: 36px; }
+  .nav a:nth-last-child(-n+2) { grid-column: span 3; }
   .nav a::after { bottom: 2px; }
   .sectionHeading { align-items: start; }
   .sectionHeading small { font-size: 10px; }

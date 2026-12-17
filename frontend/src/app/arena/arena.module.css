@@ -147,10 +147,6 @@
   justify-content: center;
   gap: 9px 8px;
 }
-.spectatorGrid .mainBoard[data-engine-off="true"] {
-  grid-template-columns: 0 minmax(0, 1fr);
-  column-gap: 0;
-}
 .replayControls { grid-area: controls; display: flex; align-items: center; min-width: 0; gap: 5px; }
 .replayControls button { display: grid; flex: 0 0 26px; height: 26px; place-items: center; border: 1px solid #30394b; border-radius: 7px; background: #101622; }
 .replayControls button:disabled { opacity: .45; }

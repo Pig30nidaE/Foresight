@@ -29,11 +29,17 @@ def invoke(config, summaries):
     return asyncio.run(providers.request_move("alias", "prompt", collect, configuration=config))
 
 
-def test_anthropic_private_thinking_public_move_and_usage(monkeypatch):
+@pytest.mark.parametrize("workspace_id", [None, "wrkspc_01AbCdEfGhJkLmNpQrStUvWx"])
+def test_anthropic_private_thinking_public_move_and_usage(monkeypatch, workspace_id):
+    if workspace_id is None:
+        monkeypatch.delenv("ANTHROPIC_WORKSPACE_ID", raising=False)
+    else:
+        monkeypatch.setenv("ANTHROPIC_WORKSPACE_ID", workspace_id)
     def handler(request):
         assert request.url.host == "api.anthropic.com"
         assert request.headers["x-api-key"] == "secret-key"
         assert request.headers["anthropic-version"] == "2026-10-21"
+        assert request.headers.get("anthropic-workspace-id") == workspace_id
         payload = json.loads(request.content)
         assert payload["model"] == "claude-native" and payload["max_tokens"] == 128_000
         assert payload["thinking"] == {"type": "adaptive", "display": "omitted"}
@@ -151,6 +157,63 @@ def test_google_payload_summary_privacy_and_usage(monkeypatch):
     assert result.usage == {"input_tokens": 10, "output_tokens": 8, "reasoning_tokens": 5}
 
 
+@pytest.mark.parametrize("location,host", [
+    ("", "aiplatform.googleapis.com"),
+    ("europe-west4", "europe-west4-aiplatform.googleapis.com"),
+    ("us", "aiplatform.us.rep.googleapis.com"),
+    ("eu", "aiplatform.eu.rep.googleapis.com"),
+])
+def test_vertex_stream_is_scoped_to_the_billing_project(monkeypatch, location, host):
+    def handler(request):
+        assert str(request.url) == (
+            f"https://{host}/v1/projects/arena-billing/locations/{location or 'global'}"
+            "/publishers/google/models/gemini-3.8-flash:streamGenerateContent?alt=sse"
+        )
+        assert request.headers["x-goog-api-key"] == "vertex-key"
+        assert json.loads(request.content)["generationConfig"]["thinkingConfig"] == {
+            "thinkingLevel": "HIGH", "includeThoughts": True,
+        }
+        return httpx.Response(200, text=sse(
+            {"candidates": [{"content": {"parts": [
+                {"thought": True, "text": "public summary", "thoughtSignature": "private"},
+                {"text": "e2e4"},
+            ]}}]},
+            {"candidates": [{"finishReason": "STOP"}], "usageMetadata": {
+                "promptTokenCount": 10, "candidatesTokenCount": 3, "thoughtsTokenCount": 5,
+            }},
+        ))
+
+    config = setup(monkeypatch, "google", handler)
+    config.update(provider="vertex", api_model_id="gemini-3.8-flash")
+    monkeypatch.setenv("VERTEX_AI_API_KEY", "vertex-key")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "arena-billing")
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", location)
+
+    assert providers.requests_public_summary(config)
+    summaries = []
+    result = invoke(config, summaries)
+    assert summaries == ["public summary"] and result.text == "e2e4"
+    assert result.usage == {"input_tokens": 10, "output_tokens": 8, "reasoning_tokens": 5}
+
+
+@pytest.mark.parametrize("env,value", [
+    ("VERTEX_AI_API_KEY", ""),
+    ("GOOGLE_CLOUD_PROJECT", ""),
+    ("GOOGLE_CLOUD_PROJECT", "arena-billing/locations/other"),
+    ("GOOGLE_CLOUD_LOCATION", "example.com/path"),
+])
+def test_vertex_unconfigured_never_falls_back_to_developer_api(monkeypatch, env, value):
+    config = setup(monkeypatch, "google", lambda request: pytest.fail("network must not be called"))
+    config.update(provider="vertex", api_model_id="gemini-3.8-flash")
+    monkeypatch.setenv("VERTEX_AI_API_KEY", "vertex-key")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "arena-billing")
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "global")
+    monkeypatch.setenv(env, value)
+
+    with pytest.raises(providers.ProviderInterrupted, match="^provider_unavailable$"):
+        invoke(config, [])
+
+
 @pytest.mark.parametrize("provider,event,reason", [
     ("anthropic", {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}, "usage": {"output_tokens": 42}}, "provider_output_limit"),
     ("anthropic", {"type": "message_delta", "delta": {"stop_reason": "refusal"}}, "provider_refusal"),
@@ -219,6 +282,7 @@ def test_baze_routes_models_without_native_fallback(
     def handle(request):
         assert str(request.url) == "https://factchat-cloud.mindlogic.ai" + path
         assert request.headers[header] == auth
+        assert "anthropic-workspace-id" not in request.headers
         payload = json.loads(request.content)
         assert payload["model"] == model
         if provider == "anthropic":
@@ -231,6 +295,7 @@ def test_baze_routes_models_without_native_fallback(
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: ORIGINAL_HTTPX_CLIENT(
         transport=httpx.MockTransport(handle), **kwargs))
     monkeypatch.setenv(key_env, "native-test")
+    monkeypatch.setenv("ANTHROPIC_WORKSPACE_ID", "wrkspc_01AbCdEfGhJkLmNpQrStUvWx")
     monkeypatch.delenv("BAZE_API_KEY", raising=False)
     config = {"id": "alias", "provider": "baze", "api_model_id": model, "reasoning_effort": "medium"}
     with pytest.raises(providers.ProviderInterrupted, match="^provider_unavailable$"):
@@ -275,6 +340,23 @@ def test_baze_gemini_native_stream_separates_summary_answer_and_usage(monkeypatc
     assert summaries == (["If ", "e4 e5"] if summary else [])
     assert result.text == "e2e4"
     assert result.usage == {"input_tokens": 22, "output_tokens": 103, "reasoning_tokens": 100}
+
+
+@pytest.mark.parametrize("workspace_id", ["", "wrkspc_01AbCdEfGhJkLmNpQrStUvWx"])
+def test_anthropic_model_discovery_uses_the_configured_workspace(monkeypatch, workspace_id):
+    from app.features.arena.provider_catalog import discover_models
+
+    def handle(request):
+        assert request.method == "GET" and request.url.host == "api.anthropic.com"
+        assert request.url.path == "/v1/models" and request.headers["x-api-key"] == "claude-test"
+        assert request.headers.get("anthropic-workspace-id") == (workspace_id or None)
+        return httpx.Response(200, json={"data": [{"id": "claude-sonnet-5-5"}]})
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "claude-test")
+    monkeypatch.setenv("ANTHROPIC_WORKSPACE_ID", f" {workspace_id} ")
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: ORIGINAL_HTTPX_CLIENT(
+        transport=httpx.MockTransport(handle), **kwargs))
+    assert asyncio.run(discover_models("anthropic")) == [{"api_model_id": "claude-sonnet-5-5"}]
 
 
 def test_baze_discovery_accepts_chat_and_filters_incompatible_endpoints(monkeypatch):

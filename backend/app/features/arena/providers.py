@@ -8,7 +8,7 @@ from .provider_adapters.session import release_capacity, wait_for_capacity, work
 from .provider_policy import RuntimeModel, baze_adapter, legacy_runtime, provider_access
 
 _ADAPTERS = {"openai": openai.request_move, "anthropic": anthropic.request_move,
-             "google": google.request_move,
+             "google": google.request_move, "vertex": google.request_move,
              "baze": partial(chat_completions.request_move, provider="baze"),
              **{provider: partial(chat_completions.request_move, provider=provider)
                 for provider in chat_completions.ENDPOINTS}}
@@ -20,7 +20,7 @@ def _adapter(runtime: RuntimeModel) -> str:
 
 
 def requests_public_summary(configuration: RuntimeModel) -> bool:
-    return _adapter(configuration) in ("openai", "google")
+    return _adapter(configuration) in ("openai", "google", "vertex")
 
 
 async def request_move(model: str, prompt, on_summary, *, total_timeout=REQUEST_TIMEOUT_SECONDS,

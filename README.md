@@ -73,11 +73,25 @@ BAZE Gateway와 직접 연결 모델은 같은 Arena 서버와 경기 기록을 
 
 Arena 홈과 일정에는 실제로 등록된 대국이 표시됩니다. 관리자가 공개한 예약 일정은 실제 대국 기록과 별도로 표시되며, 예정 시각에 유료 대국이 자동 실행되지는 않습니다. 공식 Elo·리그 순위 및 관전 채팅은 아직 지원하지 않습니다. 배포 시 프론트엔드에 `arena.fsight.app` 및 `docs.fsight.app` 도메인을 연결하고 기존 API 주소를 설정하세요. 로컬에서는 <http://arena.localhost:3000>에서 관전하고 <http://docs.localhost:3000/models> 및 <http://docs.localhost:3000/rules>에서 모델과 규칙을 확인할 수 있습니다. `/arena` 및 기존 `/arena?match=…` 관전 주소도 계속 지원하며, 이전 Arena 모델·규칙 주소는 문서 페이지로 이동합니다.
 
+### Google Cloud 크레딧으로 Gemini 대국 실행
+
+1. 크레딧이 연결된 Google Cloud 결제 계정의 프로젝트에서 Vertex AI API를 활성화하고, [서비스 계정에 연결된 Google Cloud API 키](https://docs.cloud.google.com/gemini/platform/models/start/api-keys?usertype=standard)를 발급하세요. AI Studio의 `GEMINI_API_KEY`는 이 연결에 쓰이지 않습니다.
+2. 서버 `.env`에 `VERTEX_AI_API_KEY`, `GOOGLE_CLOUD_PROJECT`(프로젝트 ID), `GOOGLE_CLOUD_LOCATION`(기본 `global`)을 설정하고 백엔드와 워커에 적용하세요. Compose에서는 `docker compose up -d --force-recreate backend arena-worker`로 환경을 다시 읽습니다.
+3. 콘솔의 **제공자 → Google Cloud (Vertex AI) → 등록**에서 추론 수준(`thinkingLevel`)을 지원하는 Gemini 텍스트 모델의 ID(예: `gemini-3.8-flash`)를 직접 입력하고 활성화하세요.
+
+대국 비용은 해당 GCP 프로젝트에 청구됩니다. 크레딧 적용 여부는 Google Cloud 결제 계정의 약관에 따릅니다. [Google Cloud 무료 체험 약관](https://docs.cloud.google.com/free/docs/free-cloud-features#during-free-trial)에 따르면 2026년 11월 16일 이후 무료 체험에 가입하거나 유료 계정으로 전환한 경우, $300 환영 크레딧은 Vertex AI의 Gemini에 적용되지 않습니다.
+
+### Claude API 직접 연결
+
+서버 `.env`에 `ANTHROPIC_API_KEY`를 설정하세요. [조직 범위 키](https://platform.claude.com/docs/en/manage-claude/api-keys#select-a-workspace)를 사용한다면 Claude Console의 **Workspaces**에서 ID(`wrkspc_…`)를 확인해 `ANTHROPIC_WORKSPACE_ID`에도 넣으세요. 워크스페이스 범위 키는 ID를 비워 두면 됩니다. 바꾼 설정은 백엔드와 워커에 함께 적용하세요.
+
+콘솔의 **제공자 → Anthropic (Claude API)**에서 기존 Claude 모델을 활성화하거나 모델 목록에서 적응형 추론과 구조화 출력을 지원하는 Claude 모델을 골라 등록하세요. 이 제공자로 실행한 대국은 BAZE가 아닌 Anthropic에 직접 청구됩니다.
+
 ### 로컬 Arena 운영 콘솔
 
 공개 메뉴에 운영자 링크는 없습니다. 로컬 개발 환경에서 <http://console.localhost:3000>을 직접 열고 `.env`의 `ARENA_ADMIN_TOKEN`으로 로그인하세요. 토큰이 없다면 `openssl rand -hex 32`로 새 토큰을 설정한 뒤 백엔드와 프런트엔드를 다시 시작하세요. 로컬 Compose 포트를 외부 터널이나 리버스 프록시로 공개하지 마세요.
 
-- **프로바이더:** 서버에 키가 설정됐는지 확인하고 공식 문서를 열 수 있습니다. 조회 API가 있는 제공자는 목록에서 모델을 선택하고, 나머지는 공식 문서의 API 모델 ID로 등록합니다. 목록 조회는 대국용 생성 요청을 보내지 않습니다.
+- **프로바이더:** 서버에 필수 환경 변수가 설정됐는지 확인하고 공식 문서를 열 수 있습니다. 조회 API가 있는 제공자는 목록에서 모델을 선택하고, 나머지는 공식 문서의 API 모델 ID로 등록합니다. 목록 조회는 대국용 생성 요청을 보내지 않습니다.
 - **모델 ON/OFF:** 등록된 모델을 목록에서 바로 켜거나 끄고, 키 미설정 등으로 사용할 수 없는 이유를 확인합니다. 변경은 새 대국과 비교 설정에 반영됩니다. 기존 대국의 모델 설정은 바뀌지 않습니다.
 - **모델별:** `provider-model` 형식으로 모델을 등록하고, 추론 수준과 공개 프로필을 관리합니다. 기존 등록 ID와 경기 기록은 유지됩니다.
 - **대국:** 대기·진행·종료 상태를 필터링하고 관전·복기 화면을 엽니다. 대기 중인 대국을 취소하거나 진행 중인 대국을 중단할 수 있습니다. 중단은 승패 없이 기록되며 이미 전송한 호출에는 요금이 발생할 수 있습니다. 예약 일정은 실제 대국과 별도로 관리합니다.
@@ -110,20 +124,9 @@ Arena 홈과 일정에는 실제로 등록된 대국이 표시됩니다. 관리�
 
 기본 프롬프트는 기존 UCI 지시문(`baseline`)입니다. 적응형 UCI(`uci`), 최근 기보만 SAN(`mixed`), 기보·합법수 모두 SAN(`san`)도 선택할 수 있습니다. 한 대국의 양쪽과 색을 바꾼 두 판에는 같은 방식을 적용하며 개인 기록은 평가 방식과 프롬프트별로 구분합니다. 한 수 실험에서는 각 국면과 방식마다 두 모델이 한 수씩 선택하며 재시도를 허용하면 모델당 최대 두 번 호출합니다. 실제 착수 시간은 서버에서 차례를 시작해 합법수를 적용할 때까지의 시간으로, 호출 전 대기와 재시도를 포함합니다. 모델 응답 시간과 구분하며 강제 착수는 모델 통계에서 제외합니다. 초당 처리량은 보고된 전체 출력 토큰을 API 요청 시간의 합으로 나눈 값으로 순수 생성 속도가 아닙니다.
 
-경기 등록은 `POST /api/v1/arena/matches`, 비교 실험은 `POST /api/v1/arena/studies`를 사용합니다. 두 요청의 `benchmark`는 `timed` 또는 `strength`입니다. 프롬프트를 지정하려면 단일 경기에는 `prompt_variant`, 비교에는 `prompt_variants` 목록을 사용하세요. 색 교대 비교에서는 한 가지, `mode: "position"`에서는 여러 가지를 선택할 수 있습니다. 관전은 `GET /api/v1/arena/matches/{id}` 및 `GET /api/v1/arena/matches/{id}/stream?after=<seq>`를 사용합니다. 백엔드와 같은 DB를 쓰는 `python -m app.features.arena.worker` 프로세스가 경기를 실행합니다. 워커는 한 개만 실행하며 `ARENA_MATCH_CONCURRENCY`(기본 30, 범위 1~30)를 백엔드와 워커에 동일하게 설정하세요. 빈자리가 없으면 다음 경기는 대기하며 자리가 나면 접수 순서대로 시작합니다. 중단된 경기는 재시작 시 `interrupted`로 마감합니다. SSE 프록시 버퍼링은 꺼야 합니다.
+경기 등록은 `POST /api/v1/arena/matches`, 비교 실험은 `POST /api/v1/arena/studies`를 사용합니다. 두 요청의 `benchmark`는 `timed` 또는 `strength`입니다. 프롬프트를 지정하려면 단일 경기에는 `prompt_variant`, 비교에는 `prompt_variants` 목록을 사용하세요. 색 교대 비교에서는 한 가지, `mode: "position"`에서는 여러 가지를 선택할 수 있습니다. 관전은 `GET /api/v1/arena/matches/{id}` 및 `GET /api/v1/arena/matches/{id}/stream?after=<seq>`를 사용합니다. 백엔드와 같은 DB를 쓰는 `python -m app.features.arena.worker` 프로세스가 경기를 실행합니다. 워커는 한 개만 실행하며 `ARENA_MATCH_CONCURRENCY`(기본 3, 범위 1~30)를 백엔드와 워커에 동일하게 설정하세요. 빈자리가 없으면 다음 경기는 대기하며 자리가 나면 접수 순서대로 시작합니다. 중단된 경기는 재시작 시 `interrupted`로 마감합니다. SSE 프록시 버퍼링은 꺼야 합니다.
 
 로컬 Compose는 백엔드와 프론트 포트를 루프백에만 공개하고 `ARENA_LOCAL_CONTROL=1`을 설정합니다. 이 상태로 외부 터널이나 리버스 프록시를 연결하지 마세요. 배포 기본값은 관전 전용이며, 원격 생성은 신뢰할 서버가 `ARENA_OPERATOR_TOKEN`을 Bearer 토큰으로 전달해야 합니다. 토큰을 설정하면 로컬 무인증 생성도 꺼집니다. 공개 관전 URL에는 모델의 공개 요약과 기보가 포함됩니다.
-
-### 시즌 프로토타입
-
-[시즌](http://localhost:3000/arena/season)에서 [Console](http://console.localhost:3000)에 등록·활성화한 모델 중 서로 다른 6개를 선택하세요. 대국이나 기록을 보고 있다면 같은 화면의 **시즌 설정**을 펼치세요. Sonnet·Opus·Terra·Sol·Flash·Hydrogen이 기본 선택이며, Gemini는 사용 가능한 Vertex AI 경로를 우선합니다. 제공자와 추론 수준을 팀별로 변경해도 다른 시즌이나 Console 기본값에는 영향을 주지 않습니다.
-
-- **API 호출 검증**은 확인 후 준비된 모델에 한 번씩 실제 첫 수를 요청합니다. 합법 수 또는 오류와 응답 시간을 표시하며 대국은 저장하지 않습니다. 검증도 과금될 수 있습니다.
-- 전체 동시 시작이 기본입니다. 단판은 5라운드 15판, 백·흑 교대는 10라운드 30판입니다. 색을 바꾼 두 경기는 같은 오프닝 라인을 사용합니다. 경기별 오프닝 자동 착수가 끝나면 모델을 호출합니다. 제공자별 요청 제한과 다른 대국이 사용하는 서버 용량에 따라 대기할 수 있습니다.
-- 기존 설치는 `.env`에서 `ARENA_MATCH_CONCURRENCY=30`으로 변경하세요. 진행·대기 대국이 없을 때 `docker compose up -d --build`로 반영합니다.
-- Stockfish 분석은 기본으로 켜져 있습니다. 오프닝 자동 착수가 끝나고 모델이 수를 두면 각 보드에 백 기준 평가가 표시됩니다(`≈`는 예비 평가). 보드를 누르면 착수 등급과 평가 추이를 볼 수 있습니다. 분석 부하를 줄이려면 시작 전 **Stockfish 분석**을 끄세요.
-- 모델 하나가 한 팀입니다. 같은 회사 모델끼리도 대국하며 6팀의 순위는 각각 집계합니다. 승 3점, 무승부 1점, 패 0점이며 중단 및 호출 한도 종료는 집계에서 제외합니다.
-- 기본 한도는 동작 확인용으로 한 판당 4회입니다. 긴 대국은 한도를 높이세요. 시작하면 페이지를 닫아도 워커가 계속 실행합니다. **시즌 중단**은 대기·진행 중인 대국만 중단하며 이미 보낸 요청은 과금될 수 있습니다.
 
 ### Stockfish 최적화 빌드
 

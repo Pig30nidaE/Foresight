@@ -10,7 +10,6 @@ import MatchBoard, { BOARD_MOVE_MS } from "./MatchBoard";
 import MatchMotion from "./MatchMotion";
 import type { Attempt, EarlierTurn } from "./analysis-replay.mjs";
 import EvaluationTrend from "./EvaluationTrend";
-import { engineEvaluation, signed } from "./evaluation";
 import { clockSnapshot, formatClock } from "./clock.mjs";
 import { replayGame, materialAt, formatMoveTime, seekByKey, accuracyBySide, type Side } from "./replay.mjs";
 import { receive, reveal, landed, type LiveMatch } from "./presentation.mjs";
@@ -92,8 +91,26 @@ function errorMessage(error: unknown): string {
   }
   return e.response?.status === 404 ? "대국을 찾을 수 없습니다. 주소의 대국 ID를 확인하세요." : e.response?.status === 422 ? "입력한 시작 포지션, 수순과 호출 횟수를 확인하세요." : e.response?.status ? `요청이 거부되었습니다 (HTTP ${e.response.status}). 모델 설정과 서버의 API 키를 확인하세요.` : "서버에 연결하지 못했습니다. API 주소와 서버 상태를 확인하세요.";
 }
+function signed(value: number | string) {
+  return Number(value) > 0 ? `+${value}` : String(value).replace("-", "−");
+}
+
 function AdvantageRail({ review }: { review?: Review }) {
-  const { share, text, description } = engineEvaluation(review);
+  let share = 50;
+  let text = "—";
+  let description = "엔진 평가 없음";
+  if (review?.mate != null) {
+    const direction = Math.sign(review.mate || ((review.wdl?.[0] ?? 0) - (review.wdl?.[2] ?? 0)));
+    if (direction) {
+      share = direction > 0 ? 100 : 0;
+      text = `${direction > 0 ? "+" : "−"}M${Math.abs(review.mate)}`;
+      description = `${direction > 0 ? "백" : "흑"} 메이트 ${Math.abs(review.mate)}`;
+    }
+  } else if (review?.cp != null) {
+    share = 50 + 50 * Math.tanh(review.cp / 400);
+    text = signed((review.cp / 100).toFixed(2));
+    description = `엔진 평가 백 기준 ${text}`;
+  }
   return <div className={styles.evalBar} role="img" aria-label={description}>
     <span aria-hidden="true">흑</span>
     <div className={styles.evalTrack} aria-hidden="true">
@@ -396,16 +413,15 @@ function Arena() {
     return earlier;
   }, [shownPly, openingLength, plies, replay]);
   const thinkingSide = !finished && (turnActive || boundary?.type === "move") ? pending?.data.color : undefined;
-  const engineOff = game?.settings?.review === null;
-  const accuracy = useMemo(() => !engineOff && wide && replay ? accuracyBySide(replay.moves, reviewByPly, forcedPlies) : null,
-    [engineOff, wide, replay, reviewByPly, forcedPlies]);
+  const accuracy = useMemo(() => wide && replay ? accuracyBySide(replay.moves, reviewByPly, forcedPlies) : null,
+    [wide, replay, reviewByPly, forcedPlies]);
   const boardMaterial = useMemo(() => replay ? materialAt(replay, visibleIndex) : null, [replay, visibleIndex]);
-  const points = useMemo(() => engineOff ? [] : replay?.moves.flatMap((move) => {
+  const points = useMemo(() => replay?.moves.flatMap((move) => {
     if (move.ply === null) return [];
     const r = reviewByPly.get(move.ply);
     return [{ ply: move.ply, notation: move.notation, san: move.san, stage: r?.stage ?? null,
       cp: r?.cp ?? null, mate: r?.mate ?? null, wdl: r?.wdl ?? null }];
-  }) ?? [], [engineOff, replay, reviewByPly]);
+  }) ?? [], [replay, reviewByPly]);
   const outcome = finished ? outcomes[String(finished.data.result)] : undefined;
   const currentStatus = turn || openingPly ? "running" : activeMatches.data?.matches.find(item => item.id === game?.id)?.status ?? game?.status;
   const waiting = !finished && currentStatus === "queued";
@@ -438,11 +454,7 @@ function Arena() {
         {outcome && <>{" "}<span className={styles.liveScore}>{outcome.score}</span></>}
       </h1>
       <div className={styles.liveActions}>
-        <nav aria-label="대국 메뉴">
-          {game?.season && <Link href={href(`/season?id=${game.season.id}`)} title={game.season.name}>시즌 {game.season.round}라운드 · {game.settings?.review?.engine ?? "엔진 분석 없음"}</Link>}
-          <button type="button" onClick={() => setShowSetup((value) => !value)}>{showSetup ? "설정 닫기" : "새 대국 설정"}</button>
-          <Link href={href("/compare")}>모델 비교</Link>
-        </nav>
+        <nav aria-label="대국 메뉴"><button type="button" onClick={() => setShowSetup((value) => !value)}>{showSetup ? "설정 닫기" : "새 대국 설정"}</button><Link href={href("/compare")}>모델 비교</Link></nav>
         <div className={styles.matchPicker}>
           <label htmlFor="arena-match">대국 선택</label>
           <select id="arena-match" value={matchId || ""} onChange={(event) => router.push(href(event.target.value ? `/live?match=${encodeURIComponent(event.target.value)}` : "/live?setup=1"))}>
@@ -529,7 +541,7 @@ function Arena() {
                 </div>
               </aside>;
             })}
-            <div className={styles.mainBoard} data-engine-off={engineOff} aria-label="실제 대국">
+            <div className={styles.mainBoard} aria-label="실제 대국">
               <div className={styles.replayControls}>
                 <button type="button" aria-label="이전 수" aria-keyshortcuts="ArrowLeft" title="이전 수 (←)" disabled={visibleIndex === 0}
                   onClick={() => setSelected(visibleIndex - 1)}><Image src="/arena/live/previous.svg" width={16} height={16} alt="" unoptimized loading="eager" /></button>
@@ -543,7 +555,7 @@ function Arena() {
               <MatchPlayer side="black" model={game.black} icon={game.model_settings?.black.api_model_id ?? game.black}
                 captures={boardMaterial?.captured.black ?? EMPTY_PIECES} score={-(boardMaterial?.whiteScore ?? 0)}
                 clock={clock?.black ?? null} active={thinkingSide === "black"} noClock={game.settings?.benchmark === "strength"} />
-              {!engineOff && <AdvantageRail review={selectedPly === null ? undefined : reviewByPly.get(selectedPly)} />}
+              <AdvantageRail review={selectedPly === null ? undefined : reviewByPly.get(selectedPly)} />
               <section key={game.id} aria-label="대국 보드" className={styles.board} aria-keyshortcuts="ArrowUp ArrowDown">
                 <MatchBoard fen={replay.positions[visibleIndex]} lastMove={selectedMove?.uci}
                   live={selected === null && !finished} reducedMotion={reducedMotion} />
@@ -602,10 +614,10 @@ function Arena() {
             {refusalCategory && <p>거절 분류: {refusalCategory}</p>}
             {refusalExplanation && <p>{refusalExplanation}</p>}
           </div>}
-          {!engineOff && <EvaluationTrend points={points} selectedPly={selectedPly} onSelect={(ply) => {
+          <EvaluationTrend points={points} selectedPly={selectedPly} onSelect={(ply) => {
             const index = replay.moves.findIndex(move => move.ply === ply);
             if (index >= 0) setSelected(index + 1);
-          }} />}
+          }} />
         </>}
       </section>
     </div>

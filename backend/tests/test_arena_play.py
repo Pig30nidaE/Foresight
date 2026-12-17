@@ -40,25 +40,6 @@ def run_match(monkeypatch, answers, *, fen=START, moves=(), cap=1, white="white-
     return result, events, reviewed, prompts
 
 
-def test_play_without_review_does_not_copy_pre_move_board(monkeypatch):
-    events, moves = [], []
-
-    async def request(model, prompt, summary, *, total_timeout):
-        return providers.ProviderResult("e2e4", 1, {}, model)
-
-    async def emit(kind, ply, data):
-        events.append((kind, ply, data))
-
-    monkeypatch.setattr(providers, "request_move", request)
-    outcome = asyncio.run(arena.play(
-        "a", "b", None, [], 1, emit, lambda ply, board, move: moves.append((ply, board, move.uci())),
-        copy_before=False,
-    ))
-    assert moves == [(1, None, "e2e4")]
-    assert [kind for kind, _, _ in events] == ["turn", "attempt", "move"]
-    assert outcome["reason"] == "call_limit"
-
-
 @pytest.mark.parametrize("fen,uci,san", [
     ("4k3/P7/8/8/8/8/8/4K3 w - - 0 1", "a7a8q", "a8=Q+"),
     ("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "e1g1", "O-O"),

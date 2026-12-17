@@ -3,7 +3,7 @@ import { modelBrands, type ModelBrand } from "./model-brands";
 import styles from "./model-icon.module.css";
 
 const brandPatterns: [RegExp, ModelBrand][] = [
-  [/^(?:(?:openai\/|groq-|cerebras-)?gpt|o[1-9]-)/i, "openai"], [/^claude/i, "claude"], [/^gemini/i, "gemini"],
+  [/^(?:(?:openai\/|groq-|cerebras-)?gpt|o[1-9]-)/i, "openai"], [/^claude/i, "claude"], [/^(?:vertex-)?gemini/i, "gemini"],
   [/^deepseek/i, "deepseek"], [/^(?:cerebras-)?qwen/i, "qwen"], [/^kimi/i, "kimi"], [/^glm/i, "zai"],
   [/^minimax/i, "minimax"], [/^mistral/i, "mistral"], [/^(?:nvidia\/|vercel-)?nemotron/i, "nemotron"],
   [/^(?:k-)?exaone/i, "exaone"], [/^solar/i, "solar"],

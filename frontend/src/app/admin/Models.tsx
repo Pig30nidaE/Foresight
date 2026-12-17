@@ -81,7 +81,7 @@ function ModelDetails({ model, provider, current, onClose }: { model: ArenaModel
       <dl className={styles.detailList}>
         <div><dt>API 모델 ID</dt><dd><code>{model.api_model_id}</code></dd></div>
         <div><dt>제공자</dt><dd>{provider?.label ?? model.provider}</dd></div>
-        <div><dt>API 키</dt><dd>{provider ? <>{provider.key_configured ? "설정됨" : "미설정"} · <code>{provider.key_env}</code></> : "확인할 수 없음"}</dd></div>
+        <div><dt>서버 설정</dt><dd>{provider ? <>{provider.key_configured ? "설정됨" : "미설정"} · <code>{provider.key_env}</code></> : "확인할 수 없음"}</dd></div>
         <div><dt>활성화 요청</dt><dd>{model.active ? "켜짐" : "꺼짐"}</dd></div>
         {model.active && !model.enabled && <div><dt>사용 불가 사유</dt><dd>{modelReason(model.reason)}</dd></div>}
         <div><dt>추론 수준</dt><dd>{efforts[model.reasoning_effort]}</dd></div>
@@ -161,10 +161,11 @@ function Registration({ providers, initialProvider, onClose, onRegistered }: { p
           setForm({ ...form, provider: event.target.value as Provider, api_model_id: "", active: false }); setCandidates(null); setManual(false); setError(null);
         }}>{providers.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
         {provider && <div className={styles.actions}>
-          <Status tone={provider.key_configured ? "good" : "neutral"}>{provider.key_configured ? "키 설정됨" : "키 미설정"}</Status>
+          <Status tone={provider.key_configured ? "good" : "neutral"}>{provider.key_configured ? "설정됨" : "미설정"}</Status>
           <ExternalLink href={provider.docs_url} newTab>공식 문서</ExternalLink>
         </div>}
         {provider?.id === "baze" && <p className={styles.muted}>BAZE 목록의 모델은 BAZE 키만 사용합니다.</p>}
+        {provider?.id === "vertex" && <p className={styles.muted}>서버에 <code>VERTEX_AI_API_KEY</code>와 <code>GOOGLE_CLOUD_PROJECT</code>를 설정하세요. 모델 ID는 Vertex AI의 Gemini 텍스트 모델 문서에서 확인할 수 있습니다.</p>}
         {choose ? <label className={styles.formField}>API 모델<select required value={form.api_model_id} onChange={event => setForm({ ...form, api_model_id: event.target.value })}>
           <option value="">모델 선택</option>{candidates?.map(id => <option key={id} value={id}>{id}</option>)}
         </select></label> : <label className={styles.formField}>API 모델 ID<input required maxLength={100} value={form.api_model_id} onChange={event => setForm({ ...form, api_model_id: event.target.value })} /></label>}
@@ -178,7 +179,7 @@ function Registration({ providers, initialProvider, onClose, onRegistered }: { p
         {candidates && <p className={styles.muted} role="status">{candidates.length ? `${candidates.length}개 모델을 찾았습니다.` : "조회된 모델이 없습니다. API 모델 ID를 직접 입력할 수 있습니다."}</p>}
         <label className={styles.formField}>추론 수준<select value={form.reasoning_effort} onChange={event => setForm({ ...form, reasoning_effort: event.target.value as ReasoningEffort })}>{effortOptions}</select></label>
         <label className={styles.checkField}><input type="checkbox" checked={form.active && !!provider?.key_configured} disabled={!provider?.key_configured} onChange={event => setForm({ ...form, active: event.target.checked })} />등록 후 바로 활성화</label>
-        {!provider?.key_configured && <p className={styles.muted}>API 키가 없어 꺼진 상태로 등록됩니다.</p>}
+        {!provider?.key_configured && <p className={styles.muted}>필수 서버 설정이 없어 비활성 상태로 등록됩니다.</p>}
         <Notice error={error} />
         <div><button type="submit" className={styles.primary} disabled={!form.api_model_id.trim()}>{saving ? "등록 중…" : "등록"}</button></div>
       </fieldset>
@@ -241,14 +242,14 @@ export function Providers({ missingOnly = false, addModel, showModels }: { missi
   const [filter, setFilter] = useState(missingOnly ? "missing" : "all");
   const providers = query.data?.providers.filter(item => filter === "all" || !item.key_configured);
   return <div className={styles.workspace}>
-    <PageHeading title="제공자" detail="키는 서버에서 설정합니다. 키 유효성이나 연결 상태는 확인하지 않습니다." />
+    <PageHeading title="제공자" detail="필수 환경 변수는 서버에서 설정합니다. 키 유효성이나 연결 상태는 확인하지 않습니다." />
     <div className={styles.toolbar}>
-      <select className={styles.select} aria-label="키 설정 필터" value={filter} onChange={event => setFilter(event.target.value)}><option value="all">모든 제공자</option><option value="missing">키 미설정</option></select>
+      <select className={styles.select} aria-label="서버 설정 필터" value={filter} onChange={event => setFilter(event.target.value)}><option value="all">모든 제공자</option><option value="missing">미설정</option></select>
       <RefreshButton busy={query.isFetching || models.isFetching} onClick={() => { void query.refetch(); void models.refetch(); }} />
     </div>
     <ReadState query={query} label="제공자" />
     {providers && (providers.length > 0 ? <section aria-label="제공자 목록">
-      <div className={`${styles.listHead} ${styles.providerRow}`} aria-hidden="true"><span>제공자</span><span>API 키</span><span>모델 등록</span><span /></div>
+      <div className={`${styles.listHead} ${styles.providerRow}`} aria-hidden="true"><span>제공자</span><span>서버 설정</span><span>모델 등록</span><span /></div>
       <ul className={styles.list}>{providers.map(item => {
         const count = models.data?.models.filter(model => model.provider === item.id).length;
         return <li key={item.id} className={`${styles.dataRow} ${styles.providerRow}`}>
@@ -262,6 +263,6 @@ export function Providers({ missingOnly = false, addModel, showModels }: { missi
           </div>
         </li>;
       })}</ul>
-    </section> : <p className={styles.empty}>{filter === "missing" ? "키가 미설정된 제공자가 없습니다." : "등록된 제공자가 없습니다."}</p>)}
+    </section> : <p className={styles.empty}>{filter === "missing" ? "서버 설정이 빠진 제공자가 없습니다." : "등록된 제공자가 없습니다."}</p>)}
   </div>;
 }

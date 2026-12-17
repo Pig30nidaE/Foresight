@@ -29,8 +29,8 @@ function Overview({ arenaBase, navigate }: { arenaBase: string; navigate: Naviga
   const schedules = useSchedules();
   const available = models.data?.models.reduce((sum, item) => sum + Number(item.enabled), 0);
   const blocked = models.data?.models.filter(item => item.active && !item.enabled).length;
-  const keys = providers.data?.providers.reduce((sum, item) => sum + Number(item.key_configured), 0);
-  const missing = providers.data && keys != null ? providers.data.providers.length - keys : undefined;
+  const configured = providers.data?.providers.reduce((sum, item) => sum + Number(item.key_configured), 0);
+  const missing = providers.data && configured != null ? providers.data.providers.length - configured : undefined;
   const queue = active.data?.matches;
   const running = queue?.filter(item => item.status === "running").length;
   const waiting = queue?.filter(item => item.status === "queued").length;
@@ -41,14 +41,14 @@ function Overview({ arenaBase, navigate }: { arenaBase: string; navigate: Naviga
     { icon: Activity, label: "진행 중", value: running, approximate: active.data?.has_more && waiting === 0, note: "현재 대국", view: { id: "matches", matchFilter: "running" } },
     { icon: Clock3, label: "대기 중", value: active.data?.has_more && waiting === 0 ? undefined : waiting, approximate: active.data?.has_more, note: "대기열", view: { id: "matches", matchFilter: "queued" } },
     { icon: Cpu, label: "사용 가능 모델", value: available, note: models.data && `등록 ${models.data.models.length}개`, view: { id: "models", modelFilter: "enabled" } },
-    { icon: Network, label: "키 설정 제공자", value: keys, note: providers.data && `전체 ${providers.data.providers.length}개`, view: { id: "providers" } },
+    { icon: Network, label: "설정된 제공자", value: configured, note: providers.data && `전체 ${providers.data.providers.length}개`, view: { id: "providers" } },
   ] as const;
   const attention = [
     { count: blocked, title: "활성화 요청 후 사용 불가", caption: "모델", view: { id: "models", modelFilter: "blocked" } },
     { count: interruptions?.length, title: "예기치 않은 대국 중단", caption: "최근 40판 내", view: { id: "matches", matchFilter: "interrupted" } },
   ] as const;
   const checks = [
-    { count: missing, title: "키 미설정", caption: "제공자", view: { id: "providers", missingOnly: true } },
+    { count: missing, title: "미설정", caption: "제공자", view: { id: "providers", missingOnly: true } },
     { count: drafts, title: "일정 초안", caption: "첫 페이지 기준", view: { id: "schedules" } },
   ] as const;
   const [showRecords, setShowRecords] = useState(false);

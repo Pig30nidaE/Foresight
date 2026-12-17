@@ -21,6 +21,8 @@ export function timeControlLabel({ initial_ms, increment_ms }: TimeControl) {
 export function modelReason(reason: string | null) {
   if (!reason) return "사용할 수 없음";
   if (reason.includes("_API_KEY")) return "제공자 API 키가 서버에 설정되지 않음";
+  if (reason.includes("GOOGLE_CLOUD_PROJECT")) return "Google Cloud 프로젝트 ID 설정 확인 필요";
+  if (reason.includes("GOOGLE_CLOUD_LOCATION")) return "Google Cloud 리전 설정 확인 필요";
   if (reason.toLowerCase().includes("inactive") || reason.toLowerCase().includes("not active")) return "활성화 요청이 꺼져 있음";
   if (reason.includes("allowlist")) return "운영자의 허용 목록 설정 필요";
   if (reason.includes("Native medium")) return "필요한 추론 수준을 지원하지 않음";

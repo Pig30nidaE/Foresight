@@ -15,7 +15,7 @@ from .review import Reviewer
 logger = logging.getLogger(__name__)
 # Session lock, deliberately held across commits and across the provider request.
 _WORKER_LOCK = 0x464F52454152454E
-MAX_MATCH_CONCURRENCY = 30
+_MAX_MATCH_CONCURRENCY = 30
 # Stockfish engines each own a hash table. Limit analysis separately from
 # network concurrency, and lend an engine for one move, not an entire game.
 _REVIEW_SLOTS = 4
@@ -92,7 +92,7 @@ async def _reviews(queue, emit, pool):
                 await emit("review", ply, data)
 
 
-async def execute(conn, key, game, ownership=None):
+async def execute(conn, key, game, ownership=None, *, mode=None):
     write_lock = asyncio.Lock()
 
     async def emit(kind, ply, data):
@@ -107,42 +107,35 @@ async def execute(conn, key, game, ownership=None):
                 raise _MatchStopped()
 
     settings = game.get("settings", {})
-    if settings.get("prompt_version", PROMPT_VERSION) != PROMPT_VERSION:
+    # A queued batch from an older deployment must not become a paid single game.
+    if ((mode is not None and mode not in store.STUDY_MODES)
+            or settings.get("prompt_version", PROMPT_VERSION) != PROMPT_VERSION):
         await emit("finished", 0, {"status": "interrupted", "result": "*", "reason": "policy_changed"})
         return
-    review_enabled = settings.get("review", True) is not None
-    queue = asyncio.Queue() if review_enabled else None
+    queue = asyncio.Queue()
     last_ply = 0
 
     def on_move(ply, board, move):
         nonlocal last_ply
         last_ply = ply
-        if queue is not None:
-            queue.put_nowait((ply, board, move))
+        queue.put_nowait((ply, board, move))
 
-    async def run():
-        return await play(game["white"], game["black"], game["start_fen"], game["moves"],
-                          game["max_calls"], emit, on_move,
-                          time_control=settings.get("time_control"), model_settings=game.get("model_settings"),
-                          position_only=settings.get("position_only", False),
-                          auto_opening="line" in game.get("opening_draw", {}),
-                          prompt_variant=settings.get("prompt_variant", DEFAULT_VARIANT),
-                          copy_before=review_enabled)
-
-    if queue is None:
-        outcome = await run()
-    else:
-        pool = ownership.reviews if ownership else _ReviewPool()
-        try:
-            async with asyncio.TaskGroup() as group:
-                group.create_task(_reviews(queue, emit, pool))
-                try:
-                    outcome = await run()
-                finally:
-                    queue.put_nowait(None)
-        finally:
-            if not ownership:
-                await pool.close()
+    pool = ownership.reviews if ownership else _ReviewPool()
+    try:
+        async with asyncio.TaskGroup() as group:
+            group.create_task(_reviews(queue, emit, pool))
+            try:
+                outcome = await play(game["white"], game["black"], game["start_fen"], game["moves"],
+                                     game["max_calls"], emit, on_move,
+                                     time_control=settings.get("time_control"), model_settings=game.get("model_settings"),
+                                     position_only=settings.get("position_only", False),
+                                     auto_opening="line" in game.get("opening_draw", {}),
+                                     prompt_variant=settings.get("prompt_variant", DEFAULT_VARIANT))
+            finally:
+                queue.put_nowait(None)
+    finally:
+        if not ownership:
+            await pool.close()
     await emit("finished", last_ply if outcome.get("reason") == "resignation" else 0, outcome)
 
 
@@ -155,27 +148,11 @@ async def recover(conn):
 
 
 async def claim(conn):
-    # The coordinator is the sole claimer; these counts and the update happen
-    # under its ownership guard in one transaction.
     m = store.matches
-    season = m.c.config["season"]
-    # Aggregate once per active season, not once per queued board.
-    active = (sa.select(m.c.study_id,
-                        sa.func.min(season["round"].as_integer()).label("round"),
-                        sa.func.count().filter(m.c.status == "running").label("running"))
-              .where(m.c.mode == "season", m.c.status.in_(("queued", "running")))
-              .group_by(m.c.study_id).subquery())
-    # Three boards per round. Full-season capacity opens every round at
-    # once, while smaller limits retain their bounded round window.
-    limit = season["concurrency"].as_integer()
-    last_round = active.c.round + (limit - 1) // 3
-    query = (sa.select(m.c.id, m.c.config)
-             .outerjoin(active, active.c.study_id == m.c.study_id)
-             .where(m.c.status == "queued", sa.or_(
-                 m.c.mode.is_distinct_from("season"),
-                 sa.and_(active.c.running < limit, season["round"].as_integer() <= last_round)))
+    query = (sa.select(m.c.id, m.c.config, m.c.mode)
+             .where(m.c.status == "queued")
              .order_by(m.c.created_at, m.c.study_index, m.c.id)
-             .limit(1).with_for_update(of=m, skip_locked=True))
+             .limit(1).with_for_update(skip_locked=True))
     row = (await conn.execute(query)).one_or_none()
     if row:
         await conn.execute(store.matches.update().where(store.matches.c.id == row.id).values(status="running"))
@@ -183,9 +160,9 @@ async def claim(conn):
 
 
 def match_concurrency():
-    value = int(os.getenv("ARENA_MATCH_CONCURRENCY", MAX_MATCH_CONCURRENCY))
-    if not 1 <= value <= MAX_MATCH_CONCURRENCY:
-        raise ValueError(f"ARENA_MATCH_CONCURRENCY must be between 1 and {MAX_MATCH_CONCURRENCY}")
+    value = int(os.getenv("ARENA_MATCH_CONCURRENCY", "3"))
+    if not 1 <= value <= _MAX_MATCH_CONCURRENCY:
+        raise ValueError(f"ARENA_MATCH_CONCURRENCY must be between 1 and {_MAX_MATCH_CONCURRENCY}")
     return value
 
 
@@ -221,7 +198,7 @@ class _Ownership:
 async def _run_match(row, ownership):
     try:
         try:
-            await execute(ownership.conn, row.id, row.config, ownership)
+            await execute(ownership.conn, row.id, row.config, ownership, mode=row.mode)
         except* _MatchStopped:
             pass
     except Exception:
