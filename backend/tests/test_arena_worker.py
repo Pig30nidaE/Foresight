@@ -12,7 +12,7 @@ from app.features.arena import providers, store, worker
 from app.features.arena.provider_adapters import session
 
 
-@pytest.mark.parametrize("configured,expected", [(None, 30), ("1", 1), ("6", 6), ("15", 15), ("30", 30)])
+@pytest.mark.parametrize("configured,expected", [(None, 3), ("1", 1), ("2", 2), ("3", 3)])
 def test_match_concurrency_config(monkeypatch, configured, expected):
     if configured is None:
         monkeypatch.delenv("ARENA_MATCH_CONCURRENCY", raising=False)
@@ -21,7 +21,7 @@ def test_match_concurrency_config(monkeypatch, configured, expected):
     assert worker.match_concurrency() == expected
 
 
-@pytest.mark.parametrize("configured", ["0", "31", "invalid"])
+@pytest.mark.parametrize("configured", ["0", "4", "invalid"])
 def test_match_concurrency_rejects_invalid_values(monkeypatch, configured):
     monkeypatch.setenv("ARENA_MATCH_CONCURRENCY", configured)
     with pytest.raises(ValueError):
@@ -29,7 +29,7 @@ def test_match_concurrency_rejects_invalid_values(monkeypatch, configured):
 
 
 @pytest.mark.skipif(not os.getenv("ARENA_TEST_DATABASE_URL"), reason="requires a disposable PostgreSQL database")
-@pytest.mark.parametrize("concurrency", [1, 2, 3, 6, 15, 30])
+@pytest.mark.parametrize("concurrency", [1, 2, 3])
 def test_coordinator_bounds_calls_and_recovers_without_replay(monkeypatch, concurrency):
     async def scenario():
         url = os.environ["ARENA_TEST_DATABASE_URL"]
@@ -235,44 +235,6 @@ def test_cancelled_turn_write_does_not_block_next_game():
     asyncio.run(scenario())
 
 
-def test_review_pool_lends_engines_per_move_and_isolates_failed_analysis(monkeypatch):
-    async def scenario():
-        closed, events = [], []
-        class Reviewer:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                closed.append(self)
-
-            def evaluate(self, board, move):
-                if move == "bad":
-                    raise ValueError("invalid")
-                yield {"move": move, "stage": "preview"}
-                yield {"move": move, "stage": "final"}
-
-        async def emit(kind, ply, data):
-            events.append((kind, ply, data.get("move"), data.get("stage")))
-
-        monkeypatch.setattr(worker, "Reviewer", Reviewer)
-        monkeypatch.setattr(worker, "_REVIEW_SLOTS", 1)
-        pool = worker._ReviewPool()
-        async def analyze(ply, move):
-            queue = asyncio.Queue()
-            queue.put_nowait((ply, None, move))
-            queue.put_nowait(None)
-            await worker._reviews(queue, emit, pool)
-
-        await asyncio.gather(analyze(1, "bad"), analyze(2, "e2e4"), analyze(3, "d2d4"))
-        await pool.close()
-        assert len(closed) == 1
-        assert events == [("review_error", 1, None, None),
-                          ("review", 2, "e2e4", "preview"), ("review", 2, "e2e4", "final"),
-                          ("review", 3, "d2d4", "preview"), ("review", 3, "d2d4", "final")]
-
-    asyncio.run(scenario())
-
-
 def test_worker_records_resignation_after_actual_moves(monkeypatch):
     async def scenario():
         events = []
@@ -297,7 +259,7 @@ def test_worker_records_resignation_after_actual_moves(monkeypatch):
             text = "e2e4" if model == "a" else "GG"
             return providers.ProviderResult(text, 1, {"input_tokens": 1, "output_tokens": 1}, model)
 
-        async def reviews(queue, emit, pool):
+        async def reviews(queue, emit):
             while await queue.get() is not None:
                 pass
 
@@ -311,58 +273,6 @@ def test_worker_records_resignation_after_actual_moves(monkeypatch):
         assert events[-2][2]["resigned"] is True
         assert events[-1][2] == {"status": "completed", "result": "1-0", "reason": "resignation",
                                  "resigned_color": "black"}
-
-    asyncio.run(scenario())
-
-
-def test_engine_free_game_keeps_opening_clock_and_resignation_events(monkeypatch):
-    async def scenario():
-        events = []
-
-        class Connection:
-            invalidated = False
-
-            def begin(self):
-                return self
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *args):
-                pass
-
-        async def append(conn, key, kind, ply, data):
-            events.append((kind, ply, data))
-            return True
-
-        async def request(model, prompt, summary, *, total_timeout):
-            return providers.ProviderResult("e7e5" if model == "b" else "GG", 1, {}, model)
-
-        async def no_reviews(*args):
-            pytest.fail("engine-free games must not start a review task")
-
-        async def no_delay(_):
-            pass
-
-        monkeypatch.setattr(store, "append", append)
-        monkeypatch.setattr(providers, "request_move", request)
-        monkeypatch.setattr(worker, "_reviews", no_reviews)
-        monkeypatch.setattr(worker.asyncio, "sleep", no_delay)
-        game = {
-            "white": "a", "black": "b", "start_fen": None, "moves": ["e2e4"], "max_calls": 2,
-            "opening_draw": {"line": ["e2e4"]},
-            "settings": {"review": None, "time_control": {"initial_ms": 900000, "increment_ms": 0}},
-        }
-        await worker.execute(Connection(), uuid4(), game)
-        assert [(kind, ply) for kind, ply, _ in events] == [
-            ("opening_move", 1), ("turn", 1), ("attempt", 1), ("move", 1),
-            ("turn", 2), ("attempt", 2), ("finished", 1),
-        ]
-        assert events[3][2]["uci"] == "e7e5"
-        assert events[-2][2]["resigned"] is True
-        assert events[-1][2]["reason"] == "resignation"
-        assert events[-1][2]["resigned_color"] == "white"
-        assert set(events[-1][2]["clock_ms"]) == {"white", "black"}
 
     asyncio.run(scenario())
 
@@ -385,7 +295,7 @@ def test_reviews_do_not_block_next_turn_and_historical_adjudication_is_ignored(m
             async def __aexit__(self, *args):
                 pass
 
-        async def reviews(queue, emit, pool):
+        async def reviews(queue, emit):
             assert await queue.get() == (1, "before", "move")
             reviewed.set()
             await release.wait()
@@ -396,7 +306,7 @@ def test_reviews_do_not_block_next_turn_and_historical_adjudication_is_ignored(m
             return True
 
         async def play(white, black, start_fen, moves, max_calls, emit, on_move, *, time_control, model_settings,
-                       position_only, prompt_variant, auto_opening, copy_before):
+                       position_only, prompt_variant, auto_opening):
             assert time_control == {"initial_ms": 900000, "increment_ms": 0}
             assert model_settings is None
             on_move(1, "before", "move")
@@ -412,129 +322,6 @@ def test_reviews_do_not_block_next_turn_and_historical_adjudication_is_ignored(m
                              "time_control": {"initial_ms": 900000, "increment_ms": 0}}}
         await worker.execute(Connection(), uuid4(), game)
         assert emitted == [("finished", {"status": "limit", "result": "*", "reason": "call_limit"})]
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.skipif(not os.getenv("ARENA_TEST_DATABASE_URL"), reason="requires a disposable PostgreSQL database")
-def test_coordinator_runs_seasons_concurrently_and_cancels_one_game(monkeypatch):
-    async def scenario():
-        schema = "arena_test_" + uuid4().hex
-        admin = create_async_engine(os.environ["ARENA_TEST_DATABASE_URL"])
-        db = create_async_engine(os.environ["ARENA_TEST_DATABASE_URL"], connect_args={"server_settings": {"search_path": schema}})
-        monkeypatch.setattr(worker, "engine", db)
-        started, cancelled = asyncio.Queue(), asyncio.Queue()
-        releases = {name: asyncio.Event() for name in ("a", "b", "next", "normal", "other")}
-
-        async def request(model, prompt, summary, *, total_timeout):
-            started.put_nowait(model)
-            try:
-                await releases[model].wait()
-            except asyncio.CancelledError:
-                cancelled.put_nowait(model)
-                raise
-            raise providers.ProviderInterrupted("provider_stream_interrupted")
-
-        def config(name, round_=None, concurrency=2):
-            game = {"white": name, "black": "opponent", "start_fen": None, "moves": [], "max_calls": 1,
-                    "settings": {"review": None}}
-            if round_ is not None:
-                game["season"] = {"name": "test", "round": round_, "concurrency": concurrency, "legs": 1}
-            return game
-
-        monkeypatch.setattr(providers, "request_move", request)
-        task = None
-        try:
-            async with admin.begin() as conn:
-                await conn.execute(sa.schema.CreateSchema(schema))
-            async with db.begin() as conn:
-                for table in (store.matches, store.events):
-                    await conn.run_sync(table.create)
-                season = await store.enqueue(conn, [config("a", 1), config("b", 1), config("next", 2)], mode="season")
-                ids = (await conn.execute(sa.select(store.matches.c.id).where(
-                    store.matches.c.study_id == season).order_by(store.matches.c.study_index))).scalars().all()
-            async with db.begin() as conn:
-                await store.enqueue(conn, [config("normal")])
-            async with db.connect() as conn:
-                task = asyncio.create_task(worker._coordinate(conn, 3))
-                assert {await asyncio.wait_for(started.get(), 5) for _ in range(3)} == {"a", "b", "normal"}
-                async with db.begin() as edit:
-                    assert await store.cancel_match(edit, ids[0]) == ("interrupted", True)
-                    await store.enqueue(edit, [config("other", 1, 1)], mode="season")
-                assert await asyncio.wait_for(cancelled.get(), 5) == "a"
-                assert await asyncio.wait_for(started.get(), 5) == "other"
-                async with db.connect() as check:
-                    assert await check.scalar(sa.select(store.matches.c.status).where(store.matches.c.id == ids[2])) == "queued"
-                releases["b"].set()
-                assert await asyncio.wait_for(started.get(), 5) == "next"
-                releases["normal"].set()
-                releases["other"].set()
-                releases["next"].set()
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-                task = None
-        finally:
-            if task is not None:
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-            await db.dispose()
-            async with admin.begin() as conn:
-                await conn.execute(sa.schema.DropSchema(schema, cascade=True, if_exists=True))
-            await admin.dispose()
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.skipif(not os.getenv("ARENA_TEST_DATABASE_URL"), reason="requires a disposable PostgreSQL database")
-def test_season_claims_enforce_rounds_and_caps_without_blocking_other_jobs():
-    async def scenario():
-        schema = "arena_test_" + uuid4().hex
-        admin = create_async_engine(os.environ["ARENA_TEST_DATABASE_URL"])
-        db = create_async_engine(os.environ["ARENA_TEST_DATABASE_URL"], connect_args={"server_settings": {"search_path": schema}})
-
-        def config(round_, concurrency):
-            return {"white": "a", "black": "b", "settings": {"review": None},
-                    "season": {"name": "test", "round": round_, "concurrency": concurrency, "legs": 1}}
-
-        try:
-            async with admin.begin() as conn:
-                await conn.execute(sa.schema.CreateSchema(schema))
-            async with db.begin() as conn:
-                for table in (store.matches, store.events):
-                    await conn.run_sync(table.create)
-                season = await store.enqueue(conn, [config(1, 2), config(1, 2), config(1, 2), config(2, 2)], mode="season")
-                ids = (await conn.execute(sa.select(store.matches.c.id).where(
-                    store.matches.c.study_id == season).order_by(store.matches.c.study_index))).scalars().all()
-                assert (await worker.claim(conn)).id == ids[0]
-                assert (await worker.claim(conn)).id == ids[1]
-                assert await worker.claim(conn) is None
-
-            async with db.begin() as conn:
-                other = await store.enqueue(conn, [config(1, 1), config(2, 1)], mode="season")
-                other_ids = (await conn.execute(sa.select(store.matches.c.id).where(
-                    store.matches.c.study_id == other).order_by(store.matches.c.study_index))).scalars().all()
-                assert (await worker.claim(conn)).id == other_ids[0]
-                assert await worker.claim(conn) is None
-
-            async with db.begin() as conn:
-                normal = await store.enqueue(conn, [{"white": "a", "black": "b"}])
-                assert (await worker.claim(conn)).id == normal
-                assert await worker.claim(conn) is None
-                assert await store.cancel_match(conn, ids[0]) == ("interrupted", True)
-                assert (await worker.claim(conn)).id == ids[2]
-                assert await worker.claim(conn) is None
-                assert await store.cancel_match(conn, ids[1]) == ("interrupted", True)
-                assert await worker.claim(conn) is None
-                assert await store.cancel_match(conn, ids[2]) == ("interrupted", True)
-                assert (await worker.claim(conn)).id == ids[3]
-                assert await worker.claim(conn) is None
-                assert await store.cancel_match(conn, other_ids[0]) == ("interrupted", True)
-                assert (await worker.claim(conn)).id == other_ids[1]
-        finally:
-            await db.dispose()
-            async with admin.begin() as conn:
-                await conn.execute(sa.schema.DropSchema(schema, cascade=True, if_exists=True))
-            await admin.dispose()
 
     asyncio.run(scenario())
 

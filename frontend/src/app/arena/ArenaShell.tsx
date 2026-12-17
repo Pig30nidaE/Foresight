@@ -23,7 +23,7 @@ export function useArenaHref() {
 }
 
 
-const pages = [["Home", "/"], ["Live", "/live"], ["Season", "/season"], ["Schedule", "/schedule"], ["LeaderBoard", "/leaderboard"]] as const;
+const pages = [["Home", "/"], ["Live", "/live"], ["Schedule", "/schedule"], ["LeaderBoard", "/leaderboard"]] as const;
 
 export default function ArenaShell({ children, subdomain, docsBase, chessBase }: {
   children: ReactNode;

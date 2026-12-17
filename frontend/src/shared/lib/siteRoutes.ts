@@ -38,7 +38,7 @@ export function isDocsPath(path: string) {
 }
 
 export const DOCS_PAGES = ["/", "/guide", "/models", "/rules", "/api", "/privacy"] as const;
-export const ARENA_PAGES = ["/", "/live", "/season", "/schedule", "/leaderboard", "/compare"] as const;
+export const ARENA_PAGES = ["/", "/live", "/schedule", "/leaderboard", "/compare"] as const;
 
 export function isDocsPage(path: string) {
   return DOCS_PAGES.some(page => page === path);
