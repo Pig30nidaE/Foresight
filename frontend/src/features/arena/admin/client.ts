@@ -1,4 +1,4 @@
-import type { AdminLeague, ArenaModel, LeagueInput, MatchPage, ModelProfileInput, ModelRegistrationInput, ModelRuntimeInput, Provider, RulesDocument, Schedule, ScheduleInput, SchedulePage } from "../data/types";
+import type { AdminLeague, ArenaModel, LeagueInput, MatchPage, OpeningChoice, ModelProfileInput, ModelRegistrationInput, ModelRuntimeInput, Provider, RulesDocument, Schedule, ScheduleInput, SchedulePage } from "../data/types";
 
 export type AdminProviderStatus = {
   id: Provider;
@@ -65,6 +65,7 @@ export const arenaAdmin = {
   updateModelActivation: (id: string, active: boolean) => adminRequest<ArenaModel>(`/models/${encodeURIComponent(id)}/activation`, { method: "PUT", body: JSON.stringify({ active }) }),
   updateRules: (document: RulesDocument) => adminRequest<RulesDocument>("/rules", { method: "PUT", body: JSON.stringify(document) }),
   listLeagues: (signal?: AbortSignal) => adminRequest<{ leagues: AdminLeague[] }>("/leagues", { signal }),
+  listOpenings: (signal?: AbortSignal) => adminRequest<{ openings: OpeningChoice[] }>("/openings", { signal }),
   createLeague: (league: LeagueInput) => adminRequest<AdminLeague>("/leagues", { method: "POST", body: JSON.stringify(league) }),
   updateLeague: (id: string, league: LeagueInput) => adminRequest<AdminLeague>(`/leagues/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(league) }),
   setLeagueStatus: (id: string, status: "running" | "paused") => adminRequest<AdminLeague>(`/leagues/${encodeURIComponent(id)}/status`, { method: "PUT", body: JSON.stringify({ status }) }),

@@ -4,7 +4,7 @@ import { Plus } from "lucide-react";
 import { arenaAdmin } from "@/features/arena/admin/client";
 import { modelName } from "@/features/arena/data/format";
 import type { AdminLeague, ArenaModel, LeagueInput } from "@/features/arena/data/types";
-import LeagueSchedule, { addDays, dailyRate, dayLabel, koreanToday } from "@/shared/components/arena/LeagueSchedule";
+import LeagueSchedule, { addDays, dailyRate, dayLabel, koreanToday, leagueToday } from "@/shared/components/arena/LeagueSchedule";
 import { DateTime, ExternalLink, Notice, PageHeading, Pair, ReadState, RefreshButton, Sheet, Status, matchHref, matchReason, retryRead, useModels } from "./console-shared";
 import styles from "./admin.module.css";
 
@@ -18,7 +18,7 @@ function openGames(league: AdminLeague) {
 }
 
 function LeagueStatus({ league }: { league: AdminLeague }) {
-  if (league.status === "running" && league.starts_on > koreanToday()) return <Status tone="info">{dayLabel(league.starts_on)} 시작 예정</Status>;
+  if (league.status === "running" && league.starts_on > leagueToday(league.starts_at)) return <Status tone="info">{league.starts_on === koreanToday() ? "오늘" : dayLabel(league.starts_on)} {league.starts_at} 시작 예정</Status>;
   if (league.status === "draft") return <Status tone="neutral">시작 전</Status>;
   if (!openGames(league)) return league.stopped.some(match => match.held) ? <Status tone="warn">확인 필요</Status> : <Status tone="good">종료</Status>;
   return league.status === "paused" ? <Status tone="warn">{league.running ? "일시정지 · 두던 경기만 진행" : "일시정지"}</Status> : <Status tone="live">자동 진행 중</Status>;
@@ -26,15 +26,21 @@ function LeagueStatus({ league }: { league: AdminLeague }) {
 
 function LeagueEditor({ league, models, onSaved, onClose }: { league?: AdminLeague; models: ArenaModel[]; onSaved: () => void; onClose: () => void }) {
   const [initial] = useState<LeagueInput>(() => league
-    ? { name: league.name, models: league.models, games_per_pair: league.games_per_pair, benchmark: league.benchmark, starts_on: league.starts_on, ends_on: league.ends_on }
-    : { name: "", models: [], games_per_pair: 1, benchmark: "timed", starts_on: koreanToday(), ends_on: addDays(koreanToday(), 6) });
+    ? { name: league.name, models: league.models, games_per_pair: league.games_per_pair, benchmark: league.benchmark, starts_on: league.starts_on, ends_on: league.ends_on, starts_at: league.starts_at, openings: league.openings }
+    : { name: "", models: [], games_per_pair: 1, benchmark: "timed", starts_on: koreanToday(), ends_on: addDays(koreanToday(), 6), starts_at: "09:00", openings: [] });
   const [form, setForm] = useState(initial);
+  const [choosing, setChoosing] = useState(initial.openings.length > 0);
+  const openings = useQuery({ queryKey: ["arena-admin", "openings"], queryFn: ({ signal }) => arenaAdmin.listOpenings(signal), enabled: choosing, staleTime: 3_600_000, retry: retryRead });
+  const listed = openings.data?.openings ?? [];
+  // A chosen opening may have left the popular 30 since.
+  const openingChoices = [...listed, ...initial.openings.filter(name => !listed.some(item => item.name === name)).map(name => ({ name, eco: "", rank: 0, line: "" }))];
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const dirty = JSON.stringify(form) !== JSON.stringify(initial);
   const games = form.models.length * (form.models.length - 1) / 2 * form.games_per_pair;
   const started = !!league?.started_at;
-  const first = form.starts_on > koreanToday() ? form.starts_on : koreanToday();
+  const day = leagueToday(form.starts_at || "00:00");
+  const first = form.starts_on > day ? form.starts_on : day;
   const days = form.starts_on && form.ends_on ? Math.max(1, (Date.parse(form.ends_on) - Date.parse(first)) / 86_400_000 + 1) : 0;
   const rate = !days || !games ? "" : games < days ? "하루 1판" : dailyRate([Math.floor(games / days), Math.ceil(games / days)]);
   // Teams of this league stay listed even after they are switched off.
@@ -75,10 +81,26 @@ function LeagueEditor({ league, models, onSaved, onClose }: { league?: AdminLeag
           <label className={styles.formField}>시작일<input type="date" required value={form.starts_on} onChange={event => setForm({ ...form, starts_on: event.target.value })} /></label>
           <label className={styles.formField}>종료일<input type="date" required min={form.starts_on} max={form.starts_on && addDays(form.starts_on, MAX_DAYS - 1)} value={form.ends_on} onChange={event => setForm({ ...form, ends_on: event.target.value })} /></label>
         </div>
+        <label className={styles.formField}>매일 시작 시각 (한국 시간)<input type="time" required value={form.starts_at} onChange={event => setForm({ ...form, starts_at: event.target.value })} /></label>
+        <label className={styles.formField}>오프닝<select value={choosing ? "chosen" : "random"} onChange={event => {
+          setChoosing(event.target.value === "chosen");
+          if (event.target.value === "random") setForm({ ...form, openings: [] });
+        }}>
+          <option value="random">무작위 (인기 30개에서 추첨)</option><option value="chosen">직접 고르기</option>
+        </select></label>
+        {choosing && <fieldset className={styles.fields}>
+          <legend className={styles.formField}>사용할 오프닝 ({form.openings.length})</legend>
+          <ReadState query={openings} label="오프닝" />
+          <div className={styles.openingChoices}>{openings.data && openingChoices.map(item => <label key={item.name} className={styles.checkField}>
+            <input type="checkbox" checked={form.openings.includes(item.name)}
+              onChange={event => setForm({ ...form, openings: event.target.checked ? [...form.openings, item.name] : form.openings.filter(name => name !== item.name) })} />
+            <span>{item.name}<small>{[item.eco, item.line].filter(Boolean).join(" · ")}</small></span>
+          </label>)}</div>
+        </fieldset>}
         {games > 0 && <p role="status"><strong>모두 {games}판{!started && rate && ` · ${days}일 동안 ${rate}`}</strong></p>}
-        <p className={styles.muted}>{started ? "남은 경기를 남은 날에 고르게 다시 나눕니다. " : "날짜는 한국 시간 기준이며 매일 0시부터 그날 경기를 시작합니다. "}오프닝은 인기 30개에서 경기마다 다르게 뽑습니다.{started && " 뺀 팀이 이미 둔 경기는 순위표에 남습니다."}</p>
+        <p className={styles.muted}>{started ? "남은 경기를 남은 날에 고르게 다시 나눕니다. " : "매일 이 시각부터 그날 경기를 시작하고, 이미 지난 시각이면 리그를 시작하는 즉시 둡니다. "}{!choosing ? "오프닝은 경기마다 다르게 뽑습니다." : form.openings.length === 1 ? "모든 경기를 이 오프닝으로 둡니다." : "고른 오프닝을 경기마다 고르게 돌아가며 씁니다."}{started && " 뺀 팀이 이미 둔 경기는 순위표에 남습니다."}</p>
         <Notice error={error} />
-        <div><button type="submit" className={styles.primary} disabled={!dirty || !form.name.trim() || form.models.length < 2}>{saving ? "저장 중…" : "리그 저장"}</button></div>
+        <div><button type="submit" className={styles.primary} disabled={!dirty || !form.name.trim() || form.models.length < 2 || (choosing && !form.openings.length)}>{saving ? "저장 중…" : "리그 저장"}</button></div>
       </fieldset>
     </form>
   </Sheet>;
@@ -90,7 +112,7 @@ function LeagueCard({ league, models, arenaBase, onEdit }: { league: AdminLeague
   const [error, setError] = useState<unknown>(null);
   const open = openGames(league);
   const total = league.finished + league.stopped.filter(match => !match.retry_at).length + open;
-  const upcoming = league.schedule.filter(day => day.date >= koreanToday());
+  const upcoming = league.schedule.filter(day => day.date >= leagueToday(league.starts_at));
   const off = models ? league.models.filter(id => !models.some(model => model.id === id && model.enabled)) : [];
   async function act(action: () => Promise<AdminLeague>) {
     if (pending) return;
@@ -107,9 +129,10 @@ function LeagueCard({ league, models, arenaBase, onEdit }: { league: AdminLeague
     <strong>{league.finished}<small> / {total}판 종료{league.running > 0 && ` · ${league.running}판 진행 중`}</small></strong>
     <progress max={total || 1} value={league.finished} aria-label={`${league.name} 진행률`} />
     <p className={styles.muted}>{league.models.map(modelName).join(", ")}</p>
-    <p className={styles.muted}>{dayLabel(league.starts_on)}~{dayLabel(league.ends_on)}{upcoming.length > 0 && ` · ${dailyRate(upcoming.map(day => day.games))}`} · 상대마다 {league.games_per_pair}판 · {league.benchmark === "timed" ? "각자 1시간" : "무한 시간"}{league.started_at && <> · <DateTime value={league.started_at} /> 시작</>}</p>
-    {league.ends_on < koreanToday() && league.remaining > 0 && <p className={styles.muted}>종료일이 지나 남은 경기를 나누지 않고 진행합니다. 종료일을 늦추면 다시 나눕니다.</p>}
-    {league.schedule.length > 0 && <LeagueSchedule days={league.schedule} />}
+    <p className={styles.muted}>{dayLabel(league.starts_on)}~{dayLabel(league.ends_on)} 매일 {league.starts_at}{upcoming.length > 0 && ` · ${dailyRate(upcoming.map(day => day.games))}`} · 상대마다 {league.games_per_pair}판 · {league.benchmark === "timed" ? "각자 1시간" : "무한 시간"}</p>
+    <p className={styles.muted}>오프닝: {league.openings.length ? league.openings.join(", ") : "무작위 (인기 30개)"}</p>
+    {league.ends_on < leagueToday(league.starts_at) && league.remaining > 0 && <p className={styles.muted}>종료일이 지나 남은 경기를 나누지 않고 진행합니다. 종료일을 늦추면 다시 나눕니다.</p>}
+    {league.schedule.length > 0 && <LeagueSchedule days={league.schedule} startsAt={league.starts_at} />}
     {off.length > 0 && <p className={styles.muted}>사용할 수 없어 기다리는 팀: {off.map(modelName).join(", ")}</p>}
     {league.stopped.length > 0 && <ul className={styles.list} aria-label="중단된 경기">{league.stopped.map(match => <li key={match.id} className={styles.stoppedGame}>
       <div><strong><Pair white={match.white} black={match.black} /></strong>

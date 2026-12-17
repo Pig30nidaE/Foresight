@@ -296,6 +296,8 @@
 .checkField { display: flex; align-items: center; gap: 8px; min-height: 36px; font-size: 13px; }
 .checkField input { width: 17px; height: 17px; accent-color: var(--accent); }
 .teamChoices { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 0 12px; }
+.openingChoices { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px 12px; max-height: 320px; overflow-y: auto; }
+.openingChoices small { display: block; color: var(--dim); font-size: 12px; }
 .stoppedGame { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; padding: 9px 0; border-top: 1px solid var(--line); font-size: 13px; }
 .twoColumns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .document { max-width: 830px; }

@@ -56,10 +56,19 @@ def test_each_league_game_draws_a_different_opening(monkeypatch):
     pool = [{"name": f"o{i}", "eco": "A00", "games": 1, "rank": i, "since": "s", "until": "u", "moves": ["e2e4"]}
             for i in range(30)]
     monkeypatch.setattr(league, "popular_top30", lambda: pool)
-    drawn = [item["opening_draw"]["name"] for item in league.draw_openings(45)]
-    assert len(drawn) == 45 and len(set(drawn[:30])) == 30
-    used = frozenset(f"o{i}" for i in range(29))
-    assert league.draw_openings(1, used)[0]["opening_draw"]["name"] == "o29"
+    used = Counter()
+    for _ in range(30):
+        used[league.next_opening(used, [])["opening_draw"]["name"]] += 1
+    assert set(used.values()) == {1} and len(used) == 30
+    chosen = league.resolve_openings(["o3", "o7"], [])
+    for _ in range(4):
+        used[league.next_opening(used, chosen)["opening_draw"]["name"]] += 1
+    assert used["o3"] == used["o7"] == 3
+    # A chosen opening stays usable after it has dropped out of the popular 30.
+    monkeypatch.setattr(league, "popular_top30", lambda: [])
+    assert league.resolve_openings(["o7"], chosen) == [chosen[1]]
+    with pytest.raises(KeyError):
+        league.resolve_openings(["o1"], chosen)
 
 
 @pytest.mark.parametrize("provider,expected", [("google", 3), ("openai", 1)])
@@ -104,7 +113,9 @@ def test_replayed_game_stands_in_for_the_interrupted_one():
 
 
 @pytest.mark.skipif(not os.getenv("ARENA_TEST_DATABASE_URL"), reason="requires a disposable PostgreSQL database")
-def test_live_boards_show_running_then_recently_played_out_matches():
+def test_live_boards_show_running_then_recently_played_out_matches(monkeypatch):
+    monkeypatch.setattr(league.opening_db, "opening_label", lambda fen: {"eco": "C20", "name": "King's Pawn Game"})
+
     async def scenario():
         schema = "arena_test_" + uuid4().hex
         url = os.environ["ARENA_TEST_DATABASE_URL"]
@@ -136,7 +147,7 @@ def test_live_boards_show_running_then_recently_played_out_matches():
             assert (first["id"], first["ply"], first["last_move"], first["fen"]) == (str(live), 2, "e7e5", board.fen())
             assert [event["type"] for event in first["clock_events"]] == ["turn", "attempt", "move"]
             assert first["clock_events"][1]["data"]["clock_ms"]["black"] == 50000
-            assert first["timed"] and first["prompt_version"] == "p-v1"
+            assert first["timed"] and first["opening"] == "King's Pawn Game"
             assert (second["id"], second["result"], second["last_move"]) == (str(done), "1-0", "e2e4")
         finally:
             await db.dispose()

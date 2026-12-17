@@ -1,5 +1,6 @@
 """Round-robin leagues stored as ordinary arena matches grouped by study_id."""
-from datetime import date, datetime, timedelta, timezone
+from collections import Counter
+from datetime import date, datetime, time, timedelta, timezone
 import random
 from typing import Annotated, Literal
 from uuid import UUID
@@ -10,6 +11,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 
 from app.db.base import Base
+from app.shared.services import opening_db
 
 from .opening_pool import popular_top30
 from .play import Benchmark, MATCH_SETTINGS
@@ -19,8 +21,10 @@ MODE = "league"
 RECENT = timedelta(hours=1)
 RECENT_LIMIT = 12
 WIN_POINTS, DRAW_POINTS = 3, 1
-KST = timezone(timedelta(hours=9))  # a league day starts at midnight in Korea
+KST = timezone(timedelta(hours=9))
 MAX_DAYS = 92
+_OPENING = ("name", "eco", "games", "rank", "since", "until", "moves")
+_BOOK_PLIES = 30  # no named opening is longer
 
 
 # Registered by the operator and played by league_runner. Its games are ordinary
@@ -34,6 +38,8 @@ leagues = sa.Table(
     sa.Column("benchmark", sa.String(16), nullable=False),
     sa.Column("starts_on", sa.Date, nullable=False),
     sa.Column("ends_on", sa.Date, nullable=False),
+    sa.Column("starts_at", sa.Time, nullable=False, server_default="00:00"),
+    sa.Column("openings", JSONB, nullable=False, server_default="[]"),
     sa.Column("status", sa.String(16), nullable=False),
     sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
     sa.Column("started_at", sa.DateTime(timezone=True)),
@@ -50,12 +56,21 @@ class LeagueInput(BaseModel):
     benchmark: Benchmark = "timed"
     starts_on: date
     ends_on: date
+    starts_at: time  # in Korea
+    openings: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(default=[], max_length=30)
 
-    @field_validator("models")
+    @field_validator("models", "openings")
     @classmethod
     def distinct(cls, value):
         if len(set(value)) != len(value):
-            raise ValueError("Choose each model only once")
+            raise ValueError("Choose each model and opening only once")
+        return value
+
+    @field_validator("starts_at")
+    @classmethod
+    def plain_time(cls, value):
+        if value.tzinfo:
+            raise ValueError("The start time is always in Korean time")
         return value
 
     @model_validator(mode="after")
@@ -92,8 +107,14 @@ def remaining(models: list[str], games_per_pair: int, played) -> list[tuple[str,
     return [pair for pair in pairs if pair not in done and pair[::-1] not in done]
 
 
-def today() -> date:
-    return datetime.now(KST).date()
+def day_of(league, moment: datetime) -> date:
+    """A league day lasts from its start time until the same time on the next date."""
+    at = league.starts_at
+    return (moment.astimezone(KST) - timedelta(hours=at.hour, minutes=at.minute)).date()
+
+
+def today(league) -> date:
+    return day_of(league, datetime.now(KST))
 
 
 def schedule(league, rows, left: int, day: date) -> list[dict]:
@@ -105,7 +126,7 @@ def schedule(league, rows, left: int, day: date) -> list[dict]:
     started = {}
     for row in rows:
         if not row.config.get("replaces"):  # a replay is not another pairing
-            on = row.created_at.astimezone(KST).date()
+            on = day_of(league, row.created_at)
             started[on] = started.get(on, 0) + 1
     days = [{"date": on.isoformat(), "games": count, "started": count} for on, count in sorted(started.items()) if on < day]
     done = started.get(day, 0)
@@ -126,16 +147,26 @@ def schedule(league, rows, left: int, day: date) -> list[dict]:
     return days
 
 
-def draw_openings(count: int, used: frozenset[str] = frozenset()) -> list[dict]:
-    """Draw without replacement, unused openings first; repeat only once all 30 are used."""
-    pool = popular_top30()
-    fresh = [item for item in pool if item["name"] not in used]
-    drawn = random.sample(fresh, min(len(fresh), count))
-    while len(drawn) < count:
-        drawn += random.sample(pool, min(len(pool), count - len(drawn)))
-    return [{"moves": list(item["moves"]),
-             "opening_draw": {key: item[key] for key in ("name", "eco", "games", "rank", "since", "until")}}
-            for item in drawn]
+def opening_choices() -> list[dict]:
+    """The popular openings a league can be limited to."""
+    return [{"name": item["name"], "eco": item["eco"], "rank": item["rank"],
+             "line": chess.Board().variation_san(map(chess.Move.from_uci, item["moves"]))} for item in popular_top30()]
+
+
+def resolve_openings(names: list[str], stored: list[dict]) -> list[dict]:
+    """Chosen openings with their moves. They are kept with the league, as the popular 30 change every month."""
+    known = {item["name"]: item for item in stored}
+    if not known.keys() >= set(names):
+        known = {item["name"]: {key: item[key] for key in _OPENING} for item in popular_top30()} | known
+    return [known[name] for name in names]
+
+
+def next_opening(used: Counter, chosen: list[dict]) -> dict:
+    """Draw one of the chosen openings, or of the popular 30, among those played least in this league."""
+    pool = chosen or popular_top30()
+    least = min(used[item["name"]] for item in pool)
+    item = random.choice([item for item in pool if used[item["name"]] == least])
+    return {"moves": list(item["moves"]), "opening_draw": {key: item[key] for key in _OPENING if key != "moves"}}
 
 
 def standings(games: list[dict]) -> list[dict]:
@@ -195,6 +226,13 @@ async def boards(conn, rows) -> list[dict]:
         .order_by(events.c.match_id, events.c.type, events.c.seq.desc())
     )).all()
     found = {(row.match_id, row.type): row for row in latest}
+    names = {}
+    for row in await conn.execute(
+            sa.select(events.c.match_id, events.c.data["fen"].astext.label("fen"))
+            .where(events.c.match_id.in_([row.id for row in rows]), events.c.type == "move", events.c.ply <= _BOOK_PLIES)
+            .order_by(events.c.seq)):
+        if label := opening_db.opening_label(row.fen):
+            names[row.match_id] = label["name"]
     games = []
     for row in rows:
         config = row.config
@@ -211,7 +249,7 @@ async def boards(conn, rows) -> list[dict]:
                       "result": end.data.get("result") if end else None, "reason": end.data.get("reason") if end else None,
                       "ply": len(config["moves"]) + (move.ply if move else 0), "fen": fen, "last_move": last,
                       "ended_at": end.at.isoformat() if end else None,
-                      "opening": (config.get("opening_draw") or {}).get("name")})
+                      "opening": names.get(row.id) or (config.get("opening_draw") or {}).get("name")})
     return games
 
 
@@ -241,8 +279,7 @@ async def live_boards(conn) -> list[dict]:
         clocks.setdefault(event.match_id, []).append({
             "seq": event.seq, "type": event.type, "ply": event.ply, "at": event.at.isoformat(),
             "data": {"color": event.color, "state": event.state, "clock_ms": event.clock_ms}})
-    return [{**game, "created_at": row.created_at.isoformat(), "clock_events": clocks.get(row.id, []),
-             "prompt_version": row.config["settings"].get("prompt_version")}
+    return [{**game, "created_at": row.created_at.isoformat(), "clock_events": clocks.get(row.id, [])}
             for row, game in zip(rows, await boards(conn, rows))]
 
 
@@ -273,5 +310,6 @@ async def snapshot(conn, key: UUID | None = None) -> dict | None:
             "created_at": (league.started_at if league else rows[0].created_at).isoformat(), "settings": settings,
             "starts_on": league.starts_on.isoformat() if league else None,
             "ends_on": league.ends_on.isoformat() if league else None,
-            "schedule": schedule(league, every, len(left), today()) if league else [],
+            "starts_at": f"{league.starts_at:%H:%M}" if league else None,
+            "schedule": schedule(league, every, len(left), today(league)) if league else [],
             "games": len(games) + len(left), "standings": table, "matches": games}

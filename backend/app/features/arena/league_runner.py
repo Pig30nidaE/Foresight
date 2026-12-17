@@ -6,6 +6,7 @@ left in the league's period. All state is in the database: the
 worker can stop at any moment and carry on later.
 """
 import asyncio
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 import logging
 from uuid import UUID, uuid4
@@ -16,7 +17,8 @@ import sqlalchemy as sa
 
 from app.db.session import engine
 from . import intake, recovery, registry
-from .league import LeagueInput, MODE, current, draw_openings, leagues, remaining, schedule, today
+from .league import LeagueInput, MODE, current, leagues, next_opening, remaining, resolve_openings, schedule, today
+from .opening_pool import OpeningPoolUnavailable
 from .play import MAX_CALLS, PROMPT_VERSION
 from .store import events, matches
 
@@ -106,7 +108,7 @@ async def advance(conn, online=_online) -> None:
                     due.append(stop["row"])
         # Teams with the most games left go first, so nobody is left playing alone at the end.
         load = {model: sum(model in pair for pair in state["left"]) for model in league.models}
-        day = today()
+        day = today(league)
         plan = next((item for item in schedule(league, state["rows"], len(state["left"]), day)
                      if item["date"] == day.isoformat()), {"games": 0, "started": 0})
         allowed = plan["games"] - plan["started"]
@@ -129,8 +131,8 @@ async def advance(conn, online=_online) -> None:
             except recovery.CannotResume as exc:
                 logger.warning("Arena match %s cannot be continued: %s", row.id, exc)
         for white, black in ready:
-            used = frozenset(row.config["opening_draw"]["name"] for row in state["rows"] if row.config.get("opening_draw"))
-            opening = (await asyncio.to_thread(draw_openings, 1, used))[0]
+            used = Counter(row.config["opening_draw"]["name"] for row in current(state["rows"]) if row.config.get("opening_draw"))
+            opening = await asyncio.to_thread(next_opening, used, league.openings)
             await _insert(conn, league, state["rows"],
                           {"white": white, "black": black, "start_fen": chess.STARTING_FEN, **opening,
                            "max_calls": MAX_CALLS, "prompt_variant": "visual"})
@@ -159,7 +161,9 @@ async def view(conn, league) -> dict:
     statuses = [row.status for row in state["played"]]
     return {"id": str(league.id), "name": league.name, "models": league.models, "games_per_pair": league.games_per_pair,
             "benchmark": league.benchmark, "starts_on": league.starts_on.isoformat(), "ends_on": league.ends_on.isoformat(),
-            "schedule": schedule(league, state["rows"], len(state["left"]), today()), "status": league.status, "created_at": league.created_at.isoformat(),
+            "starts_at": f"{league.starts_at:%H:%M}",
+            "openings": [item["name"] for item in league.openings],
+            "schedule": schedule(league, state["rows"], len(state["left"]), today(league)), "status": league.status, "created_at": league.created_at.isoformat(),
             "started_at": league.started_at.isoformat() if league.started_at else None,
             "remaining": len(state["left"]), "running": statuses.count("running"), "queued": statuses.count("queued"),
             "finished": sum(status in ("completed", "limit") for status in statuses),
@@ -181,9 +185,19 @@ async def _check_teams(conn, models):
         raise HTTPException(422, "등록되지 않은 모델입니다.")
 
 
-async def create(conn, body: LeagueInput) -> dict:
+async def _values(conn, body: LeagueInput, stored=()) -> dict:
     await _check_teams(conn, body.models)
-    stmt = leagues.insert().values(id=uuid4(), status="draft", **body.model_dump()).returning(leagues)
+    try:
+        openings = await asyncio.to_thread(resolve_openings, body.openings, stored)
+    except KeyError:
+        raise HTTPException(422, "고를 수 없는 오프닝입니다.") from None
+    except OpeningPoolUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    return {**body.model_dump(), "openings": openings}
+
+
+async def create(conn, body: LeagueInput) -> dict:
+    stmt = leagues.insert().values(id=uuid4(), status="draft", **await _values(conn, body)).returning(leagues)
     return await view(conn, (await conn.execute(stmt)).one())
 
 
@@ -197,11 +211,11 @@ async def _drop_unstarted(conn, key: UUID, keep: list[str] | None = None):
 
 async def update(conn, key: UUID, body: LeagueInput) -> dict:
     league = await _locked(conn, key)
-    await _check_teams(conn, body.models)
+    values = await _values(conn, body, league.openings)
     if body.benchmark != league.benchmark and league.started_at:
         raise HTTPException(409, "이미 시작한 리그의 시간 방식은 바꿀 수 없습니다.")
     await _drop_unstarted(conn, key, body.models)
-    stmt = leagues.update().where(leagues.c.id == key).values(**body.model_dump()).returning(leagues)
+    stmt = leagues.update().where(leagues.c.id == key).values(**values).returning(leagues)
     return await view(conn, (await conn.execute(stmt)).one())
 
 

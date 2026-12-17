@@ -310,6 +310,14 @@ async def admin_leagues():
         return {"leagues": await league_runner.listing(conn)}
 
 
+@router.get("/admin/openings", dependencies=[Depends(_admin)])
+def admin_openings():
+    try:
+        return {"openings": league.opening_choices()}
+    except OpeningPoolUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
 @router.post("/admin/leagues", status_code=201, dependencies=[Depends(_admin)])
 async def register_league(body: league.LeagueInput):
     async with _db().begin() as conn:

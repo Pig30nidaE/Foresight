@@ -1,6 +1,6 @@
 """The league runner against an isolated schema in ARENA_TEST_DATABASE_URL."""
 import asyncio
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 import os
 from types import SimpleNamespace as Row
 from uuid import UUID, uuid4
@@ -17,14 +17,18 @@ needs_database = pytest.mark.skipif(not os.getenv("ARENA_TEST_DATABASE_URL"), re
 TEAMS = ["a", "b", "c", "d"]
 
 
+def today():
+    return datetime.now(league.KST).date()
+
+
 def entry(**options):
     """A league that lasts only today, so every game is due at once."""
-    return league.LeagueInput(**{"starts_on": league.today(), "ends_on": league.today(), **options})
+    return league.LeagueInput(**{"starts_on": today(), "ends_on": today(), "starts_at": time(), **options})
 
 
 def test_games_are_spread_evenly_over_the_days_left():
     day = date(2026, 12, 20)
-    period = Row(starts_on=date(2026, 12, 19), ends_on=date(2026, 12, 28))
+    period = Row(starts_on=date(2026, 12, 19), ends_on=date(2026, 12, 28), starts_at=time())
     def started(on, count, **config):
         return [Row(config=config, created_at=datetime(on.year, on.month, on.day, 12, tzinfo=league.KST))] * count
     def counts(*args):
@@ -41,6 +45,20 @@ def test_games_are_spread_evenly_over_the_days_left():
     for ends in (date(2026, 12, 18), date(2027, 12, 18)):
         with pytest.raises(ValidationError):
             entry(name="x", models=["a", "b"], starts_on=period.starts_on, ends_on=ends)
+
+
+def test_a_league_day_runs_from_its_start_time():
+    evening = Row(starts_on=date(2026, 12, 19), ends_on=date(2026, 12, 20), starts_at=time(20, 30))
+    def at(*args):
+        return datetime(*args, tzinfo=league.KST)
+    assert league.day_of(evening, at(2026, 12, 19, 20, 29)) == date(2026, 12, 18)  # not yet
+    assert league.day_of(evening, at(2026, 12, 19, 20, 30)) == date(2026, 12, 19)
+    # A game that starts after midnight still belongs to the evening before.
+    late = [Row(config={}, created_at=at(2026, 12, 20, 1, 0))]
+    assert league.schedule(evening, late, 3, date(2026, 12, 19)) == [
+        {"date": "2026-12-19", "games": 2, "started": 1}, {"date": "2026-12-20", "games": 2, "started": 0}]
+    with pytest.raises(ValidationError):
+        entry(name="x", models=["a", "b"], starts_at="20:30Z")
 
 
 def test_remaining_pairs_follow_the_registered_teams():
@@ -192,10 +210,14 @@ def test_teams_can_change_and_a_pause_takes_back_unstarted_games(monkeypatch):
         (first,) = await games(conn)
         gone = first.config["white"]
         stay = [name for name in TEAMS if name != gone]
-        seen = await runner.update(conn, key, entry(name="새 이름", models=stay))
+        seen = await runner.update(conn, key, entry(name="새 이름", models=stay, openings=["o4"]))
+        assert seen["openings"] == ["o4"]
         assert seen["name"] == "새 이름" and seen["queued"] == 0 and seen["remaining"] == 3
         await runner.advance(conn, online)
         (second,) = await games(conn)
+        assert second.config["opening_draw"]["name"] == "o4" and "moves" not in second.config["opening_draw"]
+        with pytest.raises(HTTPException):
+            await runner.update(conn, key, entry(name="x", models=stay, openings=["unknown"]))
         assert gone not in (second.config["white"], second.config["black"])
         assert (await runner.set_status(conn, key, "paused"))["queued"] == 0
         await runner.advance(conn, online)
@@ -216,12 +238,11 @@ def test_teams_can_change_and_a_pause_takes_back_unstarted_games(monkeypatch):
 @needs_database
 def test_each_day_starts_only_its_share(monkeypatch):
     async def scenario(conn):
-        today = league.today()
-        key = await started(conn, TEAMS, starts_on=today + timedelta(days=1), ends_on=today + timedelta(days=3))
+        key = await started(conn, TEAMS, starts_on=today() + timedelta(days=1), ends_on=today() + timedelta(days=3))
         await runner.advance(conn, online)
         assert not await games(conn)  # the first day has not come yet
         assert [item["games"] for item in (await league.snapshot(conn))["schedule"]] == [2, 2, 2]
-        await runner.update(conn, key, entry(name="x", models=TEAMS, starts_on=today, ends_on=today + timedelta(days=5)))
+        await runner.update(conn, key, entry(name="x", models=TEAMS, starts_on=today(), ends_on=today() + timedelta(days=5)))
         await runner.advance(conn, online)
         (first,) = await games(conn)  # two pairs are free, but six games in six days make one a day
         await finish(conn, first)
@@ -230,5 +251,5 @@ def test_each_day_starts_only_its_share(monkeypatch):
         await conn.execute(store.matches.update().values(created_at=sa.func.now() - timedelta(days=1)))
         await runner.advance(conn, online)
         assert len(await games(conn)) == 1
-        assert (await runner.listing(conn))[0]["schedule"][1] == {"date": today.isoformat(), "games": 1, "started": 1}
+        assert (await runner.listing(conn))[0]["schedule"][1] == {"date": today().isoformat(), "games": 1, "started": 1}
     database(monkeypatch, scenario)

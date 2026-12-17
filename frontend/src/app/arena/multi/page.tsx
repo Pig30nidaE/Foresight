@@ -8,12 +8,6 @@ import MatchCard, { useReducedMotion } from "../MatchCard";
 import catalog from "../catalog.module.css";
 import styles from "../league/league.module.css";
 
-/** Matches of the same pair may differ only in their prompt, so the card names it. */
-function note(match: BoardMatch) {
-  const prompt = match.prompt_version?.match(/v\d+.*$/)?.[0];
-  return [prompt && `프롬프트 ${prompt}`, !match.timed && "무한 시간"].filter(Boolean).join(" · ");
-}
-
 export default function MultiViewPage() {
   const { data: matches, isLoading, isError } = useArenaBoards();
   const reducedMotion = useReducedMotion();
@@ -31,7 +25,7 @@ export default function MultiViewPage() {
   const section = (title: string, items: BoardMatch[]) => items.length > 0 && <section className={catalog.panel}>
     <h2>{title} <small>{items.length}</small></h2>
     <div className={`${styles.grid} ${styles.large}`}>{items.map(match => <MatchCard key={match.id} match={match} reducedMotion={reducedMotion}
-      clock={match.timed ? clockSnapshot(match.clock_events, undefined, now) : null} note={note(match)} />)}</div>
+      clock={match.timed ? clockSnapshot(match.clock_events, undefined, now) : null} note={match.timed ? undefined : "무한 시간"} />)}</div>
   </section>;
 
   return <div className={catalog.page}>
