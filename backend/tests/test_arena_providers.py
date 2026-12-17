@@ -4,8 +4,8 @@ import json
 import httpx
 import pytest
 
-from app.features.arena import providers
-from app.features.arena.provider_adapters import anthropic, google
+from app.features.arena import provider_policy, providers
+from app.features.arena.provider_adapters import anthropic, common, google
 
 ORIGINAL_HTTPX_CLIENT = httpx.AsyncClient
 
@@ -30,7 +30,7 @@ def invoke(config, summaries):
 
 
 @pytest.mark.parametrize("workspace_id", [None, "wrkspc_01AbCdEfGhJkLmNpQrStUvWx"])
-def test_anthropic_private_thinking_public_move_and_usage(monkeypatch, workspace_id):
+def test_anthropic_summary_move_and_usage(monkeypatch, workspace_id):
     if workspace_id is None:
         monkeypatch.delenv("ANTHROPIC_WORKSPACE_ID", raising=False)
     else:
@@ -42,7 +42,7 @@ def test_anthropic_private_thinking_public_move_and_usage(monkeypatch, workspace
         assert request.headers.get("anthropic-workspace-id") == workspace_id
         payload = json.loads(request.content)
         assert payload["model"] == "claude-native" and payload["max_tokens"] == 128_000
-        assert payload["thinking"] == {"type": "adaptive", "display": "omitted"}
+        assert payload["thinking"] == {"type": "adaptive", "display": "summarized"}
         assert payload["output_config"]["effort"] == "high" and "tools" not in payload
         output = payload["output_config"]["format"]
         assert output["type"] == "json_schema" and output["schema"]["required"] == ["move"]
@@ -60,8 +60,8 @@ def test_anthropic_private_thinking_public_move_and_usage(monkeypatch, workspace
     config = setup(monkeypatch, "anthropic", handler)
     summaries = []
     result = invoke(config, summaries)
-    assert not providers.requests_public_summary(config)
-    assert summaries == [] and result.text == "e2e4"
+    assert providers.requests_public_summary(config)
+    assert summaries == ["public", " summary"] and result.text == "e2e4"
     assert result.version == "claude-version"
     assert result.usage == {"input_tokens": 18, "output_tokens": 7, "reasoning_tokens": None,
                             "cached_input_tokens": 5, "cache_write_input_tokens": 3}
@@ -100,10 +100,10 @@ def test_claude_annotation_and_nonmate_resignation_with_private_thinking(monkeyp
 
     def handle(request):
         payload = json.loads(request.content)
-        assert payload["thinking"] == {"type": "adaptive", "display": "omitted"}
+        assert payload["thinking"] == {"type": "adaptive", "display": "summarized"}
         assert payload["output_config"]["format"]["type"] == "json_schema"
         prompt = payload["messages"][0]["content"]
-        assert '"lines"' in prompt and '"comment"' in prompt and "winning chances negligible" in prompt
+        assert '"lines"' in prompt and '"comment"' in prompt and "Resignation is allowed." in prompt
         return httpx.Response(200, text=sse(
             {"type": "message_start", "message": {"usage": {"input_tokens": 113}}},
             {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}},
@@ -127,7 +127,7 @@ def test_claude_annotation_and_nonmate_resignation_with_private_thinking(monkeyp
     assert not any(kind == "summary" for kind, _ in events) and "secret" not in str(events)
     attempts = [e for kind, e in events if kind == "attempt"]
     assert attempts[0]["analysis"] == {"lines": [["e2e4", "e7e5"]], "comment": "Central control"}
-    assert all(not e["summary_requested"] and e["usage"]["output_tokens"] == 45 for e in attempts)
+    assert all(e["summary_requested"] and e["usage"]["output_tokens"] == 45 for e in attempts)
 
 
 def test_anthropic_refusal_without_details(monkeypatch):
@@ -522,3 +522,107 @@ def test_known_prices_handle_cache_writes_and_missing_usage():
     assert "estimated_cost_usd" not in usage({"usage": {"input_tokens": 100}}, "gpt-6.2-astra")
     assert "estimated_cost_usd" not in usage(
         {"usage": {"input_tokens": 100, "output_tokens": 20}}, "gpt-6.2-astra")
+
+
+@pytest.mark.parametrize("provider,workspace,expected", [
+    ("anthropic", "wrkspc_test", "wrkspc_test"), ("anthropic", "", None), ("baze", "wrkspc_test", None),
+])
+def test_workspace_header_is_sent_only_to_anthropic(monkeypatch, provider, workspace, expected):
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get("anthropic-workspace-id"))
+        return httpx.Response(401)
+    config = setup(monkeypatch, "anthropic", handler)
+    monkeypatch.setenv("BAZE_API_KEY", "secret-key")
+    monkeypatch.setenv("ANTHROPIC_WORKSPACE_ID", workspace)
+    with pytest.raises(providers.ProviderInterrupted, match="provider_auth"):
+        invoke({**config, "provider": provider}, [])
+    assert seen == [expected]
+
+
+@pytest.mark.parametrize("flag,host", [("1", "aiplatform.googleapis.com"), ("0", "generativelanguage.googleapis.com")])
+def test_gemini_key_is_sent_to_the_configured_host(monkeypatch, flag, host):
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.host, request.headers["x-goog-api-key"]))
+        return httpx.Response(401)
+    config = setup(monkeypatch, "google", handler)
+    monkeypatch.setenv("GEMINI_USE_VERTEX", flag)
+    with pytest.raises(providers.ProviderInterrupted, match="provider_auth"):
+        invoke(config, [])
+    assert seen == [(host, "secret-key")]
+
+
+def test_claude_thinking_after_a_finished_answer_is_not_awaited(monkeypatch):
+    answer = '{"move":"f2e2","lines":[]}'
+    config = setup(monkeypatch, "anthropic", lambda request: httpx.Response(200, text=sse(
+        {"type": "message_start", "message": {"usage": {"input_tokens": 9, "output_tokens": 1}}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": answer}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "content_block_start", "index": 1, "content_block": {"type": "thinking", "thinking": "Still outputting"}},
+        {"type": "message_delta", "delta": {"stop_reason": "refusal"}},
+        {"type": "message_stop"})))
+    summaries = []
+    result = invoke(config, summaries)
+    assert result.text == answer and summaries == []
+    assert result.usage["input_tokens"] == 9 and result.usage["output_tokens"] is None
+
+
+def test_meta_uses_the_responses_format_with_its_own_key_and_prices(monkeypatch):
+    sent = []
+    done = {"type": "response.completed", "response": {
+        "status": "completed", "model": "muse-spark-1.3",
+        "output": [{"type": "message", "content": [{"type": "output_text", "text": "e2e4"}]}],
+        "usage": {"input_tokens": 1_000_000, "output_tokens": 1_000_000,
+                  "input_tokens_details": {"cached_tokens": 0}, "output_tokens_details": {"reasoning_tokens": 9}}}}
+    thought = {"type": "response.reasoning_summary_text.delta", "output_index": 0, "summary_index": 0, "delta": "Center."}
+
+    def handler(request):
+        sent.append(request)
+        return httpx.Response(200, text="".join(f"data: {json.dumps(event)}\n\n" for event in (thought, done)))
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setenv("META_API_KEY", "meta-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
+    config = {"id": "meta-muse-spark-1.3", "provider": "meta", "api_model_id": "muse-spark-1.3", "reasoning_effort": "medium"}
+    seen = []
+
+    async def collect(text):
+        seen.append(text)
+
+    result = asyncio.run(providers.request_move(config["id"], "prompt", collect, configuration=config))
+    assert str(sent[0].url) == "https://api.meta.ai/v1/responses"
+    assert sent[0].headers["authorization"] == "Bearer meta-key"
+    assert json.loads(sent[0].content)["reasoning"] == {"effort": "medium", "summary": "concise"}
+    assert result.text == "e2e4" and seen == ["Center."] and providers.requests_public_summary(config)
+    assert result.usage["estimated_cost_usd"] == pytest.approx(5.5)
+
+
+def test_vertex_serves_gemini_by_key_and_partners_by_google_login(monkeypatch):
+    for name in ("VERTEX_AI_API_KEY", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "VERTEX_PROJECT_ID"):
+        monkeypatch.delenv(name, raising=False)
+    access, ready = provider_policy.provider_access, provider_policy.provider_configuration
+    assert ready("vertex")[1] and access("vertex", "grok-4.7", "medium")[2] == "VERTEX_PROJECT_ID is not configured"
+    monkeypatch.setenv("VERTEX_PROJECT_ID", "partner-project")
+    assert ready("vertex")[1] is None
+    key, endpoint, reason = access("vertex", "grok-4.7", "medium")
+    assert (key, reason) == ("partner-project", None) and "/projects/partner-project/" in endpoint
+    assert access("vertex", "gemini-3.8-flash", "medium")[2] == "VERTEX_AI_API_KEY is not configured"
+    monkeypatch.setenv("VERTEX_AI_API_KEY", "gemini-key")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "gemini-project")
+    key, endpoint, reason = access("vertex", "gemini-3.8-flash", "medium")
+    assert (key, reason) == ("gemini-key", None) and "/projects/gemini-project/locations/global/" in endpoint
+    assert access("vertex", "llama-4", "medium")[2] == "Unsupported model or reasoning effort"
+    runtime = {"id": "x", "provider": "vertex", "reasoning_effort": "medium"}
+    assert providers._adapter({**runtime, "api_model_id": "gemini-3.8-flash"}) == "google"
+    assert providers._adapter({**runtime, "api_model_id": "grok-4.7"}) == "vertex"
+    assert providers.accepts_at_once({**runtime, "api_model_id": "grok-4.7"})
+    assert not providers.accepts_at_once({**runtime, "api_model_id": "gemini-3.8-flash"})
+
+
+def test_refused_payment_is_not_mistaken_for_a_lost_connection():
+    with pytest.raises(providers.ProviderInterrupted, match="^provider_quota$"):
+        common.check_status(httpx.Response(402))

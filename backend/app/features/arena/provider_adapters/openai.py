@@ -12,8 +12,13 @@ from typing import Awaitable, Callable
 import httpx
 
 from .common import (REQUEST_TIMEOUT_SECONDS, ProviderInterrupted,
-                     OutputBudgetExceeded, ProviderResult, mark_timing, parse_sse_event, usage as _usage)
+                     OutputBudgetExceeded, ProviderResult, error_code, mark_timing, parse_sse_event, usage as _usage)
 from .session import client_session, observe_response
+from ..provider_policy import META_RESPONSES
+
+
+# Gateways reuse this format at their own prices, so only these have known ones.
+_PRICED_AS = {"https://api.openai.com/v1/responses": "openai", META_RESPONSES: "meta"}
 
 
 def _failure_reason(code):
@@ -159,10 +164,11 @@ async def request_move(
     key: str, effort: str, endpoint: str = "https://api.openai.com/v1/responses",
 ) -> ProviderResult:
     """Make one independent Responses API request, with no tools or state."""
+    # With "auto" or "detailed" most moves came back without any summary.
     payload = {
         "model": model,
         "input": prompt,
-        "reasoning": {"effort": effort, "summary": "auto"},
+        "reasoning": {"effort": effort, "summary": "concise"},
         "service_tier": "default",
         "store": False,
         "stream": True,
@@ -194,7 +200,7 @@ async def request_move(
                                 pass
                         else:
                             reason = "provider_stream_interrupted"
-                        raise ProviderInterrupted(reason)
+                        raise ProviderInterrupted(reason, detail=f"http_{response.status_code}")
                     data_lines = []
                     async for line in response.aiter_lines():
                         if line == "":
@@ -220,15 +226,14 @@ async def request_move(
                                 details = incomplete.get("incomplete_details") or {}
                                 if details.get("reason") == "max_output_tokens":
                                     await summaries.snapshot(incomplete)
-                                    priced_model = model if endpoint == "https://api.openai.com/v1/responses" else ""
                                     exc = OutputBudgetExceeded(incomplete, model, int((time.monotonic() - started) * 1000),
-                                                               normalized_usage=_usage(incomplete, priced_model))
+                                                               normalized_usage=_usage(incomplete, model, _PRICED_AS.get(endpoint)))
                                     exc.usage.update(summaries.counts)
                                     raise exc
                                 raise ProviderInterrupted("provider_incomplete")
                             elif kind in ("error", "response.failed"):
                                 failure = event.get("error") or (event.get("response") or {}).get("error") or {}
-                                raise ProviderInterrupted(_failure_reason(failure.get("code")))
+                                raise ProviderInterrupted(_failure_reason(failure.get("code")), detail=error_code(failure))
                             else:
                                 await summaries.event(event)
                         elif line.startswith("data:"):
@@ -236,9 +241,9 @@ async def request_move(
     except (httpx.TimeoutException, TimeoutError) as exc:
         raise ProviderInterrupted("provider_timeout") from exc
     except (httpx.HTTPError, json.JSONDecodeError, UnicodeError, TypeError, AttributeError) as exc:
-        raise ProviderInterrupted("provider_stream_interrupted") from exc
+        raise ProviderInterrupted("provider_stream_interrupted", detail=type(exc).__name__) from exc
     if not isinstance(completed, dict):
-        raise ProviderInterrupted("provider_stream_interrupted")
+        raise ProviderInterrupted("provider_stream_interrupted", detail="ended_early")
     if completed.get("status") != "completed":
         raise ProviderInterrupted("provider_incomplete")
     await summaries.snapshot(completed)
@@ -255,6 +260,6 @@ async def request_move(
         raise ProviderInterrupted("provider_incomplete")
     return ProviderResult(
         text="".join(texts), latency_ms=int((time.monotonic() - started) * 1000),
-        usage={**_usage(completed, model if endpoint == "https://api.openai.com/v1/responses" else ""), **summaries.counts},
+        usage={**_usage(completed, model, _PRICED_AS.get(endpoint)), **summaries.counts},
         version=completed.get("model") or model,
     )

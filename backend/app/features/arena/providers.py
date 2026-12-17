@@ -1,14 +1,15 @@
 """Policy-gated dispatch to stateless provider adapters."""
 from functools import partial
 
-from .provider_adapters import anthropic, chat_completions, google, openai
+from .provider_adapters import anthropic, chat_completions, google, openai, vertex
 from .provider_adapters.common import (REQUEST_TIMEOUT_SECONDS, OutputBudgetExceeded,
                                        ProviderInterrupted, ProviderResult)
 from .provider_adapters.session import release_capacity, wait_for_capacity, worker_session
-from .provider_policy import RuntimeModel, baze_adapter, legacy_runtime, provider_access
+from .provider_policy import RuntimeModel, baze_adapter, legacy_runtime, provider_access, vertex_partner
 
 _ADAPTERS = {"openai": openai.request_move, "anthropic": anthropic.request_move,
-             "google": google.request_move, "vertex": google.request_move,
+             "google": google.request_move, "vertex": vertex.request_move,
+             "meta": openai.request_move,
              "baze": partial(chat_completions.request_move, provider="baze"),
              **{provider: partial(chat_completions.request_move, provider=provider)
                 for provider in chat_completions.ENDPOINTS}}
@@ -16,11 +17,22 @@ _ADAPTERS = {"openai": openai.request_move, "anthropic": anthropic.request_move,
 
 def _adapter(runtime: RuntimeModel) -> str:
     provider = runtime["provider"]
-    return baze_adapter(runtime["api_model_id"]) if provider == "baze" else provider
+    if provider == "baze":
+        return baze_adapter(runtime["api_model_id"])
+    if provider == "vertex" and not vertex_partner(runtime["api_model_id"]):
+        return "google"
+    return provider
 
 
 def requests_public_summary(configuration: RuntimeModel) -> bool:
-    return _adapter(configuration) in ("openai", "google", "vertex")
+    return (_adapter(configuration) in ("openai", "google", "anthropic", "meta")
+            or chat_completions.publishes_reasoning(configuration["provider"], configuration["api_model_id"]))
+
+
+def accepts_at_once(configuration: RuntimeModel | None) -> bool:
+    """Whether silence means the request was lost. Others may send headers only after thinking."""
+    return (configuration is not None and configuration["provider"] != "baze"
+            and _adapter(configuration) in ("meta", "vertex", "openai", "anthropic"))
 
 
 async def request_move(model: str, prompt, on_summary, *, total_timeout=REQUEST_TIMEOUT_SECONDS,

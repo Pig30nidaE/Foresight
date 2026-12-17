@@ -4,18 +4,20 @@ import logging
 import os
 from contextlib import ExitStack, asynccontextmanager
 
+import chess
 import sqlalchemy as sa
 
 from app.db.session import engine
 from app.shared.services import opening_db
-from . import providers, store
+from . import league_runner, providers, recovery, store
 from .play import DEFAULT_VARIANT, PROMPT_VERSION, play
 from .review import Reviewer
 
 logger = logging.getLogger(__name__)
 # Session lock, deliberately held across commits and across the provider request.
 _WORKER_LOCK = 0x464F52454152454E
-_MAX_MATCH_CONCURRENCY = 30
+MAX_MATCH_CONCURRENCY = 30
+MAX_RESTARTS_PER_MOVE = 3
 # Stockfish engines each own a hash table. Limit analysis separately from
 # network concurrency, and lend an engine for one move, not an entire game.
 _REVIEW_SLOTS = 4
@@ -108,12 +110,23 @@ async def execute(conn, key, game, ownership=None, *, mode=None):
 
     settings = game.get("settings", {})
     # A queued batch from an older deployment must not become a paid single game.
-    if ((mode is not None and mode not in store.STUDY_MODES)
+    if ((mode is not None and mode not in store.PLAYED_MODES)
             or settings.get("prompt_version", PROMPT_VERSION) != PROMPT_VERSION):
         await emit("finished", 0, {"status": "interrupted", "result": "*", "reason": "policy_changed"})
         return
+    async with ownership.guard() if ownership else conn.begin():
+        resumed = await recovery.load(conn, key)
     queue = asyncio.Queue()
-    last_ply = 0
+    last_ply = len(resumed["moves"]) if resumed else 0
+    if resumed:  # the review engine may have stopped before the last moves
+        board = chess.Board(game["start_fen"]) if game["start_fen"] else chess.Board()
+        for uci in game["moves"]:
+            board.push_uci(uci)
+        for ply, uci in enumerate(resumed["moves"], 1):
+            move = chess.Move.from_uci(uci)
+            if ply not in resumed["reviewed"]:
+                queue.put_nowait((ply, board.copy(stack=True), move))
+            board.push(move)
 
     def on_move(ply, board, move):
         nonlocal last_ply
@@ -129,8 +142,8 @@ async def execute(conn, key, game, ownership=None, *, mode=None):
                                      game["max_calls"], emit, on_move,
                                      time_control=settings.get("time_control"), model_settings=game.get("model_settings"),
                                      position_only=settings.get("position_only", False),
-                                     auto_opening="line" in game.get("opening_draw", {}),
-                                     prompt_variant=settings.get("prompt_variant", DEFAULT_VARIANT))
+                                     auto_opening="line" in (game.get("opening_draw") or {}),
+                                     prompt_variant=settings.get("prompt_variant", DEFAULT_VARIANT), resume=resumed)
             finally:
                 queue.put_nowait(None)
     finally:
@@ -140,17 +153,52 @@ async def execute(conn, key, game, ownership=None, *, mode=None):
 
 
 async def recover(conn):
-    # Only the worker holding the global lock may do this. Never bill again for
-    # a turn whose response may have been in flight when the old worker died.
-    unfinished = (await conn.execute(sa.select(store.matches.c.id).where(store.matches.c.status == "running"))).scalars().all()
-    for key in unfinished:
-        await store.append(conn, key, "finished", 0, {"status": "interrupted", "result": "*", "reason": "worker_restart"})
+    """Put the games of a stopped worker back in the queue. Only the global lock holder may do this.
+
+    The request in flight is lost and billed again. A game that keeps stopping the
+    worker on the same move is given up, so it cannot do that forever.
+    """
+    rows = (await conn.execute(sa.select(store.matches.c.id, store.matches.c.config)
+                               .where(store.matches.c.status == "running"))).all()
+    for key, config in rows:
+        reason = "worker_restart"
+        if config.get("settings", {}).get("prompt_version", PROMPT_VERSION) != PROMPT_VERSION:
+            reason = "policy_changed"
+        try:
+            state = await recovery.load(conn, key)
+        except recovery.CannotResume:
+            logger.exception("Arena match %s cannot be continued", key)
+        else:
+            if reason == "worker_restart" and (state is None or state["restarts"] < MAX_RESTARTS_PER_MOVE):
+                if state is not None:
+                    await store.append(conn, key, "resumed", 0, {"reason": reason, **(
+                        {"clock_ms": state["clock_ms"]} if state["clock_ms"] else {})})
+                await conn.execute(store.matches.update().where(store.matches.c.id == key).values(status="queued"))
+                continue
+        await store.append(conn, key, "finished", 0, {"status": "interrupted", "result": "*", "reason": reason})
+
+
+def model_limits():
+    """Simultaneous games per model, e.g. ARENA_MODEL_MATCH_LIMITS=vertex-grok-4.7=2,other=1."""
+    limits = {}
+    for item in filter(None, (part.strip() for part in os.getenv("ARENA_MODEL_MATCH_LIMITS", "").split(","))):
+        model, _, count = item.rpartition("=")
+        if not model or not count.isdecimal() or int(count) < 1:
+            raise ValueError("ARENA_MODEL_MATCH_LIMITS must look like model=2,other=1")
+        limits[model] = int(count)
+    return limits
 
 
 async def claim(conn):
     m = store.matches
-    query = (sa.select(m.c.id, m.c.config, m.c.mode)
-             .where(m.c.status == "queued")
+    white, black = (m.c.config[side].astext for side in ("white", "black"))
+    ready = [m.c.status == "queued"]
+    for model, limit in model_limits().items():
+        plays = sa.or_(white == model, black == model)
+        running = await conn.scalar(sa.select(sa.func.count()).where(m.c.status == "running", plays))
+        if running >= limit:
+            ready.append(sa.not_(plays))
+    query = (sa.select(m.c.id, m.c.config, m.c.mode).where(*ready)
              .order_by(m.c.created_at, m.c.study_index, m.c.id)
              .limit(1).with_for_update(skip_locked=True))
     row = (await conn.execute(query)).one_or_none()
@@ -161,8 +209,8 @@ async def claim(conn):
 
 def match_concurrency():
     value = int(os.getenv("ARENA_MATCH_CONCURRENCY", "3"))
-    if not 1 <= value <= _MAX_MATCH_CONCURRENCY:
-        raise ValueError(f"ARENA_MATCH_CONCURRENCY must be between 1 and {_MAX_MATCH_CONCURRENCY}")
+    if not 1 <= value <= MAX_MATCH_CONCURRENCY:
+        raise ValueError(f"ARENA_MATCH_CONCURRENCY must be between 1 and {MAX_MATCH_CONCURRENCY}")
     return value
 
 
@@ -202,8 +250,8 @@ async def _run_match(row, ownership):
         except* _MatchStopped:
             pass
     except Exception:
-        # A failed or ambiguous match is never claimed again. Recovery marks
-        # it interrupted on the next coordinator startup.
+        # A failed or ambiguous match is not claimed again by this worker.
+        # Recovery continues it on the next coordinator startup.
         logger.exception("Arena match %s stopped", row.id)
 
 
@@ -250,6 +298,7 @@ async def main():
     if engine is None:
         raise RuntimeError("Set DATABASE_URL before starting the arena worker")
     concurrency = match_concurrency()
+    model_limits()  # reject a bad setting before taking the lock
     async with engine.connect() as conn:
         try:
             async with conn.begin():
@@ -258,7 +307,12 @@ async def main():
                 await recover(conn)
             await opening_db.load_opening_db()
             async with providers.worker_session():
-                await _coordinate(conn, concurrency)
+                leagues = asyncio.create_task(league_runner.run())
+                try:
+                    await _coordinate(conn, concurrency)
+                finally:
+                    leagues.cancel()
+                    await asyncio.gather(leagues, return_exceptions=True)
         finally:
             # Close the physical session, not just the transaction/pooled handle.
             await conn.invalidate()

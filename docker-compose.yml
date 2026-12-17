@@ -44,7 +44,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    command: sh -c "alembic -c alembic.ini upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app"
+    command: sh -c "alembic -c alembic.ini upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app --timeout-graceful-shutdown 3"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 10s
@@ -57,10 +57,14 @@ services:
     pull_policy: never
     shm_size: "512m"
     command: python -m app.features.arena.worker
-    environment: *backend_env
+    environment:
+      <<: *backend_env
+      GOOGLE_APPLICATION_CREDENTIALS: /run/google-adc.json
     env_file: *backend_files
     volumes:
       - ./backend:/app
+      # Google login for Grok and Mistral; only the worker calls models.
+      - ${VERTEX_ADC_FILE:-/dev/null}:/run/google-adc.json:ro
     depends_on:
       backend:
         condition: service_healthy

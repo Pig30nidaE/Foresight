@@ -59,7 +59,7 @@ async def request_move(model, prompt, on_summary, *, key, effort, endpoint=None,
     except (httpx.TimeoutException, TimeoutError) as exc:
         raise ProviderInterrupted("provider_timeout") from exc
     except (httpx.HTTPError, json.JSONDecodeError, UnicodeError, TypeError, AttributeError) as exc:
-        raise ProviderInterrupted("provider_stream_interrupted") from exc
+        raise ProviderInterrupted("provider_stream_interrupted", detail=type(exc).__name__) from exc
     latency = int((time.monotonic() - started) * 1000)
     if finish == "MAX_TOKENS":
         raise OutputBudgetExceeded({"model": version}, model, latency, normalized_usage=_usage(raw_usage))

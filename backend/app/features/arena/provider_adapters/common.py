@@ -1,5 +1,6 @@
 """Shared provider result, limits, and sanitized stream utilities."""
 import json
+import re
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -40,6 +41,14 @@ _PRICING = {
     ("groq", "openai/gpt-oss-120b"): (.33, .17, .71),
     ("vercel", "nvidia/nemotron-3.5-lightning-free"): (0, 0, 0),
     ("lg", "k-exaone"): (0, 0, 0),
+    ("meta", "muse-wonder-1.0"): (4, .2, 20),
+    ("meta", "muse-spark-1.3"): (1.25, .15, 4.25),
+    ("meta", "muse-spark-1.2"): (1.25, .15, 4.25),
+    ("meta", "muse-spark-1.1"): (1.25, .15, 4.25),
+    ("meta", "muse-ember-1.1"): (.07, .002, .35),
+    # DeepSeek on Ollama is left out: its price changes with the time of day.
+    ("ollama", "kimi-k3.1-pro"): (2, .2, 10),
+    ("ollama", "glm-5.4"): (1.4, .26, 4.4),
 }
 
 
@@ -63,7 +72,7 @@ def normalize_usage(result, provider, model):
     return result
 
 
-def usage(completed, model):
+def usage(completed, model, provider="openai"):
     raw = completed.get("usage") or {}
     result = {"input_tokens": raw.get("input_tokens"), "output_tokens": raw.get("output_tokens"),
               "reasoning_tokens": (raw.get("output_tokens_details") or {}).get("reasoning_tokens")}
@@ -73,14 +82,16 @@ def usage(completed, model):
         value = details.get(source)
         if type(value) is int and value >= 0:
             result[target] = value
-    return normalize_usage(result, "openai", model)
+    return normalize_usage(result, provider, model)
 
 
 class ProviderInterrupted(Exception):
     """The provider did not produce a complete, usable response."""
 
-    def __init__(self, reason, *, stop_details=None):
+    def __init__(self, reason, *, stop_details=None, detail=None):
         super().__init__(reason)
+        # Why, for the public match log: a status, code or exception name, never provider text.
+        self.detail = detail
         self.stop_details = stop_details
 
 
@@ -126,9 +137,19 @@ async def events(response):
             lines.append(line[5:].lstrip(" "))
 
 
+def error_code(error):
+    """A short machine code from a provider's error object; its message may hold private text."""
+    if isinstance(error, dict):
+        for key in ("code", "type", "status"):
+            value = error.get(key)
+            if type(value) is int or isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,60}", value):
+                return f"error_{value}"
+    return "error_event"
+
+
 def check_status(response):
     if response.status_code < 300:
         return
-    reason = {401: "provider_auth", 403: "provider_unavailable", 404: "provider_unavailable",
+    reason = {401: "provider_auth", 402: "provider_quota", 403: "provider_unavailable", 404: "provider_unavailable",
               429: "provider_rate_limit"}.get(response.status_code, "provider_stream_interrupted")
-    raise ProviderInterrupted(reason)
+    raise ProviderInterrupted(reason, detail=f"http_{response.status_code}")

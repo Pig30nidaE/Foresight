@@ -97,11 +97,12 @@ def test_vertex_provider_status_requires_a_project_and_does_not_expose_credentia
 @pytest.mark.parametrize("provider,api_model_id", [
     ("vertex", "gemini-3.8-flash"),
     ("groq", "openai/gpt-oss-120b"),
-    ("alibaba", "qwen3.8-max"),
+    ("ollama", "deepseek-v4.1-flash:1214"),
     ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
     ("vercel", "nvidia/nemotron-3.5-lightning-free"),
     ("cerebras", "qwen-3.8-27b"),
     ("lg", "k-exaone"),
+    ("upstage", "solar-pro-4"),
 ])
 def test_provider_registration_validation(provider, api_model_id):
     data = {"provider": provider, "api_model_id": api_model_id,
@@ -122,6 +123,9 @@ def test_generated_model_ids_are_stable_bounded_and_collision_resistant():
     assert first != registry.model_id("groq", "a-b")
     assert first != registry.model_id("vercel", "a/b")
     assert len(registry.model_id("anthropic", "a" * 100)) <= 100
+    tagged = registry.model_id("ollama", "deepseek-v4.1-flash:1214")
+    assert tagged.startswith("ollama-deepseek-v4.1-flash-1214--") and ":" not in tagged
+    assert tagged != registry.model_id("ollama", "deepseek-v4.1-flash-1214")
 
 
 @pytest.mark.parametrize("native", ["deepseek-v4.1-flash", "gemini-4-carbon", "qwen3.8-max", "google/gemma-4-31B-it"])
@@ -135,7 +139,7 @@ def test_baze_accepts_text_models_with_canonical_ids(native):
                                             reasoning_effort="medium", active=True)
 
 
-@pytest.mark.parametrize("provider", ["openai", "anthropic", "google", "vertex", "alibaba", "cerebras", "lg"])
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "google", "vertex", "cerebras", "lg", "ollama"])
 def test_non_namespaced_provider_rejects_slash(provider):
     with pytest.raises(ValidationError):
         registry.ModelRegistrationInput(provider=provider, api_model_id="models/gemini",
@@ -150,7 +154,7 @@ def test_content_and_manual_schedule_persistence(monkeypatch):
     monkeypatch.delenv("ARENA_OPERATOR_TOKEN", raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic")
-    for env in ("GROQ_API_KEY", "DASHSCOPE_API_KEY", "NVIDIA_API_KEY",
+    for env in ("GROQ_API_KEY", "NVIDIA_API_KEY",
                 "AI_GATEWAY_API_KEY", "CEREBRAS_API_KEY", "EXAONE_API_KEY"):
         monkeypatch.delenv(env, raising=False)
     async def scenario():
@@ -236,7 +240,6 @@ def test_content_and_manual_schedule_persistence(monkeypatch):
                 assert (await client.get("/studies/" + study.json()["id"])).json()["matches"][0]["model_settings"] == games[0]["model_settings"]
                 for provider, native, key, company in (
                     ("groq", "openai/gpt-oss-120b", "GROQ_API_KEY", "Groq"),
-                    ("alibaba", "qwen3.8-max", "DASHSCOPE_API_KEY", "Alibaba"),
                     ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b", "NVIDIA_API_KEY", "NVIDIA"),
                     ("vercel", "nvidia/nemotron-3.5-lightning-free", "AI_GATEWAY_API_KEY", "Vercel AI Gateway"),
                     ("cerebras", "qwen-3.8-27b", "CEREBRAS_API_KEY", "Cerebras"),
@@ -276,7 +279,7 @@ def test_content_and_manual_schedule_persistence(monkeypatch):
                         assert (await client.get("/matches/" + match_id)).json()["model_settings"] == snapshot
                 qwen = await client.put("/admin/models/qwen3.8-max/runtime",
                                         json={"active": True, "reasoning_effort": "medium"}, headers=HEADERS)
-                assert qwen.status_code == 200 and qwen.json()["enabled"]
+                assert qwen.status_code == 422  # registered earlier, but its provider has no adapter any more
                 monkeypatch.setenv("VERTEX_AI_API_KEY", "test-vertex")
                 monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
                 monkeypatch.delenv("GOOGLE_CLOUD_LOCATION", raising=False)
