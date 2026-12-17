@@ -90,7 +90,7 @@ Figma에서 한글은 Noto Sans KR, 복기 숫자·영문은 Space Grotesk, 홈 
 - **경기 실행:** `POST /api/v1/arena/matches` 또는 `/api/v1/arena/studies`로 접수한다. [워커](../backend/app/features/arena/worker.py) 한 프로세스가 같은 PostgreSQL에서 대기 경기를 가져온다. [대국 로직](../backend/app/features/arena/play.py)은 합법수를 검사하고 착수 후에만 Stockfish로 평가한다. 관전은 경기 조회와 `GET /api/v1/arena/matches/{id}/stream?after=<seq>`를 사용한다.
 - **표시 순서:** [후보 재생](../frontend/src/app/arena/analysis-replay.mjs) → 후보별 원위치 복귀와 선택 표시 → [실제 착수·기보 갱신](../frontend/src/app/arena/presentation.mjs) → 두 분석판을 실전과 동기화한다. 화면의 재생만 기다리며 API 호출과 경기 시계는 계속 간다. 공개 요약·체스 해설·후보 표시 순서는 모델의 내부 사고 기록이 아니다.
 - **배치:** [Figma 관전 시안](../design/figma/arena-live.png)은 분석 탭 하나를 둔 예시다. [현재 Live](../frontend/src/app/arena/ArenaLive.tsx)는 1280px 이상에서 백 분석 → 경기 보드 → 기보 → 흑 분석 순이며, 그 미만에서는 분석 탭을 쓴다. 570px 이하에서는 보드 → 분석 → 기보로 쌓는다. 진영 박스와 평가 그래프는 같은 흑백 방향을 쓴다. 무시계는 `∞`, 종료 후에는 `LIVE` 대신 결과를 표시한다.
-- **운영 경계:** [Docs의 공개 명단](../frontend/src/features/arena/data/final-roster.ts)과 [실행 모델 레지스트리](../backend/app/features/arena/registry.py)는 별개다. [로컬 콘솔](http://console.localhost:3000)에서 모델을 활성화해도 기존 대국의 설정은 바뀌지 않는다. 예약 일정은 자동으로 대국을 시작하지 않는다. 개인 기록은 최근 최대 100경기 표본이며 공식 Elo·리그 순위와 관전 채팅은 미제공이다.
+- **운영 경계:** Docs의 참가 명단은 최신 리그에서, 대국에 쓰는 모델은 [실행 모델 레지스트리](../backend/app/features/arena/registry.py)에서 읽는다. [로컬 콘솔](http://console.localhost:3000)에서 모델을 활성화해도 기존 대국의 설정은 바뀌지 않는다. 예약 일정은 자동으로 대국을 시작하지 않는다. 개인 기록은 최근 최대 100경기 표본이며 공식 Elo·리그 순위와 관전 채팅은 미제공이다.
 - **비용과 복구:** 실제 대국·비교는 과금될 수 있다. 제공자 키는 서버에만 둔다. 대기·진행 경기가 없는 상태에서만 키를 바꾸거나 워커를 재시작한다. 재시작 시 진행 중이던 경기는 중복 호출을 피하려고 `interrupted`로 마감한다. [대국 규칙과 제공자 설정](../README.md#ai-체스-대국-로컬)을 참고한다.
 
 ## 이어서 작업할 때 확인할 것

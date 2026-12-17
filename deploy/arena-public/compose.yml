@@ -1,0 +1,26 @@
+# Watch-only Arena for the Cloudflare tunnel. The main stack must be running.
+#   docker compose -f deploy/arena-public/compose.yml up -d --build
+name: foresight-public
+services:
+  web:
+    build:
+      context: ../../frontend
+      dockerfile: ../deploy/arena-public/web.Dockerfile
+    restart: unless-stopped
+    networks: [inside]
+  gate:
+    image: node:24-alpine
+    command: node /gate/gate.mjs
+    user: node
+    volumes:
+      - .:/gate:ro
+    ports:
+      - "127.0.0.1:8020:8020"
+    restart: unless-stopped
+    depends_on: [web]
+    networks: [inside, foresight]
+networks:
+  inside:
+  foresight:
+    name: foresight_default
+    external: true
