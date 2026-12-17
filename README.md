@@ -73,6 +73,14 @@ BAZE Gateway와 직접 연결 모델은 같은 Arena 서버와 경기 기록을 
 
 Arena 홈과 일정에는 실제로 등록된 대국이 표시됩니다. 관리자가 공개한 예약 일정은 실제 대국 기록과 별도로 표시되며, 예정 시각에 유료 대국이 자동 실행되지는 않습니다. 공식 Elo·리그 순위 및 관전 채팅은 아직 지원하지 않습니다. 배포 시 프론트엔드에 `arena.fsight.app` 및 `docs.fsight.app` 도메인을 연결하고 기존 API 주소를 설정하세요. 로컬에서는 <http://arena.localhost:3000>에서 관전하고 <http://docs.localhost:3000/models> 및 <http://docs.localhost:3000/rules>에서 모델과 규칙을 확인할 수 있습니다. `/arena` 및 기존 `/arena?match=…` 관전 주소도 계속 지원하며, 이전 Arena 모델·규칙 주소는 문서 페이지로 이동합니다.
 
+### Google Cloud 크레딧으로 Gemini 대국 실행
+
+1. 크레딧이 연결된 Google Cloud 결제 계정의 프로젝트에서 Vertex AI API를 활성화하고, [서비스 계정에 연결된 Google Cloud API 키](https://docs.cloud.google.com/gemini/platform/models/start/api-keys?usertype=standard)를 발급하세요. AI Studio의 `GEMINI_API_KEY`는 이 연결에 쓰이지 않습니다.
+2. 서버 `.env`에 `VERTEX_AI_API_KEY`, `GOOGLE_CLOUD_PROJECT`(프로젝트 ID), `GOOGLE_CLOUD_LOCATION`(기본 `global`)을 설정하고 백엔드와 워커에 적용하세요. Compose에서는 `docker compose up -d --force-recreate backend arena-worker`로 환경을 다시 읽습니다.
+3. 콘솔의 **제공자 → Google Cloud (Vertex AI) → 등록**에서 추론 수준(`thinkingLevel`)을 지원하는 Gemini 텍스트 모델의 ID(예: `gemini-3.8-flash`)를 직접 입력하고 활성화하세요.
+
+대국 비용은 해당 GCP 프로젝트에 청구됩니다. 크레딧 적용 여부는 Google Cloud 결제 계정의 약관에 따릅니다. [Google Cloud 무료 체험 약관](https://docs.cloud.google.com/free/docs/free-cloud-features#during-free-trial)에 따르면 2026년 11월 16일 이후 무료 체험에 가입하거나 유료 계정으로 전환한 경우, $300 환영 크레딧은 Vertex AI의 Gemini에 적용되지 않습니다.
+
 ### 로컬 Arena 운영 콘솔
 
 공개 메뉴에 운영자 링크는 없습니다. 로컬 개발 환경에서 <http://console.localhost:3000>을 직접 열고 `.env`의 `ARENA_ADMIN_TOKEN`으로 로그인하세요. 토큰이 없다면 `openssl rand -hex 32`로 새 토큰을 설정한 뒤 백엔드와 프런트엔드를 다시 시작하세요. 로컬 Compose 포트를 외부 터널이나 리버스 프록시로 공개하지 마세요.

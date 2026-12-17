@@ -5,7 +5,7 @@ import re
 from typing import Literal, TypedDict
 
 Effort = Literal["low", "medium", "high"]
-Provider = Literal["openai", "anthropic", "google", "groq", "alibaba", "nvidia", "vercel", "cerebras", "lg", "baze"]
+Provider = Literal["openai", "anthropic", "google", "vertex", "groq", "alibaba", "nvidia", "vercel", "cerebras", "lg", "baze"]
 EFFORTS = ("low", "medium", "high")
 _ID_SEGMENT = r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}"
 MODEL_ID_PATTERN = rf"^{_ID_SEGMENT}$"
@@ -36,6 +36,7 @@ PROVIDERS = {
     "openai": ProviderPolicy("OpenAI", "OPENAI_API_KEY"),
     "anthropic": ProviderPolicy("Anthropic", "ANTHROPIC_API_KEY"),
     "google": ProviderPolicy("Google", "GEMINI_API_KEY"),
+    "vertex": ProviderPolicy("Google Cloud (Vertex AI)", "VERTEX_AI_API_KEY"),
     "groq": ProviderPolicy("Groq", "GROQ_API_KEY", namespaced_ids=True),
     "alibaba": ProviderPolicy("Alibaba", "DASHSCOPE_API_KEY"),
     "nvidia": ProviderPolicy("NVIDIA", "NVIDIA_API_KEY", namespaced_ids=True),
@@ -77,19 +78,44 @@ def baze_path(api_model_id: str, *, stream: bool = False) -> str:
 def valid_api_model_id(provider: str, api_model_id: str) -> bool:
     policy = PROVIDERS.get(provider)
     pattern = API_MODEL_ID_PATTERN if policy and policy.namespaced_ids else MODEL_ID_PATTERN
-    return len(api_model_id) <= 100 and re.fullmatch(pattern, api_model_id) is not None
+    return (len(api_model_id) <= 100 and re.fullmatch(pattern, api_model_id) is not None
+            and (provider != "vertex" or api_model_id.startswith("gemini-")))
+
+
+def provider_configuration(provider: str) -> tuple[str, str | None, str | None]:
+    policy = PROVIDERS[provider]
+    key = os.getenv(policy.key_env, "").strip()
+    if not key:
+        return "", None, f"{policy.key_env} is not configured"
+    if provider != "vertex":
+        return key, None, None
+
+    project = os.getenv("GOOGLE_CLOUD_PROJECT", "").strip()
+    if not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", project):
+        return "", None, "GOOGLE_CLOUD_PROJECT must be a valid Google Cloud project ID"
+    location = os.getenv("GOOGLE_CLOUD_LOCATION", "").strip() or "global"
+    if location == "global":
+        host = "aiplatform.googleapis.com"
+    elif location in ("us", "eu"):
+        host = f"aiplatform.{location}.rep.googleapis.com"
+    elif re.fullmatch(r"[a-z]+-[a-z]+[0-9]+", location):
+        host = f"{location}-aiplatform.googleapis.com"
+    else:
+        return "", None, "GOOGLE_CLOUD_LOCATION must be global, us, eu, or a Google Cloud region"
+    return key, f"https://{host}/v1/projects/{project}/locations/{location}/publishers/google/models", None
 
 
 def provider_access(provider: str, api_model_id: str, reasoning_effort: str) -> tuple[str, str | None, str | None]:
     """Resolve only this provider's key and endpoint, never another provider's credentials."""
-    policy = PROVIDERS.get(provider)
-    if policy is None:
+    if provider not in PROVIDERS:
         return "", None, "Provider adapter is not supported"
     if reasoning_effort not in EFFORTS or not valid_api_model_id(provider, api_model_id):
         return "", None, "Unsupported model or reasoning effort"
-    key = os.getenv(policy.key_env, "").strip()
-    if not key:
-        return "", None, f"{policy.key_env} is not configured"
+    key, vertex_models, reason = provider_configuration(provider)
+    if reason is not None:
+        return "", None, reason
+    if vertex_models is not None:
+        return key, f"{vertex_models}/{api_model_id}:streamGenerateContent?alt=sse", None
     if provider == "baze":
         return key, _BAZE_ORIGIN + baze_path(api_model_id, stream=True), None
     return key, None, None

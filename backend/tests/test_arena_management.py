@@ -65,7 +65,33 @@ def test_admin_provider_choices_are_authorized_and_follow_worker_routing(monkeyp
     asyncio.run(scenario())
 
 
+def test_vertex_provider_status_requires_a_project_and_does_not_expose_credentials(monkeypatch):
+    monkeypatch.setenv("ARENA_LOCAL_ADMIN", "1")
+    monkeypatch.setenv("ARENA_ADMIN_TOKEN", TOKEN)
+    monkeypatch.setenv("VERTEX_AI_API_KEY", "vertex-key-must-not-leak")
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+    monkeypatch.delenv("GOOGLE_CLOUD_LOCATION", raising=False)
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app()), base_url="http://localhost") as client:
+            async def vertex_info():
+                response = await client.get("/admin/providers", headers=HEADERS)
+                assert response.status_code == 200
+                assert "vertex-key-must-not-leak" not in response.text
+                return next(item for item in response.json()["providers"] if item["id"] == "vertex")
+
+            assert not (await vertex_info())["key_configured"]
+            monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "test-billing-project")
+            info = await vertex_info()
+            assert info["key_configured"] and not info["discovery"]
+            response = await client.get("/admin/providers/vertex/models", headers=HEADERS)
+            assert response.status_code == 409
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("provider,api_model_id", [
+    ("vertex", "gemini-3.8-flash"),
     ("groq", "openai/gpt-oss-120b"),
     ("alibaba", "qwen3.8-max"),
     ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"),
@@ -105,7 +131,7 @@ def test_baze_accepts_text_models_with_canonical_ids(native):
                                             reasoning_effort="medium", active=True)
 
 
-@pytest.mark.parametrize("provider", ["openai", "anthropic", "google", "alibaba", "cerebras", "lg"])
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "google", "vertex", "alibaba", "cerebras", "lg"])
 def test_non_namespaced_provider_rejects_slash(provider):
     with pytest.raises(ValidationError):
         registry.ModelRegistrationInput(provider=provider, api_model_id="models/gemini",
@@ -247,6 +273,26 @@ def test_content_and_manual_schedule_persistence(monkeypatch):
                 qwen = await client.put("/admin/models/qwen3.8-max/runtime",
                                         json={"active": True, "reasoning_effort": "medium"}, headers=HEADERS)
                 assert qwen.status_code == 200 and qwen.json()["enabled"]
+                monkeypatch.setenv("VERTEX_AI_API_KEY", "test-vertex")
+                monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+                monkeypatch.delenv("GOOGLE_CLOUD_LOCATION", raising=False)
+                vertex = {"provider": "vertex", "api_model_id": "gemini-3.8-flash",
+                          "reasoning_effort": "medium", "active": False}
+                response = await client.post("/admin/models", json=vertex, headers=HEADERS)
+                assert response.status_code == 201 and response.json()["id"] == "vertex-gemini-3.8-flash"
+                vertex_id = response.json()["id"]
+                activation = f"/admin/models/{vertex_id}/activation"
+                response = await client.put(activation, json={"active": True}, headers=HEADERS)
+                assert response.status_code == 409 and "GOOGLE_CLOUD_PROJECT" in response.json()["detail"]
+                monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "test-billing-project")
+                response = await client.put(activation, json={"active": True}, headers=HEADERS)
+                assert response.status_code == 200 and response.json()["enabled"]
+                match = await client.post("/matches", json={"white": vertex_id, "black": model["id"]})
+                assert match.status_code == 201
+                expected_match_ids.add(match.json()["id"])
+                snapshot = (await client.get("/matches/" + match.json()["id"])).json()["model_settings"]["white"]
+                assert snapshot == {"id": vertex_id, "provider": "vertex", "api_model_id": "gemini-3.8-flash",
+                                    "reasoning_effort": "medium"}
                 self_play = await client.post("/matches", json={"white": model["id"], "black": model["id"]})
                 assert self_play.status_code == 201
                 expected_match_ids.add(self_play.json()["id"])

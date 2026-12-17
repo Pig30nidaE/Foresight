@@ -1,10 +1,9 @@
 """Operator-initiated, read-only discovery from documented provider APIs."""
 import json
-import os
 
 import httpx
 
-from .provider_policy import PROVIDERS, baze_path, valid_api_model_id
+from .provider_policy import PROVIDERS, baze_path, provider_configuration, valid_api_model_id
 
 
 class ProviderCatalogError(Exception):
@@ -24,6 +23,7 @@ _SOURCES = {
     "baze": ("https://factchat-cloud.mindlogic.ai/v1/gateway/models/?type=llm", "https://docs.mindlogic.ai/docs/general/api-gateway/getting-started/models"),
 }
 _MANUAL_DOCS = {
+    "vertex": "https://docs.cloud.google.com/gemini/platform/models/gemini/choosing-a-model",
     "alibaba": "https://www.alibabacloud.com/help/en/model-studio/models",
     "nvidia": "https://docs.api.nvidia.com/nim/reference/llm-apis",
     "lg": "https://docs.exaone.ai/",
@@ -34,21 +34,20 @@ _MAX_MODELS = 1000
 
 def provider_catalog() -> list[dict]:
     return [{"id": name, "label": policy.company, "key_env": policy.key_env,
-             "key_configured": bool(os.getenv(policy.key_env, "").strip()),
+             "key_configured": provider_configuration(name)[2] is None,
              "docs_url": _SOURCES[name][1] if name in _SOURCES else _MANUAL_DOCS[name],
              "discovery": name in _SOURCES}
             for name, policy in PROVIDERS.items()]
 
 
 async def discover_models(provider: str) -> list[dict]:
-    policy = PROVIDERS.get(provider)
-    if policy is None:
+    if provider not in PROVIDERS:
         raise ProviderCatalogError(404, "Provider not found")
     if provider not in _SOURCES:
         raise ProviderCatalogError(409, "Model discovery is not available for this provider")
-    key = os.getenv(policy.key_env, "").strip()
-    if not key:
-        raise ProviderCatalogError(409, f"{policy.key_env} is not configured")
+    key, _, reason = provider_configuration(provider)
+    if reason is not None:
+        raise ProviderCatalogError(409, reason)
     headers = {"Authorization": f"Bearer {key}"}
     if provider == "anthropic":
         headers = {"x-api-key": key, "anthropic-version": "2026-10-21"}

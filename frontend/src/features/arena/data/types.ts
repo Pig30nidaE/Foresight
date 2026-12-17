@@ -1,7 +1,7 @@
 export type TimeControl = { initial_ms: number; increment_ms: number };
 export type Benchmark = "timed" | "strength";
 export type PromptVariant = "baseline" | "uci" | "mixed" | "san" | "visual";
-export type Provider = "openai" | "anthropic" | "google" | "groq" | "alibaba" | "nvidia" | "vercel" | "cerebras" | "lg" | "baze";
+export type Provider = "openai" | "anthropic" | "google" | "vertex" | "groq" | "alibaba" | "nvidia" | "vercel" | "cerebras" | "lg" | "baze";
 export type ReasoningEffort = "low" | "medium" | "high";
 export type RuntimeModel = { id: string; provider: string; api_model_id: string; reasoning_effort: ReasoningEffort };
 export type RegisteredModel = RuntimeModel & { active: boolean; enabled: boolean; reason: string | null };
