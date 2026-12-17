@@ -10,15 +10,16 @@ import chess
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import Field, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from app.db import session
 from app.shared.services import opening_db
-from . import management, registry, store
+from . import intake, league, league_runner, management, records, recovery, registry, store, usage
 from .comparison import Opening, StudyRequest, build_games, summarize
 from .opening_pool import OpeningPoolUnavailable, draw_opening
-from .play import Benchmark, DEFAULT_VARIANT, MAX_CALLS, MATCH_SETTINGS, PromptVariant, public_analysis_requested
+from .play import Benchmark, DEFAULT_VARIANT, MAX_CALLS, MATCH_SETTINGS, PromptVariant
 from .provider_catalog import ProviderCatalogError, discover_models, provider_catalog
+from .provider_policy import Provider
 from .review import REVIEW_SETTINGS
 from .worker import match_concurrency
 
@@ -33,7 +34,7 @@ class MatchRequest(Opening):
     prompt_variant: PromptVariant = DEFAULT_VARIANT
     white: str = Field(default="gpt-6.1-terra", max_length=100)
     black: str = Field(default="gpt-6-luna", max_length=100)
-    max_calls: int = Field(default=4, ge=1, le=MAX_CALLS)
+    max_calls: int = Field(default=MAX_CALLS, ge=1, le=MAX_CALLS)
     opening_source: Literal["popular_top30"] | None = None
 
     @model_validator(mode="before")
@@ -133,6 +134,21 @@ async def admin_provider_models(provider: str, response: Response):
     return {"models": models}
 
 
+@router.get("/admin/usage", dependencies=[Depends(_admin)])
+async def admin_usage(response: Response, period: usage.Period = "30d"):
+    response.headers["Cache-Control"] = "no-store"
+    async with _db().connect() as conn:
+        result = await usage.overview(conn, period)
+    return {**result, "ollama": await usage.ollama_account(period)}
+
+
+@router.put("/admin/credits/{provider}", dependencies=[Depends(_admin)])
+async def put_credit(provider: Provider, body: usage.CreditInput):
+    async with _db().begin() as conn:
+        await usage.put_credit(conn, provider, body)
+    return {"provider": provider}
+
+
 @router.put("/admin/models/{model_id}", dependencies=[Depends(_admin)])
 async def update_model(model_id: str, body: management.ProfileInput):
     async with _db().begin() as conn:
@@ -207,32 +223,9 @@ async def update_schedule(key: UUID, body: management.ScheduleInput):
     return row
 
 
-async def _enqueue(white, black, configs, *, benchmark: Benchmark, mode=None):
+async def _enqueue(configs, *, benchmark: Benchmark, mode=None):
     async with _db().begin() as conn:
-        query = (sa.select(registry.registry)
-                 .where(registry.registry.c.id.in_({white, black}))
-                 .order_by(registry.registry.c.id).with_for_update(read=True))
-        catalog = {row["id"]: registry.effective(row) for row in (await conn.execute(query)).mappings()}
-        for name in (white, black):
-            if name not in catalog:
-                raise HTTPException(422, "등록되지 않은 모델입니다.")
-            if not catalog[name]["enabled"]:
-                raise HTTPException(409, catalog[name]["reason"])
-        for game in configs:
-            snapshots = {side: {key: catalog[game[side]][key] for key in
-                                ("id", "provider", "api_model_id", "reasoning_effort")}
-                         for side in ("white", "black")}
-            variant = game.pop("prompt_variant")
-            game.update(start_fen=game.get("start_fen") or chess.STARTING_FEN,
-                        settings={**MATCH_SETTINGS, "max_calls": game["max_calls"], "review": REVIEW_SETTINGS,
-                                  "benchmark": benchmark, "prompt_variant": variant,
-                                  "public_analysis": public_analysis_requested(variant, snapshots),
-                                  "time_control": MATCH_SETTINGS["time_control"] if benchmark == "timed" else None},
-                        model_settings=snapshots)
-            if mode == "position":
-                game["settings"]["position_only"] = True
-        if await conn.scalar(sa.text("SHOW server_encoding")) != "UTF8":
-            raise HTTPException(503, "공개 요약을 저장하려면 UTF8 PostgreSQL 데이터베이스가 필요합니다.")
+        await intake.prepare(conn, configs, benchmark=benchmark, mode=mode)
         key = await store.enqueue(conn, configs, mode)
     return {"id": key}
 
@@ -242,6 +235,13 @@ async def list_matches(limit: int = Query(40, ge=1, le=100), offset: int = Query
                        active: bool = False):
     async with _db().connect() as conn:
         return await store.list_matches(conn, limit=limit, offset=offset, active=active)
+
+
+@router.get("/matches/boards")
+async def list_boards():
+    """Running and just finished matches with their positions and clocks, for watching several at once."""
+    async with _db().connect() as conn:
+        return {"matches": await league.live_boards(conn)}
 
 
 @router.get("/admin/matches", dependencies=[Depends(_admin)])
@@ -273,7 +273,20 @@ async def create_match(body: MatchRequest):
             game["moves"], game["opening_draw"] = draw_opening()
         except OpeningPoolUnavailable as exc:
             raise HTTPException(503, str(exc)) from exc
-    return await _enqueue(body.white, body.black, [game], benchmark=body.benchmark)
+    return await _enqueue([game], benchmark=body.benchmark)
+
+
+@router.post("/matches/{key}/resume", dependencies=[Depends(_creation)])
+async def resume_match(key: UUID):
+    """Continue an interrupted match from its last recorded position and clocks."""
+    try:
+        async with _db().begin() as conn:
+            await recovery.resume(conn, key)
+    except LookupError:
+        raise HTTPException(404, "경기를 찾을 수 없습니다.") from None
+    except recovery.CannotResume as exc:
+        raise HTTPException(409, str(exc)) from None
+    return {"id": key}
 
 
 @router.post("/studies", status_code=201, dependencies=[Depends(_creation)])
@@ -282,7 +295,85 @@ async def create_study(body: StudyRequest):
         games = build_games(body)
     except OpeningPoolUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
-    return await _enqueue(body.white, body.black, games, benchmark=body.benchmark, mode=body.mode)
+    return await _enqueue(games, benchmark=body.benchmark, mode=body.mode)
+
+
+class LeagueStatus(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    status: Literal["running", "paused"]
+
+
+@router.get("/admin/leagues", dependencies=[Depends(_admin)])
+async def admin_leagues():
+    async with _db().connect() as conn:
+        return {"leagues": await league_runner.listing(conn)}
+
+
+@router.get("/admin/openings", dependencies=[Depends(_admin)])
+def admin_openings():
+    try:
+        return {"openings": league.opening_choices()}
+    except OpeningPoolUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.post("/admin/leagues", status_code=201, dependencies=[Depends(_admin)])
+async def register_league(body: league.LeagueInput):
+    async with _db().begin() as conn:
+        return await league_runner.create(conn, body)
+
+
+@router.put("/admin/leagues/{key}", dependencies=[Depends(_admin)])
+async def update_league(key: UUID, body: league.LeagueInput):
+    async with _db().begin() as conn:
+        return await league_runner.update(conn, key, body)
+
+
+@router.put("/admin/leagues/{key}/status", dependencies=[Depends(_admin)])
+async def set_league_status(key: UUID, body: LeagueStatus):
+    """Starting a league lets the worker play its paid games until no pairing is left."""
+    async with _db().begin() as conn:
+        return await league_runner.set_status(conn, key, body.status)
+
+
+@router.post("/admin/leagues/{key}/matches/{match}/{action}", dependencies=[Depends(_admin)])
+async def continue_league_match(key: UUID, match: UUID, action: Literal["resume", "replay"]):
+    async with _db().begin() as conn:
+        return await getattr(league_runner, action)(conn, key, match)
+
+
+@router.get("/records")
+async def list_records(clock: records.Clock = "all"):
+    async with _db().connect() as conn:
+        return {"models": records.overview(await records.load(conn, clock))}
+
+
+@router.get("/records/{model_id}")
+async def get_record(model_id: str, clock: records.Clock = "all"):
+    async with _db().connect() as conn:
+        return records.detail(await records.load(conn, clock), model_id)
+
+
+@router.get("/leagues")
+async def list_leagues():
+    async with _db().connect() as conn:
+        return {"leagues": await league.history(conn)}
+
+
+@router.get("/leagues/latest")
+async def latest_league():
+    async with _db().connect() as conn:
+        return {"league": await league.snapshot(conn)}
+
+
+@router.get("/leagues/{key}")
+async def get_league(key: UUID):
+    async with _db().connect() as conn:
+        found = await league.snapshot(conn, key)
+    if found is None:
+        raise HTTPException(404, "리그를 찾을 수 없습니다.")
+    return {"league": found}
 
 
 @router.get("/matches/{key}")
@@ -306,7 +397,7 @@ async def get_match(key: UUID):
 async def get_study(key: UUID):
     async with _db().connect() as conn:
         mode, games = await store.snapshots(conn, key, study=True)
-    if not games:
+    if not games or mode == league.MODE:
         raise HTTPException(404, "비교 실험을 찾을 수 없습니다.")
     return {"id": key, "mode": mode, "matches": games, "stats": summarize(mode, games)}
 

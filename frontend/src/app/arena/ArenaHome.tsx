@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import Image from "next/image";
 import { ArenaLink as Link, useArenaHref } from "./ArenaShell";
 import ModelIcon from "@/shared/components/arena/ModelIcon";
+import { modelName } from "@/features/arena/data/format";
 import { useArenaMatches } from "@/features/arena/data/queries";
 import type { MatchSummary } from "@/features/arena/data/types";
 import ArenaElo from "./ArenaElo";
@@ -56,7 +57,7 @@ function MatchRow({ match }: { match: MatchSummary }) {
   const status = live ? "LIVE" : match.status === "queued" ? "대기 중" : match.result && match.result !== "*" ? match.result : "종료";
   return <Link href={href(`/live?match=${encodeURIComponent(match.id)}`)} className={styles.heroMatch} data-live={live}>
     <span className={styles.matchStatus}>{live && <i className={styles.liveDot} />}{status}<small>{!live && new Date(match.created_at).toLocaleDateString("ko-KR", { timeZone: "Asia/Seoul" })}</small></span>
-    <span className={styles.matchPair}><span><ModelIcon model={match.white} size={16} />{match.white}</span><small>VS</small><span><ModelIcon model={match.black} size={16} />{match.black}</span></span>
+    <span className={styles.matchPair}><span><ModelIcon model={match.white} size={16} />{modelName(match.white)}</span><small>VS</small><span><ModelIcon model={match.black} size={16} />{modelName(match.black)}</span></span>
   </Link>;
 }
 

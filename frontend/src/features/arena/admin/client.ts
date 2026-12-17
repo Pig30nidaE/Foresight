@@ -1,4 +1,4 @@
-import type { ArenaModel, MatchPage, ModelProfileInput, ModelRegistrationInput, ModelRuntimeInput, Provider, RulesDocument, Schedule, ScheduleInput, SchedulePage } from "../data/types";
+import type { AdminLeague, ArenaModel, LeagueInput, MatchPage, OpeningChoice, ModelProfileInput, ModelRegistrationInput, ModelRuntimeInput, Provider, RulesDocument, Schedule, ScheduleInput, SchedulePage } from "../data/types";
 
 export type AdminProviderStatus = {
   id: Provider;
@@ -8,6 +8,16 @@ export type AdminProviderStatus = {
   docs_url: string;
   discovery: boolean;
 };
+
+export type UsagePeriod = "24h" | "7d" | "30d" | "all";
+type UsageTotals = { requests: number; unmetered: number; input_tokens: number; output_tokens: number; cost_usd: number; unpriced: boolean };
+export type ProviderUsage = UsageTotals & { provider: string; label: string; models: (UsageTotals & { model: string })[] };
+export type Credit = { provider: string; amount_usd: number; since: string; spent_usd: number; remaining_usd: number; unpriced: boolean };
+export type OllamaAccount = {
+  range: "24h" | "7d" | "30d"; remaining_usd: number | null; allowance_usd: number | null; resets_at: string | null; purchased_usd: number | null;
+  requests: number; cost_usd: number; models: { model: string; requests: number; cost_usd: number; input_tokens: number | null; output_tokens: number | null }[];
+};
+export type Usage = { period: UsagePeriod; providers: ProviderUsage[]; credits: Credit[]; ollama: OllamaAccount | { error: true } | null };
 
 export class AdminApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -45,6 +55,8 @@ export const arenaAdmin = {
   listModels: (signal?: AbortSignal) => adminRequest<{ models: ArenaModel[] }>("/models", { signal }),
   getRules: (signal?: AbortSignal) => adminRequest<RulesDocument>("/rules", { signal }),
   discoverModels: (provider: Provider, signal?: AbortSignal) => adminRequest<{ models: { api_model_id: string }[] }>(`/providers/${encodeURIComponent(provider)}/models`, { signal }),
+  getUsage: (period: UsagePeriod, signal?: AbortSignal) => adminRequest<Usage>(`/usage?period=${period}`, { signal }),
+  saveCredit: (provider: string, credit: { amount_usd: number | null; since: string }) => adminRequest<{ provider: string }>(`/credits/${encodeURIComponent(provider)}`, { method: "PUT", body: JSON.stringify(credit) }),
   listMatches: (status: string, limit: number, offset: number, signal?: AbortSignal) => adminRequest<MatchPage>(`/matches?status=${encodeURIComponent(status)}&limit=${limit}&offset=${offset}`, { signal }),
   cancelMatch: (id: string) => adminRequest<{ status: "interrupted" }>(`/matches/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" }),
   updateModel: (id: string, profile: ModelProfileInput) => adminRequest<ArenaModel>(`/models/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(profile) }),
@@ -52,6 +64,12 @@ export const arenaAdmin = {
   updateModelRuntime: (id: string, runtime: Pick<ModelRuntimeInput, "reasoning_effort">) => adminRequest<ArenaModel>(`/models/${encodeURIComponent(id)}/runtime`, { method: "PUT", body: JSON.stringify(runtime) }),
   updateModelActivation: (id: string, active: boolean) => adminRequest<ArenaModel>(`/models/${encodeURIComponent(id)}/activation`, { method: "PUT", body: JSON.stringify({ active }) }),
   updateRules: (document: RulesDocument) => adminRequest<RulesDocument>("/rules", { method: "PUT", body: JSON.stringify(document) }),
+  listLeagues: (signal?: AbortSignal) => adminRequest<{ leagues: AdminLeague[] }>("/leagues", { signal }),
+  listOpenings: (signal?: AbortSignal) => adminRequest<{ openings: OpeningChoice[] }>("/openings", { signal }),
+  createLeague: (league: LeagueInput) => adminRequest<AdminLeague>("/leagues", { method: "POST", body: JSON.stringify(league) }),
+  updateLeague: (id: string, league: LeagueInput) => adminRequest<AdminLeague>(`/leagues/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(league) }),
+  setLeagueStatus: (id: string, status: "running" | "paused") => adminRequest<AdminLeague>(`/leagues/${encodeURIComponent(id)}/status`, { method: "PUT", body: JSON.stringify({ status }) }),
+  continueLeagueMatch: (id: string, match: string, action: "resume" | "replay") => adminRequest<AdminLeague>(`/leagues/${encodeURIComponent(id)}/matches/${encodeURIComponent(match)}/${action}`, { method: "POST", body: "{}" }),
   listSchedules: (limit: number, offset: number, signal?: AbortSignal) => adminRequest<SchedulePage>(`/schedules?limit=${limit}&offset=${offset}`, { signal }),
   createSchedule: (schedule: ScheduleInput) => adminRequest<Schedule>("/schedules", { method: "POST", body: JSON.stringify(schedule) }),
   updateSchedule: (id: string, schedule: ScheduleInput) => adminRequest<Schedule>(`/schedules/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(schedule) }),

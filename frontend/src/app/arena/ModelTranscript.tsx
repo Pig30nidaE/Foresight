@@ -48,13 +48,13 @@ export default function ModelTranscript({ model, record, plan, evidence, receipt
     <div className={styles.time}>
       {evidence && <button type="button" aria-label="근거 보기" title="원문에서 보기" onClick={reveal}><TextSearch size={15} /></button>}
       {count > 0 && <>
-        <input aria-label="요약 수신 시점" type="range" min={0} max={count} value={index}
+        <input aria-label="추론 수신 시점" type="range" min={0} max={count} value={index}
           aria-valuetext={`${(ms / 1000).toFixed(1)}초 · ${index}/${count}`} onChange={event => onReceipt(Number(event.target.value))} />
         <button type="button" aria-label="전체 보기" title="전체 보기" disabled={receipt === null} onClick={() => onReceipt(null)}><SkipForward size={14} /></button>
       </>}
     </div>
     <div className={styles.scrollText} ref={viewport} tabIndex={0} role="region" aria-label={`${model} 해설과 원문`}>
-      {text && <div aria-label="제공자 요약 원문">{evidence ? <>{text.slice(0, evidence.start)}<mark ref={highlight} className={styles.mark}><button type="button" title="분석 보드에서 보기" onClick={onLocate}>{text.slice(evidence.start, evidence.end)}</button></mark>{text.slice(evidence.end)}</> : text}</div>}
+      {text && <div aria-label="제공자가 보낸 추론">{evidence ? <>{text.slice(0, evidence.start)}<mark ref={highlight} className={styles.mark}><button type="button" title="분석 보드에서 보기" onClick={onLocate}>{text.slice(evidence.start, evidence.end)}</button></mark>{text.slice(evidence.end)}</> : text}</div>}
       {comment && <p className={styles.comment} aria-label="착수 해설"><MessageSquare size={13} aria-hidden="true" />{comment}</p>}
       {children}
     </div>

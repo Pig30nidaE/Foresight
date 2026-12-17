@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.dialects.postgresql import insert
 
 from app.db.base import Base
-from .provider_policy import API_MODEL_ID_PATTERN, Effort, Provider, PROVIDER_COMPANIES, PROVIDERS, provider_access, valid_api_model_id
+from .provider_policy import Effort, Provider, PROVIDER_COMPANIES, PROVIDERS, provider_access, valid_api_model_id
 
 registry = sa.Table(
     "arena_model_registry", Base.metadata,
@@ -48,7 +48,7 @@ DEFAULT_ROWS = tuple({"id": name, "provider": provider, "api_model_id": name,
 class ModelRegistrationInput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     provider: Provider
-    api_model_id: str = Field(pattern=API_MODEL_ID_PATTERN, max_length=100)
+    api_model_id: str = Field(min_length=1, max_length=100)  # its shape depends on the provider, checked below
     reasoning_effort: Effort
     active: bool
 
@@ -84,7 +84,7 @@ async def model_catalog(conn):
 
 
 def _encoded_model_id(provider: str, api_model_id: str, digest: bytes) -> str:
-    stem = f"{provider}-{api_model_id.replace('/', '-')}"
+    stem = f"{provider}-{api_model_id.replace('/', '-').replace(':', '-')}"
     suffix = "--" + digest[:8].hex()
     return stem[:100 - len(suffix)] + suffix
 
@@ -92,7 +92,7 @@ def _encoded_model_id(provider: str, api_model_id: str, digest: bytes) -> str:
 def model_id(provider: str, api_model_id: str, *, digest: bytes | None = None) -> str:
     plain = f"{provider}-{api_model_id}"
     # Reserve the double dash for IDs that need encoding.
-    if len(plain) <= 100 and "/" not in plain and "--" not in plain:
+    if len(plain) <= 100 and "/" not in plain and ":" not in plain and "--" not in plain:
         return plain
     if digest is None:
         digest = hashlib.sha256(f"{provider}\0{api_model_id}".encode()).digest()

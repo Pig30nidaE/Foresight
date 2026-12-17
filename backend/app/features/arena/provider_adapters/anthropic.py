@@ -1,4 +1,4 @@
-"""Anthropic Messages: adaptive thinking, with only public chess annotations returned."""
+"""Anthropic Messages: adaptive thinking with its readable summaries forwarded."""
 import asyncio
 import json
 import time
@@ -54,13 +54,20 @@ def _usage(raw):
     return result
 
 
-async def request_move(model, prompt, _on_summary, *, key, effort, endpoint=_MESSAGES_ENDPOINT,
+def _complete(text):
+    try:
+        return isinstance(json.loads(text), dict)
+    except ValueError:
+        return False
+
+
+async def request_move(model, prompt, on_summary, *, key, effort, endpoint=_MESSAGES_ENDPOINT,
                        total_timeout=REQUEST_TIMEOUT_SECONDS):
     # Messages requires max_tokens. Use the model maximum for the registered
     # adaptive Claude models, never a per-move allocation or thinking budget.
     payload = {"model": model, "messages": [{"role": "user", "content": prompt}],
                "max_tokens": 128_000, "stream": True,
-               "thinking": {"type": "adaptive", "display": "omitted"},
+               "thinking": {"type": "adaptive", "display": "summarized"},
                "output_config": {"effort": effort, "format": _CHESS_OUTPUT}}
     started = time.monotonic()
     raw_usage, blocks, text = {}, {}, []
@@ -84,7 +91,15 @@ async def request_move(model, prompt, _on_summary, *, key, effort, endpoint=_MES
                         elif kind == "content_block_start":
                             block = event.get("content_block") or {}
                             index, block_type = event.get("index"), block.get("type")
+                            # A finished answer cannot be revised. Thinking again after it can
+                            # loop for minutes, so judge the answer already given.
+                            if block_type == "thinking" and _complete("".join(text)):
+                                raw_usage["output_tokens"] = None  # the final count never arrives
+                                stop_reason, stopped = "end_turn", True
+                                break
                             blocks[index] = block_type
+                            if block_type == "thinking" and isinstance(block.get("thinking"), str) and block["thinking"]:
+                                await on_summary(block["thinking"])
                             if block_type == "text" and isinstance(block.get("text"), str):
                                 if block["text"]:
                                     mark_timing("first_content_ms")
@@ -92,6 +107,9 @@ async def request_move(model, prompt, _on_summary, *, key, effort, endpoint=_MES
                         elif kind == "content_block_delta":
                             delta = event.get("delta") or {}
                             block_type = blocks.get(event.get("index"))
+                            if (block_type == "thinking" and delta.get("type") == "thinking_delta"
+                                    and isinstance(delta.get("thinking"), str) and delta["thinking"]):
+                                await on_summary(delta["thinking"])
                             if block_type == "text" and delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
                                 if delta["text"]:
                                     mark_timing("first_content_ms")
@@ -112,7 +130,7 @@ async def request_move(model, prompt, _on_summary, *, key, effort, endpoint=_MES
     except (httpx.TimeoutException, TimeoutError) as exc:
         raise ProviderInterrupted("provider_timeout") from exc
     except (httpx.HTTPError, json.JSONDecodeError, UnicodeError, TypeError, AttributeError) as exc:
-        raise ProviderInterrupted("provider_stream_interrupted") from exc
+        raise ProviderInterrupted("provider_stream_interrupted", detail=type(exc).__name__) from exc
     latency = int((time.monotonic() - started) * 1000)
     if not started_message or not stopped:
         raise ProviderInterrupted("provider_stream_interrupted")

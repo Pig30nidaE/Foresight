@@ -28,3 +28,12 @@ test("replay uses the settled clock at the selected move, never a later turn", (
   assert.deepEqual(clockSnapshot([turn, attempt, next], null, start + 50000), { white: 900000, black: 900000, active: null });
   assert.equal(clockSnapshot([event(1, "turn", 1, { color: "white" })], undefined, start), null);
 });
+
+test("a failed request stops the clock at the start of the turn until it is asked again", () => {
+  const later = new Date(start + 60000).toISOString();
+  const clock_ms = turn.data.clock_ms;
+  const waiting = event(2, "retry", 1, { state: "waiting", color: "white", clock_ms });
+  const asking = { ...event(3, "retry", 1, { state: "asking", color: "white", clock_ms }), at: later };
+  assert.deepEqual(clockSnapshot([turn, waiting], undefined, start + 50000), { white: 900000, black: 900000, active: null });
+  assert.deepEqual(clockSnapshot([turn, waiting, asking], undefined, start + 61000), { white: 899000, black: 900000, active: "white" });
+});

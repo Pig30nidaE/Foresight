@@ -4,18 +4,24 @@ import styles from "./model-icon.module.css";
 
 const brandPatterns: [RegExp, ModelBrand][] = [
   [/^(?:(?:openai\/|groq-|cerebras-)?gpt|o[1-9]-)/i, "openai"], [/^claude/i, "claude"], [/^(?:vertex-)?gemini/i, "gemini"],
-  [/^deepseek/i, "deepseek"], [/^(?:cerebras-)?qwen/i, "qwen"], [/^kimi/i, "kimi"], [/^glm/i, "zai"],
-  [/^minimax/i, "minimax"], [/^mistral/i, "mistral"], [/^(?:nvidia\/|vercel-)?nemotron/i, "nemotron"],
-  [/^(?:k-)?exaone/i, "exaone"], [/^solar/i, "solar"],
+  [/^(?:alibaba-|ollama-)?deepseek/i, "deepseek"], [/^(?:cerebras-|alibaba-|baze-)?qwen/i, "qwen"], [/^(?:alibaba-|ollama-)?kimi/i, "kimi"], [/^(?:alibaba-|ollama-)?glm/i, "zai"],
+  [/^(?:ollama-)?minimax/i, "minimax"], [/^(?:vertex-)?mistral/i, "mistral"], [/^(?:nvidia\/|vercel-)?nemotron/i, "nemotron"],
+  [/^(?:k-)?exaone/i, "exaone"], [/^(?:upstage-)?solar/i, "solar"],
 ];
-const otherIcons: [RegExp, string][] = [
-  [/^stockfish/i, "stockfish"], [/^(leela|lc0)/i, "leela"], [/^llama/i, "meta"], [/^grok/i, "xai"],
+const otherIcons: [RegExp, string, string?][] = [
+  [/^stockfish/i, "stockfish"], [/^(leela|lc0)/i, "leela"], [/^(?:meta-)?(?:llama|muse)/i, "meta", "Meta"], [/^(?:vertex-)?grok/i, "xai", "xAI"],
   [/^yi-/i, "lightning"], [/^komodo/i, "komodo"], [/^berserk/i, "berserk"],
   [/^(ethereal|command)/i, "hexagon"], [/^phi-/i, "microsoft"],
 ];
 
-export default function ModelIcon({ model, brand, size = 20 }: { model: string; brand?: ModelBrand; size?: number }) {
-  const key = brand ?? brandPatterns.find(([pattern]) => pattern.test(model))?.[1];
+/** Who made the model, which is not always who serves it. */
+export function modelMaker(model: string): { company?: string; source?: string } {
+  const key = brandPatterns.find(([pattern]) => pattern.test(model))?.[1];
+  return key ? modelBrands[key] : { company: otherIcons.find(([pattern]) => pattern.test(model))?.[2] };
+}
+
+export default function ModelIcon({ model, size = 20 }: { model: string; size?: number }) {
+  const key = brandPatterns.find(([pattern]) => pattern.test(model))?.[1];
   if (key) {
     const logo = modelBrands[key];
     return <Image className={styles.modelIcon} data-dark-ink={logo.darkInk}

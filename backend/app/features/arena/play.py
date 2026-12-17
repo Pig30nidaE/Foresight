@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import re
 import unicodedata
 from collections import deque
@@ -15,11 +16,19 @@ from .provider_adapters.common import capture_timing
 from .provider_policy import RuntimeModel
 
 
+logger = logging.getLogger(__name__)
+# A 429 is rejected before generation, so unlike other failures it is safe to ask again.
+RATE_LIMIT_DELAYS = (3, 8, 15, 30, 30)
+CONNECTION_RETRIES = 1
+_LOST_CONNECTION = ("provider_timeout", "provider_stream_interrupted")
+
 Benchmark = Literal["timed", "strength"]
 PromptVariant = Literal["baseline", "uci", "mixed", "san", "visual"]
 MAX_CALLS = 200
 OPENING_MOVE_SECONDS = 0.65
-PROMPT_VERSION = "arena-adaptive-v14"
+PROMPT_VERSION = "arena-situation-v20"
+# These variants show and ask for moves as Nc3, so no origin square has to be copied.
+_SAN_VARIANTS = ("san", "visual")
 DEFAULT_VARIANT: PromptVariant = "baseline"
 MATCH_SETTINGS = {
     "prompt_version": PROMPT_VERSION,
@@ -29,7 +38,7 @@ MATCH_SETTINGS = {
     "http_inactivity_timeout_seconds": providers.REQUEST_TIMEOUT_SECONDS,
     "token_reference": {"input_tokens": 30_000, "output_tokens": 60_000},
     "max_attempts_per_ply": 2,
-    "time_control": {"initial_ms": 30 * 60_000, "increment_ms": 0},
+    "time_control": {"initial_ms": 60 * 60_000, "increment_ms": 0},
 }
 
 
@@ -40,47 +49,111 @@ def public_analysis_requested(variant: PromptVariant, model_settings: dict[str, 
     ))
 
 
-def _prompt(board, color, choices, clock, history, variant, *, public_analysis, retry=False, allow_resignation=True):
-    notation = "SAN" if variant == "san" else "UCI"
-    if public_analysis:
-        scope = "Prefer short pairs, one for your choice and one alternative." if variant == "visual" else "Prefer one short pair."
-        answer = (
-            f'Return only JSON: {{"move":"{notation}","lines":[["{notation}","{notation}"]],"comment":"brief chess annotation"}}. '
-            f'For spectators, optionally include a position comment and legal variations in {notation}: '
-            f'a listed move followed by a legal opponent reply. {scope} Omit uncertain lines.'
-        )
-    else:
-        answer = f"Return only its {notation} notation." if retry else f"Reply with only the {notation} move."
-    if allow_resignation:
-        answer += (" If you judge your winning chances negligible, you may resign even without forced mate. "
-                   "Play for a draw if realistic. To resign return " + ('{"move":"GG"}.' if public_analysis else "GG."))
-    if retry:
-        return (f"Chess retry as {color}. Choose one legal move. {answer}\n"
-                f"FEN: {board.fen()}\nLegal: {choices}")
-    if variant == "baseline":
-        instructions = (f"Play chess as {color}. Choose the strongest listed move. All moves are legal. "
-                        f"Check threats briefly. {answer}")
-    else:
-        instructions = (
-            f"Play chess as {color}. Choose the strongest listed move. Trust the supplied position and legal moves. "
-            "Use familiar patterns for routine decisions. Focus on immediate threats and tactics; "
-            "calculate deeper when needed. Avoid revisiting settled lines. Once confident, play your move. "
-            + answer
-        )
+def _drawing_moves(board, legal):
+    """Legal moves that end the game at once by repetition or the fifty-move rule."""
+    position = board.copy()
+    drawing = []
+    for move in legal:
+        position.push(move)
+        if not position.is_checkmate() and (position.is_repetition(3) or position.is_fifty_moves()):
+            drawing.append(move)
+        position.pop()
+    return drawing
+
+
+def _pieces(board):
+    """The position by piece, with what a FEN would also have said. Finding the legal moves is left to the model."""
+    def side(color):
+        men = [board.piece_at(square).symbol().upper() + chess.square_name(square)
+               for kind in (chess.KING, chess.QUEEN, chess.ROOK, chess.BISHOP, chess.KNIGHT)
+               for square in sorted(board.pieces(kind, color))]
+        pawns = " ".join(map(chess.square_name, sorted(board.pieces(chess.PAWN, color))))
+        return ", ".join([*men, f"pawns {pawns}"] if pawns else men)
+
+    def castling(color):
+        return " and ".join(name for name, allowed in (
+            ("O-O", board.has_kingside_castling_rights(color)),
+            ("O-O-O", board.has_queenside_castling_rights(color))) if allowed) or "none"
+
+    lines = [f"White pieces: {side(chess.WHITE)}", f"Black pieces: {side(chess.BLACK)}",
+             f"To move: {'White' if board.turn else 'Black'}",
+             f"Castling rights: White {castling(chess.WHITE)}, Black {castling(chess.BLACK)}"]
+    if board.has_legal_en_passant():
+        lines.append(f"En passant square: {chess.square_name(board.ep_square)}")
+    lines.append(f"Half-moves since the last capture or pawn move: {board.halfmove_clock}")
+    return lines
+
+
+def _prompt(board, color, clock, history, variant, *, public_analysis, drawing="", spent_ms=None,
+            retry_after=None, illegal_move=None, ambiguous_move=None, allow_resignation=True):
+    """The situation, the rules and the answer format. No role and no advice on how to think.
+
+    Chess rules are assumed, and finding the legal moves is left to the model. Only what
+    it cannot know is spelled out: clocks, automatic draws, resignation and repetition,
+    which the recent moves alone do not show.
+    """
+    san = variant in _SAN_VARIANTS
+    notation = "SAN" if san else "UCI"
+    opponent = "black" if color == "white" else "white"
+    # The opponent always made the last move, so the sides alternate back from there.
+    sides = (color, opponent)
+    recent = ", ".join(f"{sides[(len(history) - index) % 2].title()} {move}" for index, move in enumerate(history))
+    situation = [*_pieces(board), f"Recent moves: {recent or '-'}"]
     # A third occurrence would have ended the game before reaching this point.
-    occurrences = 2 if board.is_repetition(2) else 1
-    context = f"Occurrences: {occurrences}."
+    if board.is_repetition(2):
+        situation.append("This position has occurred twice.")
+    rules = ["Standard chess rules apply. Illegal moves cannot be played."]
+    if san:
+        rules.append("Moves are written in standard algebraic notation (SAN). "
+                     "If two pieces of the same kind can reach the square, say which, as in Nbd2 or R1e2.")
     if clock is not None:
-        opponent = "black" if color == "white" else "white"
-        context += f" Seconds (you/opp): {clock[color] // 1000}/{clock[opponent] // 1000}"
-    return (f"{instructions}\nFEN: {board.fen()}\nLast 8 ply: {' '.join(history) or '-'}\n"
-            f"{context}\nLegal: {choices}")
+        situation.append(f"Time left: you {clock[color] // 1000}s, opponent {clock[opponent] // 1000}s")
+        if spent_ms is not None:
+            situation.append(f"Time spent on your last move: {round(spent_ms / 1000)}s")
+        rules += ["The clock of the side to move runs while it thinks. No time is added.",
+                  "A side whose clock reaches 0 loses, even in a winning position. "
+                  "It is a draw if the opponent lacks mating material."]
+    # Saying so up front lets the better side avoid the draw instead of shuffling into it.
+    if drawing:
+        situation.append(f"Moves that draw immediately: {drawing}")
+    rules.append("Threefold repetition and the 50-move rule are automatic draws.")
+    if allow_resignation:
+        rules.append("Resignation is allowed.")
+
+    if public_analysis:
+        scope = "one for your choice and one alternative" if variant == "visual" else "preferably just one"
+        answer = [f'Return only JSON:\n{{"move":"{notation}","lines":[["{notation}","{notation}"]],'
+                  '"comment":"brief chess annotation"}',
+                  "- move: the move you play.",
+                  f"- lines: optional. Short pairs of a legal move and a legal opponent reply, {scope}. "
+                  "Omit uncertain lines.",
+                  "- comment: optional. A position comment for spectators."]
+        resign = '{"move":"GG"}'
+    else:
+        answer, resign = [f"Return only a legal move in {notation}."], "GG"
+    if allow_resignation:
+        answer.append(f"To resign: {resign}")
+    if retry_after == "provider_output_limit":
+        answer.append("Your previous answer was cut off before it was complete.")
+    elif retry_after:
+        # Each request is independent, so the model cannot know what it answered unless told.
+        # Why the move is illegal is left to the model, like finding the legal moves.
+        if retry_after == "illegal":
+            fault = f"You answered {illegal_move}, which is illegal in this position and was not played."
+        elif ambiguous_move:
+            fault = f"You answered {ambiguous_move}, which more than one of your pieces can play, so it was not played."
+        else:
+            fault = "Your previous answer was not in the required format."
+        answer.append(f"{fault} Another invalid answer loses the game.")
+    return "\n".join(["[Situation]", *situation, "", "[Rules]", *(f"- {rule}" for rule in rules),
+                      "", "[Answer]", *answer])
 
 
 _UCI = re.compile(r"[a-h][1-8][a-h][1-8][qrbn]?")
 
 
 def _parse_move(board, answer):
+    """The move, or the rejected answer and its error, so the retry can name it."""
     # Never extract a move from analysis, a list, or an ambiguous SAN answer.
     text = answer.strip()
     if text.startswith("`") and text.endswith("`"):
@@ -89,12 +162,14 @@ def _parse_move(board, answer):
         if _UCI.fullmatch(text):
             move = chess.Move.from_uci(text)
             if move not in board.legal_moves:
-                return None, "illegal"
+                return text, "illegal"
         else:
             move = board.parse_san(text)
-    except ValueError:
-        return None, "format"
-    return (move, None) if move else (None, "illegal")
+    except ValueError as exc:
+        # python-chess only tells these cases apart in the message.
+        reason = str(exc).split(" ", 1)[0]
+        return (text, reason) if reason in ("illegal", "ambiguous") else (None, "format")
+    return (move, None) if move else (text, "illegal")
 
 
 _PRIVATE_MARKER = re.compile(
@@ -145,7 +220,7 @@ def _parse_answer(board, answer, *, structured, san_lines, allow_resignation):
         return _RESIGN, None, None
     move, error = _parse_move(board, obj["move"])
     if error:
-        return None, error, None
+        return move, error, None
 
     lines = []
     rejected = 0
@@ -167,8 +242,6 @@ def _parse_answer(board, answer, *, structured, san_lines, allow_resignation):
                         break
                     candidate, error = _parse_move(position, token)
                     if error or (normalized and _outcome(position)):
-                        break
-                    if san_lines and position.san(candidate) != token:
                         break
                     normalized.append(candidate.uci())
                     position.push(candidate)
@@ -205,15 +278,16 @@ def _outcome(board: chess.Board):
         ("insufficient_material", board.is_insufficient_material),
         ("seventyfive_moves", board.is_seventyfive_moves),
         ("fivefold_repetition", board.is_fivefold_repetition),
-        ("fifty_moves", board.can_claim_fifty_moves),
-        ("threefold_repetition", board.can_claim_threefold_repetition),
+        # Not can_claim_*: those are already true when some legal move would merely reach the draw.
+        ("fifty_moves", board.is_fifty_moves),
+        ("threefold_repetition", lambda: board.is_repetition(3)),
     ):
         if check():
             return {"status": "completed", "result": "1/2-1/2", "reason": reason}
     return None
 
 
-async def _request(model, prompt, options, emit, ply, seconds):
+async def _request(model, prompt, options, emit, ply, seconds, on_retry=None):
     """Charge provider time only, including on truncation, timeout and invalid answers."""
     buffered = []
     last_flush = excluded = 0.0
@@ -243,35 +317,74 @@ async def _request(model, prompt, options, emit, ply, seconds):
 
     started = monotonic()
     response = error = stop_details = None
+    failures, timing = [], {}
+    dropped = 0  # a lost or silent connection gets one more try
     try:
-        async with asyncio.timeout(seconds) as timer:
-            response = await providers.request_move(model, prompt, summary, **options)
-    except TimeoutError:
-        error = "time_forfeit" if timer.expired() else "provider_timeout"
-    except providers.OutputBudgetExceeded as exc:
-        response, error = exc, "provider_output_limit"
-    except providers.ProviderInterrupted as exc:
-        error = str(exc)
-        stop_details = exc.stop_details
+        for delay in (*RATE_LIMIT_DELAYS, None):
+            attempted, excluded_before = monotonic(), excluded
+            detail = None
+            try:
+                left = None if seconds is None else max(0, seconds - (attempted - started - excluded))
+                async with asyncio.timeout(left) as timer:
+                    with capture_timing() as timing:
+                        response = await providers.request_move(model, prompt, summary, **options)
+                break
+            except TimeoutError:
+                if timer.expired():
+                    if "headers_ms" in timing or not providers.accepts_at_once(options.get("configuration")):
+                        error = "time_forfeit"
+                        break
+                    detail = "no_response"  # never reached the model, so it cannot lose on time
+                reason = "provider_timeout"
+            except providers.OutputBudgetExceeded as exc:
+                response, error = exc, "provider_output_limit"
+                break
+            except providers.ProviderInterrupted as exc:
+                reason, detail, stop_details = str(exc), exc.detail, exc.stop_details
+            finally:
+                timer = None
+            failures.append({"reason": reason, "elapsed_ms": round((monotonic() - attempted) * 1000),
+                             **({"detail": detail} if detail else {})})
+            lost = reason in _LOST_CONNECTION and dropped < CONNECTION_RETRIES
+            if not (lost or reason == "provider_rate_limit") or delay is None:
+                error = reason
+                break
+            dropped += lost
+            if last_flush or buffered:
+                buffered.append("\n\n")
+                await flush()
+            logger.warning("Arena %s for %s; retrying in %ss", reason, model, delay)
+            if on_retry:
+                await on_retry("waiting", reason)
+            await asyncio.sleep(delay)
+            if on_retry:
+                await on_retry("asking", reason)
+            # Neither the failed request nor the wait is thinking time.
+            excluded = excluded_before + monotonic() - attempted
     finally:
-        timer = None
         elapsed = monotonic() - started - excluded
         await flush()
-    return response, error, elapsed, stop_details
+    return response, error, elapsed, stop_details, {"failures": failures, "timing": timing}
 
 
 async def play(
     white, black, start_fen, moves, max_calls, emit, on_move, *,
     time_control=None, model_settings: dict[str, RuntimeModel] | None = None,
-    position_only=False, prompt_variant: PromptVariant = DEFAULT_VARIANT, auto_opening=False,
+    position_only=False, prompt_variant: PromptVariant = DEFAULT_VARIANT, resume=None, auto_opening=False,
 ) -> dict:
-    """Play from a starting position and its complete UCI history."""
+    """Play from a starting position and its complete UCI history.
+
+    `resume` is recovery.progress(): the moves, clocks and attempts of an earlier run.
+    """
     if not 1 <= max_calls <= MAX_CALLS:
         raise ValueError("max_calls out of range")
+    auto_opening = auto_opening and resume is None  # already shown before the interruption
     board = chess.Board(start_fen) if start_fen else chess.Board()
     public_analysis = public_analysis_requested(prompt_variant, model_settings)
-    use_san_history = prompt_variant in ("mixed", "san")
+    use_san_history = prompt_variant in ("mixed", *_SAN_VARIANTS)
     history = deque(maxlen=8)
+    if resume:
+        moves = [*moves, *resume["moves"]]
     for index, uci in enumerate(moves):
         move = chess.Move.from_uci(uci)
         if move not in board.legal_moves:
@@ -287,9 +400,16 @@ async def play(
     if auto_opening:
         await asyncio.sleep(OPENING_MOVE_SECONDS)
 
-    calls = ply = 0
+    calls = resume["calls"] if resume else 0
+    ply = len(resume["moves"]) if resume else 0
+    errors = resume["errors"] if resume else []
+    illegal_move = resume["illegal_move"] if resume else None
+    ambiguous_move = resume["ambiguous_move"] if resume else None
     remaining = ({"white": float(time_control["initial_ms"]), "black": float(time_control["initial_ms"])}
                  if time_control is not None else None)
+    if remaining is not None and resume and resume["clock_ms"]:
+        remaining = {color: float(resume["clock_ms"][color]) for color in remaining}
+    spent = dict(resume["spent_ms"]) if resume else {}
 
     def clocks():
         return {color: max(0, round(value)) for color, value in remaining.items()}
@@ -319,20 +439,23 @@ async def play(
         provider_seconds = 0.0
         color = "white" if board.turn == chess.WHITE else "black"
         model = white if board.turn == chess.WHITE else black
-        # Preserve identical candidate order across notations, without ranking moves.
+        turn_clock = remaining[color] if remaining is not None else None
         legal = sorted(board.legal_moves, key=chess.Move.uci)
         forced = len(legal) == 1
         move = legal[0] if forced else None
         if not forced:
-            describe = board.san if prompt_variant == "san" else chess.Move.uci
-            choices = " ".join(map(describe, legal))
+            describe = board.san if prompt_variant in _SAN_VARIANTS else chess.Move.uci
+            drawing = " ".join(map(describe, _drawing_moves(board, legal)))
             configuration = model_settings[color] if model_settings is not None else None
             # The match clock is the only total deadline. HTTP inactivity still applies.
             options = {"total_timeout": None}
             if configuration is not None:
                 options["configuration"] = configuration
-            attempt = 0
-            truncated = False
+            attempt = len(errors)
+            if attempt >= MATCH_SETTINGS["max_attempts_per_ply"]:
+                attempt = 0
+            retry_after = errors[-1] if attempt else None
+            errors = []
 
         while move is None:
             if calls >= max_calls:
@@ -341,8 +464,9 @@ async def play(
                 return flag(color)
             attempt += 1
             clock = clocks() if remaining is not None else None
-            prompt = _prompt(board, color, choices, clock, history, prompt_variant,
-                             public_analysis=public_analysis, retry=attempt > 1,
+            prompt = _prompt(board, color, clock, history, prompt_variant,
+                             public_analysis=public_analysis, drawing=drawing, spent_ms=spent.get(color),
+                             retry_after=retry_after, illegal_move=illegal_move, ambiguous_move=ambiguous_move,
                              allow_resignation=not position_only)
             queued = monotonic()
             try:
@@ -363,19 +487,26 @@ async def play(
                 await emit("turn", ply, turn)
                 calls += 1
                 seconds = remaining[color] / 1000 if remaining is not None else None
-                with capture_timing() as timing:
-                    response, error, elapsed, stop_details = await _request(model, prompt, options, emit, ply, seconds)
+
+                async def on_retry(state, reason):
+                    # Failed requests are free, so the clock still reads as it did when the turn began.
+                    await emit("retry", ply, {"state": state, "reason": reason, "color": color,
+                                              **({"clock_ms": clock} if clock is not None else {})})
+                response, error, elapsed, stop_details, trace = await _request(
+                    model, prompt, options, emit, ply, seconds, on_retry)
             finally:
                 # Cancellation can arrive while publishing the turn, before dispatch.
                 providers.release_capacity()
             provider_seconds += elapsed
-            record.update(timing)
+            record.update(trace["timing"])
             if response is not None:
                 record.update(latency_ms=response.latency_ms, usage=response.usage, version=response.version)
             else:
                 record["latency_ms"] = round(elapsed * 1000)
             if remaining is not None:
-                remaining[color] = max(0, remaining[color] - elapsed * 1000)
+                # A request the provider failed costs nothing, even when it ends the match.
+                if error in (None, "time_forfeit", "provider_output_limit"):
+                    remaining[color] = max(0, remaining[color] - elapsed * 1000)
                 if remaining[color] <= 0 or error == "time_forfeit":
                     remaining[color] = 0
                     error = "time_forfeit"
@@ -383,11 +514,22 @@ async def play(
                 record["clock_ms"] = clocks()
             if error is None:
                 move, error, analysis = _parse_answer(board, response.text, structured=public_analysis,
-                                                      san_lines=prompt_variant == "san",
+                                                      san_lines=prompt_variant in _SAN_VARIANTS,
                                                       allow_resignation=not position_only)
                 if analysis:
                     record["analysis"] = analysis
+                ambiguous_move = None
+                if error == "illegal":
+                    record["illegal_move"] = illegal_move = move
+                elif error == "ambiguous":
+                    # Counted as a format error: the notation is incomplete, not the move wrong.
+                    record["ambiguous_move"] = ambiguous_move = move
+                    error = "format"
+                if error:
+                    move = None
             record["error"] = error
+            if trace["failures"]:
+                record["failures"] = trace["failures"]
             if move is _RESIGN:
                 record["resigned"] = True
             if error == "provider_refusal" and stop_details is not None:
@@ -405,13 +547,14 @@ async def play(
                 if error == "provider_refusal" and stop_details is not None:
                     result["stop_details"] = stop_details
                 return finish(result)
-            truncated |= error == "provider_output_limit"
+            retry_after = error
             if attempt == MATCH_SETTINGS["max_attempts_per_ply"]:
-                if truncated:
-                    return finish({"status": "interrupted", "result": "*", "reason": error})
+                # Running out of output is the model's own failure too, so it loses instead of voiding the game.
                 return finish({"status": "completed", "result": "0-1" if color == "white" else "1-0",
                                "reason": "invalid_move", "error": error})
 
+        if remaining is not None:
+            spent[color] = turn_clock - remaining[color]
         before = board.copy(stack=True)
         san, uci = board.san(move), move.uci()
         history.append(san if use_san_history else uci)

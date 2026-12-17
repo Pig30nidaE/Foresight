@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from app.features.arena import play, providers
+from app.features.arena.provider_adapters import chat_completions
 from app.features.arena.provider_adapters.common import OutputBudgetExceeded, ProviderInterrupted
 
 
@@ -13,8 +14,8 @@ CLIENT = httpx.AsyncClient
 CASES = [
     ("groq", "openai/gpt-oss-120b", "GROQ_API_KEY",
      "https://api.groq.com/openai/v1/chat/completions"),
-    ("alibaba", "qwen3.8-max", "DASHSCOPE_API_KEY",
-     "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions"),
+    ("ollama", "kimi-k3.1-pro", "OLLAMA_API_KEY",
+     "https://ollama.com/v1/chat/completions"),
     ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b", "NVIDIA_API_KEY",
      "https://integrate.api.nvidia.com/v1/chat/completions"),
     ("vercel", "nvidia/nemotron-3.5-lightning-free", "AI_GATEWAY_API_KEY",
@@ -23,6 +24,8 @@ CASES = [
      "https://api.cerebras.ai/v1/chat/completions"),
     ("lg", "k-exaone", "EXAONE_API_KEY",
      "https://api.exaone.ai/v1/chat/completions"),
+    ("upstage", "solar-pro-4", "UPSTAGE_API_KEY",
+     "https://api.upstage.ai/v1/chat/completions"),
     ("baze", "deepseek-v4.1-flash", "BAZE_API_KEY",
      "https://factchat-cloud.mindlogic.ai/v1/gateway/chat/completions/"),
 ]
@@ -100,8 +103,6 @@ def test_payload_private_reasoning_and_usage(monkeypatch, case):
         assert not {"max_tokens", "max_completion_tokens", "reasoning_budget", "thinking_budget"} & payload.keys()
         if provider == "groq":
             assert payload["include_reasoning"] is False
-        elif provider == "alibaba":
-            assert payload["enable_thinking"] is True
         elif provider == "nvidia":
             assert payload["chat_template_kwargs"]["enable_thinking"] is True
         elif provider == "vercel":
@@ -144,7 +145,8 @@ def test_payload_private_reasoning_and_usage(monkeypatch, case):
         assert result.usage["estimated_cost_usd"] == 0
     else:
         assert "estimated_cost_usd" not in result.usage
-    assert summaries == []
+    assert summaries == (["private-secret"] if provider in ("ollama", "upstage") else [])
+    assert providers.requests_public_summary(config) is (provider in ("ollama", "upstage"))
     assert "private-secret" not in repr(result)
 
 
@@ -184,10 +186,10 @@ def test_effort_mapping(monkeypatch, case, effort):
 @pytest.mark.parametrize("provider", ["lg", "vercel", "baze"])
 @pytest.mark.parametrize("first,retry,cap,expected", [
     (("", "length"), ("d8h4", "stop"), 4, "checkmate"),
-    (("", "length"), ("", "length"), 4, "provider_output_limit"),
-    (("", "length"), ("d8h5", "stop"), 4, "illegal"),
-    (("", "length"), ("0000", "stop"), 4, "illegal"),
-    (("", "length"), ("Qh4# or d8h5", "stop"), 4, "format"),
+    (("", "length"), ("", "length"), 4, "invalid_move"),
+    (("", "length"), ("d8h5", "stop"), 4, "invalid_move"),
+    (("", "length"), ("0000", "stop"), 4, "invalid_move"),
+    (("", "length"), ("Qh4# or d8h5", "stop"), 4, "invalid_move"),
     (("", "length"), None, 1, "call_limit"),
     (("d8h5", "stop"), ("Qh4#", "stop"), 4, "checkmate"),
     (("d8h5", "stop"), ("bad", "stop"), 4, "invalid_move"),
@@ -229,8 +231,7 @@ def test_hosted_retry_keeps_effort_without_cutting_off_completion(monkeypatch, p
             assert payload["reasoning_effort"] == "low"
         else:
             assert "reasoning_effort" not in payload
-        choices = payload["messages"][0]["content"].split("Legal: ")[1].split()
-        assert "d8h4" in choices and "d8h5" not in choices
+        assert "Legal moves" not in payload["messages"][0]["content"]
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c[0])
@@ -308,7 +309,7 @@ def test_baze_chat_handles_non_native_models_with_supported_controls(monkeypatch
 
 
 @pytest.mark.parametrize("native", [
-    "deepseek-v4.1-flash", "qwen3.8-flash", "glm-5.3-flash", "kimi-k3.1-pro", "grok-4.7",
+    "deepseek-v4.1-flash", "qwen3.8-flash", "glm-5.3-flash", "kimi-k3.1-pro",
     "google/gemma-4-31B-it", "sonar-reasoning-pro", "solar-pro4", "seed-2-0-pro-260328",
     "muse-spark-1.3", "claude-haiku-4-5-20251001", "gpt-audio-1.5",
 ])
@@ -458,3 +459,93 @@ def test_worker_rate_limit_cooldown_is_bounded_and_not_retried(monkeypatch):
             assert len(calls) == 1
 
     asyncio.run(scenario())
+
+
+VERTEX = "https://{host}/v1/projects/my-project/locations/{place}"
+
+
+@pytest.mark.parametrize("native,url,effort,summaries,output", [
+    ("grok-4.7", VERTEX.format(host="aiplatform.googleapis.com", place="global") + "/endpoints/openapi/chat/completions",
+     "high", ["Develop."], 822),
+    ("mistral-medium-3", VERTEX.format(host="europe-west4-aiplatform.googleapis.com", place="europe-west4")
+     + "/publishers/mistralai/models/mistral-medium-3:streamRawPredict", None, [], 9),
+])
+def test_vertex_uses_google_login_and_counts_grok_reasoning(monkeypatch, native, url, effort, summaries, output):
+    from app.features.arena.provider_adapters import vertex
+
+    def handler(request):
+        payload = json.loads(request.content)
+        assert str(request.url) == url and request.headers["authorization"] == "Bearer short-lived"
+        assert payload["model"] == ("xai/grok-4.7" if effort else native)
+        assert payload.get("reasoning_effort") == effort and payload["stream_options"] == {"include_usage": True}
+        usage = {"prompt_tokens": 1355, "completion_tokens": 9, "total_tokens": 1364}
+        if effort:
+            usage.update(total_tokens=2177, completion_tokens_details={"reasoning_tokens": 813})
+        return httpx.Response(200, text=": keepalive\n\n" + record(chunk(reasoning_content="Develop."))
+                              + record(chunk("e7e5", "stop")) + record({"choices": [], "usage": usage}) + record("[DONE]"))
+
+    config = configure(monkeypatch, ("vertex", native, "VERTEX_PROJECT_ID", url), handler)
+    monkeypatch.setenv("VERTEX_PROJECT_ID", "my-project")
+    monkeypatch.setattr(vertex, "_access_token", lambda: "short-lived")
+    seen = []
+    result = invoke(config, seen)
+    assert result.text == "e7e5" and seen == summaries and result.usage["output_tokens"] == output
+    assert providers.requests_public_summary(config) is bool(effort)
+
+
+def test_vertex_renews_the_token_and_reports_a_missing_login(monkeypatch):
+    import google.auth
+    from google.auth.exceptions import DefaultCredentialsError
+    from app.features.arena.provider_adapters import vertex
+
+    class Credentials:
+        valid, token, renewals = False, None, 0
+
+        def refresh(self, _):
+            self.renewals += 1
+            self.valid, self.token = True, f"token-{self.renewals}"
+
+    login = Credentials()
+    monkeypatch.setattr(vertex, "_credentials", None)
+    monkeypatch.setattr(google.auth, "default", lambda scopes: (login, None))
+    assert [vertex._access_token(), vertex._access_token()] == ["token-1", "token-1"]
+    login.valid = False
+    assert vertex._access_token() == "token-2"
+
+    def missing(scopes):
+        raise DefaultCredentialsError("no login")
+    monkeypatch.setattr(vertex, "_credentials", None)
+    monkeypatch.setattr(google.auth, "default", missing)
+    config = configure(monkeypatch, ("vertex", "grok-4.7", "VERTEX_PROJECT_ID", ""), lambda request: pytest.fail("sent"))
+    with pytest.raises(ProviderInterrupted, match="^provider_auth$"):
+        invoke(config, [])
+
+
+def test_vertex_rejects_models_of_other_publishers(monkeypatch):
+    from app.features.arena.provider_policy import provider_access
+    monkeypatch.setenv("VERTEX_PROJECT_ID", "my-project")
+    assert provider_access("vertex", "codestral-2", "medium")[2] == "Unsupported model or reasoning effort"
+
+
+@pytest.mark.parametrize("provider,model,effort,expected", [
+    ("baze", "qwen4-max", "medium", {"enable_thinking": True, "thinking_budget": 16_384}),
+    ("baze", "qwen4-max", "high", {"enable_thinking": True, "reasoning_effort": "high"}),
+    ("ollama", "kimi-k3.1-pro", "medium", {"reasoning_effort": "medium"}),
+    ("ollama", "glm-5.4", "medium", {"reasoning_effort": "high"}),
+    ("ollama", "glm-5.4", "low", {"reasoning_effort": "low"}),
+    ("ollama", "deepseek-v4.1-flash:1214", "medium", {"reasoning_effort": "high"}),
+])
+def test_medium_maps_to_what_each_model_supports(provider, model, effort, expected):
+    payload = chat_completions._payload(provider, model, "prompt", effort)
+    assert {key: value for key, value in payload.items()
+            if key not in ("model", "messages", "stream", "stream_options")} == expected
+
+
+def test_baze_qwen4_shows_its_reasoning(monkeypatch):
+    def handler(request):
+        return httpx.Response(200, text=record(chunk(reasoning_content="Develop.")) + record(chunk("g8f6", "stop"))
+                              + record("[DONE]"))
+    config = configure(monkeypatch, ("baze", "qwen4-max", "BAZE_API_KEY", ""), handler)
+    seen = []
+    assert invoke(config, seen).text == "g8f6" and seen == ["Develop."]
+    assert providers.requests_public_summary(config)

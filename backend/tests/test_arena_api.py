@@ -144,8 +144,8 @@ def test_reconnect_is_read_only_and_restart_never_replays_paid_turn(monkeypatch)
                 assert next(e for e in events if e["type"] == "move")["opening"]["name"] == "Fool's Mate"
                 assert game["status"] == "completed" and events[-1]["data"]["result"] == "0-1"
                 assert events[-1]["data"]["reason"] == "checkmate"
-                assert events[-1]["data"]["clock_ms"]["white"] == 1_800_000
-                assert 0 < events[-1]["data"]["clock_ms"]["black"] <= 1_800_000
+                assert events[-1]["data"]["clock_ms"]["white"] == 3_600_000
+                assert 0 < events[-1]["data"]["clock_ms"]["black"] <= 3_600_000
                 assert "adjudication" not in game["settings"]
                 attempt = next(e["data"] for e in events if e["type"] == "attempt")
                 assert attempt["usage"]["output_tokens"] == 61_000
@@ -175,8 +175,8 @@ def test_reconnect_is_read_only_and_restart_never_replays_paid_turn(monkeypatch)
                 assert [g["white"] for g in games] == ["gpt-6.1-terra", "gpt-6-luna"]
                 assert [g["max_calls"] for g in games] == [2, 2]
                 assert all(g["settings"]["position_only"] for g in games)
-                assert [g["status"] for g in games] == ["interrupted", "queued"]
-                assert games[0]["events"][-1]["data"]["reason"] == "worker_restart"
+                assert [g["status"] for g in games] == ["queued", "queued"]
+                assert games[0]["events"][-1]["type"] == "resumed"
                 assert calls == ["gpt-6-luna"]
 
                 popular = await client.post("/studies", json={
@@ -189,7 +189,7 @@ def test_reconnect_is_read_only_and_restart_never_replays_paid_turn(monkeypatch)
                 assert [(g["model_settings"]["white"]["id"], g["model_settings"]["black"]["id"]) for g in games] == [
                     ("gpt-6.1-terra", "gpt-6-luna"), ("gpt-6-luna", "gpt-6.1-terra")]
                 assert games[0]["start_fen"] == games[1]["start_fen"]
-                assert all(g["settings"]["time_control"] == {"initial_ms": 1_800_000, "increment_ms": 0} for g in games)
+                assert all(g["settings"]["time_control"] == {"initial_ms": 3_600_000, "increment_ms": 0} for g in games)
                 assert games[0]["moves"] == games[1]["moves"]
                 assert games[0]["opening_draw"] == games[1]["opening_draw"]
                 assert games[0]["opening_draw"]["line"]["name"]

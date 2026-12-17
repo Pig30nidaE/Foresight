@@ -41,7 +41,7 @@ export default function ApiPage() {
     <Section section={catalog}>
       <dl className={styles.endpoints}>
         <dt><b>GET</b> <code>/models</code></dt>
-        <dd><code>models</code> 배열에 서버 등록 모델과 공개 프로필을 반환합니다. <code>enabled</code>는 현재 대국 설정에서 선택할 수 있는지 나타냅니다. <DocsLink page="/models" section="roster">최종 참가 명단</DocsLink>과는 별개입니다.</dd>
+        <dd><code>models</code> 배열에 서버 등록 모델과 공개 프로필을 반환합니다. <code>enabled</code>는 현재 대국 설정에서 선택할 수 있는지 나타냅니다. <DocsLink page="/models" section="roster">리그 참가 명단</DocsLink>은 <code>/leagues/latest</code>에서 읽습니다.</dd>
         <dt><b>GET</b> <code>/config</code></dt>
         <dd>모델 실행 목록과 시계, 호출 한도, 요청자가 대국을 시작할 수 있는지 나타내는 <code>start_allowed</code> 등을 반환합니다.</dd>
         <dt><b>GET</b> <code>/rules</code></dt>
@@ -57,6 +57,10 @@ export default function ApiPage() {
         <dd>최신 대국부터 요약을 반환합니다. <code>active=true</code>는 진행 중 또는 대기 중인 대국만 반환하며 진행 중인 대국이 먼저입니다.</dd>
         <dt><b>GET</b> <code>{"/matches/{id}"}</code></dt>
         <dd>대국 UUID로 스냅샷을 조회합니다. <code>start_fen</code>과 <code>moves</code>는 시작 포지션과 시작 수순입니다. 대국에서 실제로 둔 수는 <code>events</code>의 <code>move</code> 이벤트에 있습니다.</dd>
+        <dt><b>GET</b> <code>/leagues</code></dt>
+        <dd>최신 리그부터 <code>leagues</code> 배열로 반환합니다.</dd>
+        <dt><b>GET</b> <code>{"/leagues/{id}"}</code></dt>
+        <dd>리그 UUID 또는 <code>latest</code>로 <code>league</code>의 순위표 <code>standings</code>와 대국 <code>matches</code>를 조회합니다. 아직 리그가 없으면 <code>latest</code>의 <code>league</code>는 <code>null</code>입니다.</dd>
         <dt><b>GET</b> <code>{"/studies/{id}"}</code></dt>
         <dd>비교 실험 UUID로 <code>mode</code>, <code>matches</code>, 집계 <code>stats</code>를 조회합니다. 대국 UUID가 아닌 실험 UUID를 사용하세요.</dd>
       </dl>

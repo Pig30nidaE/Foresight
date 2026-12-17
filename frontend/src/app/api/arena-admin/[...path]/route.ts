@@ -4,24 +4,34 @@ import { resolveApiBaseUrl } from "@/shared/lib/apiBaseUrl";
 
 type RouteContext = { params: Promise<{ path: string[] }> };
 const modelId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
-const scheduleId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Explicit resource allowlist: never forward an arbitrary path or method with
 // the server credential, especially not the paid match or study endpoints.
+// Leagues are the one paid resource here: the operator starts them on purpose.
 function endpointFor(method: string, path: string[]): string | null {
   if (path.length === 1) {
     if (path[0] === "models" && (method === "POST" || method === "GET")) return "models";
     if (path[0] === "providers" && method === "GET") return "providers";
+    if (path[0] === "usage" && method === "GET") return "usage";
     if (path[0] === "matches" && method === "GET") return "matches";
     if (path[0] === "schedules" && (method === "GET" || method === "POST")) return "schedules";
+    if (path[0] === "openings" && method === "GET") return "openings";
+    if (path[0] === "leagues" && (method === "GET" || method === "POST")) return "leagues";
     if (path[0] === "rules" && (method === "PUT" || method === "GET")) return "rules";
   } else if (path.length === 2 && method === "PUT") {
     if (path[0] === "models" && modelId.test(path[1])) return `models/${encodeURIComponent(path[1])}`;
-    if (path[0] === "schedules" && scheduleId.test(path[1])) return `schedules/${path[1]}`;
-  } else if (path.length === 3 && method === "GET" && path[0] === "providers" && /^(openai|anthropic|google|groq|alibaba|nvidia|vercel|cerebras|lg|baze)$/.test(path[1]) && path[2] === "models") {
+    if (path[0] === "schedules" && uuid.test(path[1])) return `schedules/${path[1]}`;
+    if (path[0] === "leagues" && uuid.test(path[1])) return `leagues/${path[1]}`;
+    if (path[0] === "credits" && /^[a-z]{1,32}$/.test(path[1])) return `credits/${path[1]}`;
+  } else if (path.length === 3 && method === "GET" && path[0] === "providers" && /^(openai|anthropic|google|groq|nvidia|vercel|cerebras|lg|baze|vertex|meta|upstage|ollama)$/.test(path[1]) && path[2] === "models") {
     return `providers/${path[1]}/models`;
-  } else if (path.length === 3 && method === "POST" && path[0] === "matches" && scheduleId.test(path[1]) && path[2] === "cancel") {
+  } else if (path.length === 3 && method === "POST" && path[0] === "matches" && uuid.test(path[1]) && path[2] === "cancel") {
     return `matches/${path[1]}/cancel`;
+  } else if (path.length === 3 && method === "PUT" && path[0] === "leagues" && uuid.test(path[1]) && path[2] === "status") {
+    return `leagues/${path[1]}/status`;
+  } else if (path.length === 5 && method === "POST" && path[0] === "leagues" && uuid.test(path[1]) && path[2] === "matches" && uuid.test(path[3]) && (path[4] === "resume" || path[4] === "replay")) {
+    return `leagues/${path[1]}/matches/${path[3]}/${path[4]}`;
   } else if (path.length === 3 && method === "PUT" && path[0] === "models" && modelId.test(path[1]) && (path[2] === "runtime" || path[2] === "activation")) {
     return `models/${encodeURIComponent(path[1])}/${path[2]}`;
   }
@@ -45,7 +55,7 @@ async function forward(request: NextRequest, context: RouteContext) {
   try {
     const url = new URL(`${base}/arena/admin/${endpoint}`);
     if (request.method === "GET") {
-      for (const key of ["status", "limit", "offset"]) {
+      for (const key of ["status", "limit", "offset", "period"]) {
         const value = request.nextUrl.searchParams.get(key);
         if (value !== null) url.searchParams.set(key, value);
       }

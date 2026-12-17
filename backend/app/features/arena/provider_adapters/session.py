@@ -37,7 +37,9 @@ def _duration(value):
 class _Capacity:
     def __init__(self, provider):
         self.provider = provider
-        self.lock = asyncio.Lock()
+        # Gemini sends its headers only with the first output and reports no
+        # remaining quota, so admitting one at a time would serialize thinking.
+        self.lock = asyncio.Semaphore(3 if provider == "google" else 1)
         self.cooldown = 0.0
         self.limits = {}
 

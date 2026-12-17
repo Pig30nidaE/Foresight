@@ -7,6 +7,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import type { PieceSymbol } from "chess.js";
 import VariationBoard from "./VariationBoard";
 import MatchBoard, { BOARD_MOVE_MS } from "./MatchBoard";
+import MatchExport from "./MatchExport";
 import MatchMotion from "./MatchMotion";
 import type { Attempt, EarlierTurn } from "./analysis-replay.mjs";
 import EvaluationTrend from "./EvaluationTrend";
@@ -15,8 +16,8 @@ import { replayGame, materialAt, formatMoveTime, seekByKey, accuracyBySide, type
 import { receive, reveal, landed, type LiveMatch } from "./presentation.mjs";
 import { usePrefersReducedMotion } from "@/shared/hooks/usePrefersReducedMotion";
 import type { Benchmark, Match, PromptVariant, Review, ArenaEvent as Event } from "@/features/arena/data/types";
-import { analysisNotice, timeControlLabel, modelReason, promptOptions } from "@/features/arena/data/format";
-import { getMatch, matchStreamUrl, createMatch } from "@/features/arena/data/api";
+import { analysisNotice, timeControlLabel, modelName, modelReason, promptOptions, reasonLabels } from "@/features/arena/data/format";
+import { getMatch, matchStreamUrl, createMatch, resumeMatch } from "@/features/arena/data/api";
 import { ArenaLink as Link, useArenaHref } from "./ArenaShell";
 import ModelIcon from "@/shared/components/arena/ModelIcon";
 import { useArenaConfig, useArenaMatches } from "@/features/arena/data/queries";
@@ -52,33 +53,9 @@ const outcomes: Partial<Record<string, { label: string; score: string }>> = {
   "1/2-1/2": { label: "무승부", score: "½–½" },
 };
 
-const labels: Record<string, string> = {
-  completed: "종료", interrupted: "중단", limit: "한도 도달", resignation: "GG · 항복",
-  checkmate: "체크메이트", stalemate: "스테일메이트", insufficient_material: "기물 부족",
-  seventyfive_moves: "75수 규칙", fivefold_repetition: "동일 포지션 5회 반복",
-  fifty_moves: "50수 규칙", threefold_repetition: "동일 포지션 3회 반복",
-  call_limit: "모델 호출 한도 도달 (승패 없음)", invalid_move: "유효하지 않은 수로 규칙패",
-  input_token_limit: "다음 요청의 입력 예산 부족 (승패 없음)", output_token_limit: "이번 차례의 출력 예산 부족 (이후 차례 예약분 제외)",
-  usage_unavailable: "토큰 사용량을 확인할 수 없어 중단",
-  position_complete: "한 수 비교 완료", policy_changed: "대국 규칙 변경으로 시작 중단",
-  time_forfeit: "시간 초과 승패", time_insufficient_material: "시간 초과 · 상대방의 체크메이트 가능 기물 부족으로 무승부",
-  engine_adjudication: "이전 규칙: 엔진 판정승 (모델 항복 아님)",
-  worker_restart: "서버 재시작", operator_cancelled: "운영자가 대국을 중단했습니다", format: "수 형식 오류", illegal: "둘 수 없는 수",
-  review_engine_unavailable: "분석 엔진을 사용할 수 없습니다", review_failed: "분석에 실패했습니다",
-  provider_auth: "모델 제공자 인증 실패. 서버의 API 키를 확인하세요",
-  provider_verification_required: "Vercel AI Gateway에 결제 수단을 등록하세요",
-  provider_unavailable: "모델 제공자를 사용할 수 없습니다",
-  provider_quota: "모델 제공자 사용 한도에 도달했습니다",
-  provider_rate_limit: "모델 제공자 요청 한도에 도달했습니다",
-  provider_output_limit: "모델 출력 한도에 도달했습니다",
-  provider_timeout: "모델 응답 시간이 초과되었습니다",
-  provider_stream_interrupted: "모델 응답 연결이 끊겼습니다",
-  provider_refusal: "모델이 응답을 거부했습니다",
-  provider_incomplete: "모델 응답이 완료되지 않았습니다",
-};
 function translated(value: unknown) {
   const code = String(value ?? "");
-  return labels[code] || code;
+  return reasonLabels[code] || code;
 }
 
 function errorMessage(error: unknown): string {
@@ -171,7 +148,7 @@ function Arena() {
   const firstEnabled = enabledModels[0]?.id;
   const white = whiteSelection ?? firstEnabled ?? "";
   const black = blackSelection ?? enabledModels.find(model => model.id !== white)?.id ?? firstEnabled ?? "";
-  const [requestedMaxCalls, setMaxCalls] = useState(4);
+  const [requestedMaxCalls, setMaxCalls] = useState(200);
   const maxCalls = Math.min(requestedMaxCalls, config?.max_calls ?? requestedMaxCalls);
   const [benchmark, setBenchmark] = useState<Benchmark>("timed");
   const [promptVariant, setPromptVariant] = useState<PromptVariant>();
@@ -286,23 +263,26 @@ function Arena() {
   const startFen = game?.start_fen, openingMoves = game?.moves, played = game?.played;
   const openingLabels = game?.opening_positions, draw = game?.opening_draw;
   const events = game?.events ?? EMPTY_EVENTS;
-  const { finished, turn, turnActive, plies, reviewByPly, forcedPlies, openingPly } = useMemo(() => {
+  const { finished, turn, turnActive, retrying, plies, reviewByPly, forcedPlies, openingPly } = useMemo(() => {
     let openingPly = 0;
     const plies = new Map<number, { color: Side; reasoning: Attempt[] }>();
     const reviewByPly = new Map<number, Review>();
     let finished: Event | undefined, turn: Event | undefined, current: Attempt | undefined;
     let started = 0;
-    let turnActive = false;
+    let turnActive = false, retrying = "";
     const forcedPlies = new Set<number>();
     for (const event of events) {
       const { type, ply, data } = event;
       if (type === "opening_move") openingPly = ply;
       if (type === "move" && data.forced === true) forcedPlies.add(ply);
+      if (type !== "review" && type !== "review_error") retrying = type === "resumed" ? "서버 재시작 · 시계 멈춤, 이어 두는 중" :
+        type === "retry" && data.state === "waiting" ? "모델 서버 오류 · 시계 멈춤, 다시 요청하는 중" : "";
       if (type === "turn") {
         const color = data.color as Side;
         const entry = plies.get(ply) ?? { color, reasoning: [] };
         started = Date.parse(event.at);
-        current = { attempt: Number(data.attempt), text: "", chunks: [],
+        // A resumed match asks the interrupted turn again as attempt 1, so count them here.
+        current = { attempt: entry.reasoning.length + 1, text: "", chunks: [],
           requested: typeof data.summary_requested === "boolean" ? data.summary_requested : undefined };
         entry.reasoning.push(current);
         plies.set(ply, entry);
@@ -311,8 +291,8 @@ function Arena() {
       } else if (type === "summary" && turnActive && current && turn?.ply === ply) {
         current.text += String(data.text);
         current.chunks.push({ end: current.text.length, ms: Math.max(0, Date.parse(event.at) - started) });
-      } else if (type === "attempt" || type === "move" || type === "finished") {
-        if (type === "attempt" && current && turn?.ply === ply && data.attempt === current.attempt && data.analysis) {
+      } else if (type === "attempt" || type === "move" || type === "finished" || type === "resumed") {
+        if (type === "attempt" && turnActive && current && turn?.ply === ply && data.analysis) {
           current.analysis = data.analysis as Attempt["analysis"];
         }
         turnActive = false;
@@ -322,7 +302,7 @@ function Arena() {
         if (reviewByPly.get(ply)?.stage !== "final" || review.stage === "final") reviewByPly.set(ply, review);
       }
     }
-    return { finished, turn, turnActive, plies, reviewByPly, forcedPlies, openingPly };
+    return { finished, turn, turnActive, retrying, plies, reviewByPly, forcedPlies, openingPly };
   }, [events]);
   const replay = useMemo(() => startFen && openingMoves && played
     ? replayGame(startFen, openingMoves, played, openingLabels, draw, openingPly) : null,
@@ -426,7 +406,7 @@ function Arena() {
   const currentStatus = turn || openingPly ? "running" : activeMatches.data?.matches.find(item => item.id === game?.id)?.status ?? game?.status;
   const waiting = !finished && currentStatus === "queued";
   const boardStatus = finished?.data.reason === "resignation" ? `${finished.data.resigned_color === "white" ? "백" : "흑"} 항복 · GG` :
-    finished ? translated(finished.data.reason) : waiting ? "대기 중" : connection ||
+    finished ? translated(finished.data.reason) : waiting ? "대기 중" : retrying || connection ||
       (draw?.line && !turn && !played?.length ? `오프닝 자동 진행 · ${openingPly}/${openingLength}` : "");
   const rawStopDetails = finished?.data.reason === "provider_refusal" ? finished.data.stop_details : null;
   const stopDetails = rawStopDetails && typeof rawStopDetails === "object"
@@ -443,7 +423,7 @@ function Arena() {
     const reason = end?.reason ?? item.reason;
     const label = reason === "resignation" || reason === "position_complete" ? translated(reason)
       : status === "running" ? "LIVE" : status === "queued" ? "대기 중" : translated(status);
-    return <option key={item.id} value={item.id}>{label} · {item.id.slice(0, 6)} · {item.white} vs {item.black}</option>;
+    return <option key={item.id} value={item.id}>{label} · {item.id.slice(0, 6)} · {modelName(item.white)} vs {modelName(item.black)}</option>;
   }
 
   return <div className={styles.page}>
@@ -454,7 +434,8 @@ function Arena() {
         {outcome && <>{" "}<span className={styles.liveScore}>{outcome.score}</span></>}
       </h1>
       <div className={styles.liveActions}>
-        <nav aria-label="대국 메뉴"><button type="button" onClick={() => setShowSetup((value) => !value)}>{showSetup ? "설정 닫기" : "새 대국 설정"}</button><Link href={href("/compare")}>모델 비교</Link></nav>
+        <nav aria-label="대국 메뉴">{matchId && config?.start_allowed && finished?.data.status === "interrupted" &&
+          <button type="button" onClick={() => { resumeMatch(matchId).then(() => window.location.reload(), error => window.alert(errorMessage(error))); }}>끊긴 곳부터 이어 두기</button>}<button type="button" onClick={() => setShowSetup((value) => !value)}>{showSetup ? "설정 닫기" : "새 대국 설정"}</button><Link href={href("/compare")}>모델 비교</Link></nav>
         <div className={styles.matchPicker}>
           <label htmlFor="arena-match">대국 선택</label>
           <select id="arena-match" value={matchId || ""} onChange={(event) => router.push(href(event.target.value ? `/live?match=${encodeURIComponent(event.target.value)}` : "/live?setup=1"))}>
@@ -474,7 +455,7 @@ function Arena() {
         {configQuery.isError && <p role="alert" className={styles.error}>모델 설정을 불러오지 못했습니다. 다시 새로고침해 주세요.</p>}
         {!config && !configQuery.isError && <p>설정을 불러오는 중입니다.</p>}
         {config && <form onSubmit={create}>
-          {([ ["백", white, setWhite], ["흑", black, setBlack] ] as const).map(([label, value, set]) => <label key={label}>{label} 모델<select value={value} onChange={(e) => set(e.target.value)}><option value="">모델 선택</option>{value && !liveModels.some(model => model.id === value) && <option value={value} disabled>{value} (더 이상 사용할 수 없음)</option>}{liveModels.map((model) => <option key={model.id} value={model.id} disabled={!model.enabled}>{model.id} · {model.provider} · {model.reasoning_effort}{!model.enabled ? ` (${modelReason(model.reason)})` : ""}</option>)}</select></label>)}
+          {([ ["백", white, setWhite], ["흑", black, setBlack] ] as const).map(([label, value, set]) => <label key={label}>{label} 모델<select value={value} onChange={(e) => set(e.target.value)}><option value="">모델 선택</option>{value && !liveModels.some(model => model.id === value) && <option value={value} disabled>{modelName(value)} (더 이상 사용할 수 없음)</option>}{liveModels.map((model) => <option key={model.id} value={model.id} disabled={!model.enabled}>{modelName(model.id)} · {model.provider} · {model.reasoning_effort}{!model.enabled ? ` (${modelReason(model.reason)})` : ""}</option>)}</select></label>)}
           <label>평가 방식<select value={benchmark} onChange={e => setBenchmark(e.target.value as Benchmark)}><option value="timed">시간제 대국</option><option value="strength">무시계 실력 평가</option></select></label>
           <p className={styles.muted}>{benchmark === "timed" ? `${timeControlLabel(config.settings.time_control)}. 모델 제공자의 응답을 기다리는 시간만 해당 모델의 시계에서 차감합니다.` : "체스 시계와 전체 시간 제한 없이 진행합니다. 호출 횟수와 서버 비활동 제한은 적용됩니다."}</p>
           <label>양쪽 공통 프롬프트<select value={promptVariant ?? config.settings.prompt_variant} onChange={e => setPromptVariant(e.target.value as PromptVariant)}>
@@ -482,8 +463,7 @@ function Arena() {
           </select></label>
           {notice && <p className={styles.muted}>{notice}</p>}
           <p className={styles.muted}>동시 진행 최대 {config.match_concurrency}판. 빈 실행 슬롯이 없으면 대기열에서 기다립니다.</p>
-          <label>최대 모델 호출 횟수<input type="number" min={1} max={config.max_calls} required value={maxCalls} onChange={(e) => setMaxCalls(Number(e.target.value))} /><small>기본 4회는 짧은 시험용입니다. 한도에 도달하면 승패 없이 종료하며 호출에는 비용이 발생할 수 있습니다.</small></label>
-          <button type="button" onClick={() => setMaxCalls(config.max_calls)}>긴 대국용: 서버 최대 {config.max_calls}회 선택</button>
+          <label>최대 모델 호출 횟수<input type="number" min={1} max={config.max_calls} required value={maxCalls} onChange={(e) => setMaxCalls(Number(e.target.value))} /><small>한도에 도달하면 승패 없이 종료하며 호출에는 비용이 발생할 수 있습니다.</small></label>
           <p className={styles.muted}>진영별 참고량: 입력 {config.settings.token_reference.input_tokens.toLocaleString()} · 출력 {config.settings.token_reference.output_tokens.toLocaleString()} 토큰. 초과해도 대국은 계속되며, 유료 모델은 실제 사용량에 따라 과금됩니다.</p>
           <label>오프닝<select value={openingSource} onChange={e => setOpeningSource(e.target.value)}>
             <option value="popular_top30">인기 30개에서 오프닝과 라인 추첨</option>
@@ -523,7 +503,7 @@ function Arena() {
                   <header className={styles.stationHead} data-side={side}>
                     <ModelIcon model={game.model_settings?.[side].api_model_id ?? game[side]} size={32} />
                     <div className={styles.stationName}>
-                      <h2 title={game[side]}>{game[side]}</h2>
+                      <h2 title={modelName(game[side])}>{modelName(game[side])}</h2>
                       {thinkingSide === side && <span className={styles.thinking} role="status">
                         <Image className={styles.thinkingSpinner} src="/arena/live/thinking.svg" alt="" width={13} height={13} unoptimized loading="eager" />
                         <span>생각 중<span className={styles.dots} aria-hidden="true">...</span></span>
@@ -534,7 +514,7 @@ function Arena() {
                   </header>
                   <VariationBoard key={`${game.id}:${side}:${ply}:${visibleIndex}:${!!finished}`}
                     rootFen={replay.positions[root]} matchFen={replay.positions[visibleIndex]}
-                    model={game[side]} summaries={entry?.color === side ? entry.reasoning : EMPTY_REASONING}
+                    model={modelName(game[side])} summaries={entry?.color === side ? entry.reasoning : EMPTY_REASONING}
                     selectedMove={move?.uci} review={reviewByPly.get(ply)} plan={move?.plan} boardId={`analysis-board-${side}`}
                     follow={watchingTurn && side === automaticTab} boundary={watchingTurn && side === automaticTab ? boundary : undefined}
                     onReady={completeAnalysis} reducedMotion={reducedMotion} history={history[side]} onSeek={setSelected} />
@@ -552,7 +532,7 @@ function Arena() {
                 </button>
                 <span role="status" className={styles.boardStatus} title={boardStatus}>{boardStatus}</span>
               </div>
-              <MatchPlayer side="black" model={game.black} icon={game.model_settings?.black.api_model_id ?? game.black}
+              <MatchPlayer side="black" model={modelName(game.black)} icon={game.model_settings?.black.api_model_id ?? game.black}
                 captures={boardMaterial?.captured.black ?? EMPTY_PIECES} score={-(boardMaterial?.whiteScore ?? 0)}
                 clock={clock?.black ?? null} active={thinkingSide === "black"} noClock={game.settings?.benchmark === "strength"} />
               <AdvantageRail review={selectedPly === null ? undefined : reviewByPly.get(selectedPly)} />
@@ -560,12 +540,12 @@ function Arena() {
                 <MatchBoard fen={replay.positions[visibleIndex]} lastMove={selectedMove?.uci}
                   live={selected === null && !finished} reducedMotion={reducedMotion} />
                 {game.motion && (game.motion === "intro" || visibleIndex === lastIndex) &&
-                  <MatchMotion phase={game.motion} white={game.white} black={game.black}
+                  <MatchMotion phase={game.motion} white={modelName(game.white)} black={modelName(game.black)}
                     whiteIcon={game.model_settings?.white.api_model_id ?? game.white} blackIcon={game.model_settings?.black.api_model_id ?? game.black}
                     interrupted={finished?.data.status === "interrupted"} reasonLabel={boardStatus}
                     result={finished && String(finished.data.result)} reducedMotion={reducedMotion} />}
               </section>
-              <MatchPlayer side="white" model={game.white} icon={game.model_settings?.white.api_model_id ?? game.white}
+              <MatchPlayer side="white" model={modelName(game.white)} icon={game.model_settings?.white.api_model_id ?? game.white}
                 captures={boardMaterial?.captured.white ?? EMPTY_PIECES} score={boardMaterial?.whiteScore ?? 0}
                 clock={clock?.white ?? null} active={thinkingSide === "white"} noClock={game.settings?.benchmark === "strength"} />
             </div>
@@ -574,12 +554,13 @@ function Arena() {
               <div className={styles.opening} aria-label="오프닝" title={openingLabel?.name}>
                 {openingLabel && <strong>{openingLabel.name}</strong>}
               </div>
+              <MatchExport match={game} fen={replay.positions[visibleIndex]} />
               <div className={styles.moveTable} ref={moveTable} tabIndex={0}>
                 <table><thead><tr><th scope="col" aria-label="수순" />{SIDES.map(side => {
                   const name = side === "white" ? "백" : "흑";
                   const score = accuracy?.[side];
                   return <th key={side} scope="col">{name}
-                    {score != null && <span className={styles.accuracy} title={`${game[side]} 정확도`}
+                    {score != null && <span className={styles.accuracy} title={`${modelName(game[side])} 정확도`}
                       aria-label={`${name} 정확도 ${score}%`}>{score}%</span>}
                   </th>;
                 })}</tr></thead>

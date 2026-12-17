@@ -9,6 +9,7 @@ from app.db.base import Base
 from app.shared.services import opening_db
 
 STUDY_MODES = ("paired", "position")
+PLAYED_MODES = (*STUDY_MODES, "league")
 
 matches = sa.Table(
     "arena_matches", Base.metadata,
@@ -32,6 +33,21 @@ events = sa.Table(
     sa.Column("at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
     sa.Column("data", JSONB, nullable=False),
 )
+
+
+def current_names(configs) -> dict[str, str]:
+    """Maps each registry ID to the newest one of the same model, wherever it was called.
+
+    Moving a model to another provider gives it a new ID, but its results still belong together.
+    Pass the configs oldest first.
+    """
+    native = {}
+    for config in configs:
+        for side in ("white", "black"):
+            settings = (config.get("model_settings") or {}).get(side) or {}
+            native[config[side]] = settings.get("api_model_id", config[side]).replace(":", "-")
+    newest = {name: model for model, name in native.items()}
+    return {model: newest[name] for model, name in native.items()}
 
 
 async def enqueue(conn: AsyncConnection, configs: list[dict], mode: str | None = None) -> UUID:
@@ -99,8 +115,13 @@ async def snapshots(conn: AsyncConnection, key: UUID, *, study=False) -> tuple[s
 
 
 async def list_matches(conn: AsyncConnection, *, limit: int, offset: int, active: bool = False, status: str | None = None):
+    # "finished" is always a match's last event, so this is a primary key lookup.
+    ended_at = (sa.select(events.c.at)
+                .where(events.c.match_id == matches.c.id, events.c.seq == matches.c.last_seq,
+                       events.c.type == "finished").scalar_subquery())
     query = sa.select(
         matches.c.id, matches.c.status, matches.c.created_at, matches.c.mode,
+        matches.c.study_index, ended_at.label("ended_at"),
         matches.c.config["white"].as_string().label("white"),
         matches.c.config["black"].as_string().label("black"),
         matches.c.config["settings"]["time_control"].label("time_control"),
@@ -114,12 +135,15 @@ async def list_matches(conn: AsyncConnection, *, limit: int, offset: int, active
     elif status is not None and status != "all":
         query = query.where(matches.c.status == status)
 
-    def ordering(columns):
+    def ordering(columns, ended):
+        # Unfinished matches first, then the most recently finished. A league's
+        # matches share created_at, so their own order breaks the tie.
         # A burst of newly queued studies must not push live boards off page one.
         first = [(columns.status == "running").desc()] if active_only else []
-        return [*first, columns.created_at.desc(), columns.id.desc()]
+        return [*first, ended.desc().nulls_first(), columns.created_at.desc(),
+                columns.study_index, columns.id.desc()]
 
-    selected = query.order_by(*ordering(matches.c)).offset(offset).limit(limit + 1).subquery()
+    selected = query.order_by(*ordering(matches.c, ended_at)).offset(offset).limit(limit + 1).subquery()
     result = (
         sa.select(events.c.data["result"].as_string())
         .where(events.c.match_id == selected.c.id, events.c.type == "finished")
@@ -136,7 +160,7 @@ async def list_matches(conn: AsyncConnection, *, limit: int, offset: int, active
     )
     rows = (await conn.execute(
         sa.select(selected, result.label("result"), reason.label("reason"))
-        .order_by(*ordering(selected.c))
+        .order_by(*ordering(selected.c, selected.c.ended_at))
     )).all()
     return {
         "matches": [

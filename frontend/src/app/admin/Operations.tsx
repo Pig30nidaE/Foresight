@@ -2,13 +2,13 @@ import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, ChevronDown, Plus } from "lucide-react";
 import { arenaAdmin } from "@/features/arena/admin/client";
-import { promptOptions, timeControlLabel } from "@/features/arena/data/format";
+import { modelName, promptOptions, timeControlLabel } from "@/features/arena/data/format";
 import type { ArenaModel, MatchSummary, RulesDocument, Schedule, ScheduleInput } from "@/features/arena/data/types";
 import { DateTime, ExternalLink, MatchStatus, Notice, PageHeading, Pagination, Pair, ReadState, RefreshButton, ScheduleStatus, Sheet, isActiveMatch, matchFilters, matchHref, matchKey, matchReason, retryRead, rulesKey, scheduleKey, scheduleLabels, useMatches, useModels, useSchedules, type MatchFilter } from "./console-shared";
 import styles from "./admin.module.css";
 
 function matchKind(match: MatchSummary) {
-  return match.mode === "position" ? "한 수 비교" : match.mode === "paired" ? "짝 대국" : "일반 대국";
+  return match.mode === "position" ? "한 수 비교" : match.mode === "paired" ? "짝 대국" : match.mode === "league" ? "리그" : "일반 대국";
 }
 
 function matchResult(result: MatchSummary["result"]) {
@@ -172,7 +172,7 @@ export function Schedules({ arenaBase }: { arenaBase: string }) {
       {schedules.length ? <ul className={styles.list}>{schedules.map(schedule => <li key={schedule.id} className={`${styles.dataRow} ${styles.scheduleRow}`}>
         <div><strong><Pair white={schedule.white} black={schedule.black} /></strong>{schedule.note && <p className={styles.previewNote}>{schedule.note}</p>}</div>
         <ScheduleStatus status={schedule.status} /><DateTime value={schedule.scheduled_at} />
-        <button type="button" className={styles.iconButton} aria-label={`${schedule.white} 대 ${schedule.black} 예약 수정`} disabled={!modelData || models.isError || query.isError} onClick={() => { setEditing(schedule); setSaved(false); }}><ArrowRight size={16} aria-hidden="true" /></button>
+        <button type="button" className={styles.iconButton} aria-label={`${modelName(schedule.white)} 대 ${modelName(schedule.black)} 예약 수정`} disabled={!modelData || models.isError || query.isError} onClick={() => { setEditing(schedule); setSaved(false); }}><ArrowRight size={16} aria-hidden="true" /></button>
       </li>)}</ul> : <p className={styles.empty}>이 페이지에 예약이 없습니다.</p>}
     </section>}
     <Pagination count={schedules?.length ?? 0} offset={offset} next={!query.isError && query.data?.has_more} onChange={setOffset} />

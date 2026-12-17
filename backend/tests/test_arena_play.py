@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 
 import chess
 import httpx
@@ -11,6 +12,12 @@ from app.features.arena.provider_adapters import openai
 
 
 START = chess.STARTING_FEN
+START_PIECES = """White pieces: Ke1, Qd1, Ra1, Rh1, Bc1, Bf1, Nb1, Ng1, pawns a2 b2 c2 d2 e2 f2 g2 h2
+Black pieces: Ke8, Qd8, Ra8, Rh8, Bc8, Bf8, Nb8, Ng8, pawns a7 b7 c7 d7 e7 f7 g7 h7
+To move: White
+Castling rights: White O-O and O-O-O, Black O-O and O-O-O
+Half-moves since the last capture or pawn move: 0
+"""
 
 
 def run_match(monkeypatch, answers, *, fen=START, moves=(), cap=1, white="white-model", black="black-model",
@@ -62,7 +69,7 @@ def test_resignation_is_a_completed_game_without_a_move(monkeypatch, variant, mo
     attempt = events[-1][2]
     assert attempt["resigned"] is True and attempt["error"] is None
     assert attempt["usage"]["output_tokens"] == 2 and not reviewed
-    assert "winning chances negligible" in prompts[0] and "even without forced mate" in prompts[0]
+    assert "- Resignation is allowed." in prompts[0] and "To resign: " in prompts[0]
 
 
 @pytest.mark.parametrize("answer", ['{"move":"GG"}', '{"move":"GG","comment":"I resign"}'])
@@ -173,22 +180,83 @@ def test_threefold_uses_opening_history(monkeypatch):
     assert events == []
 
 
+def test_reachable_threefold_is_the_movers_choice(monkeypatch):
+    # Black could repeat for the third time with ...Ng8, but the game is not drawn until it is played.
+    history = (["g1f3", "g8f6", "f3g1", "f6g8"] * 2)[:-1]
+    result, _, _, prompts = run_match(monkeypatch, ["e7e5"], moves=history)
+    assert result["reason"] == "call_limit"
+    assert "Moves that draw immediately: f6g8\n" in prompts[0]
+    result, _, _, prompts = run_match(monkeypatch, ["bad", "f6g8"], moves=history, cap=2)
+    assert result["reason"] == "threefold_repetition"
+    assert "Moves that draw immediately: f6g8\n" in prompts[1]
+
+
+def test_fifty_move_draw_waits_for_the_move_and_yields_to_mate(monkeypatch):
+    fen = "7k/8/6K1/8/8/8/8/R7 w - - 99 80"
+    result, _, _, prompts = run_match(monkeypatch, ["a1a8"], fen=fen)
+    assert result["reason"] == "checkmate" and result["result"] == "1-0"
+    drawing = prompts[0].split("Moves that draw immediately: ")[1].split("\n")[0].split()
+    assert "a1a8" not in drawing and "a1a7" in drawing
+    result, _, _, _ = run_match(monkeypatch, ["a1a7"], fen=fen)
+    assert result["reason"] == "fifty_moves"
+
+
 def test_move_count_claim_draw(monkeypatch):
     result, _, _, _ = run_match(monkeypatch, [], fen="4k3/8/8/8/8/8/R7/4K3 w - - 100 51")
     assert result["reason"] == "fifty_moves"
     assert result["result"] == "1/2-1/2"
 
 
-def test_retry_uses_same_complete_unranked_choices_and_no_rejected_text(monkeypatch):
+def test_retry_repeats_the_prompt_and_names_the_illegal_move_without_a_reason(monkeypatch):
     result, events, reviewed, prompts = run_match(monkeypatch, ["e2e5", "e2e4"], cap=2)
     assert result["status"] == "limit"
-    choices = sorted(m.uci() for m in chess.Board().legal_moves)
-    for prompt in prompts:
-        assert f"FEN: {START}" in prompt
-        assert prompt.split("Legal: ")[1].split() == choices
-    assert len(prompts[1]) < len(prompts[0]) and "e2e5" not in prompts[1]
+    assert f"[Situation]\n{START_PIECES}Recent moves: -\n" in prompts[0] and "FEN" not in prompts[0]
+    assert not any(move.uci() in prompts[0] for move in chess.Board().legal_moves)
+    assert prompts[1] == prompts[0] + (
+        "\nYou answered e2e5, which is illegal in this position and was not played. Another invalid answer loses the game.")
     assert [data["error"] for kind, _, data in events if kind == "attempt"] == ["illegal", None]
+    assert [data.get("illegal_move") for kind, _, data in events if kind == "attempt"] == ["e2e5", None]
     assert len(reviewed) == 1
+
+
+def test_retry_after_a_format_error_does_not_repeat_the_answer(monkeypatch):
+    _, events, _, prompts = run_match(monkeypatch, ["not a move", "e2e4"], cap=2)
+    assert prompts[1] == prompts[0] + (
+        "\nYour previous answer was not in the required format. Another invalid answer loses the game.")
+    assert not any("illegal_move" in data for _, _, data in events)
+
+
+TWO_KNIGHTS = "4k3/8/8/8/8/8/4N3/1N2K3 w - - 0 1"
+
+
+@pytest.mark.parametrize("answer,error,field,fault", [
+    ("Nc3", "format", "ambiguous_move", "which more than one of your pieces can play, so it was not played."),
+    ("Ne5", "illegal", "illegal_move", "which is illegal in this position and was not played."),
+    ("O-O", "illegal", "illegal_move", "which is illegal in this position and was not played."),
+])
+def test_san_retry_names_the_answer_and_what_went_wrong(monkeypatch, answer, error, field, fault):
+    _, events, reviewed, prompts = run_match(
+        monkeypatch, [json.dumps({"move": answer}), '{"move":"Nbc3","lines":[["Nbc3","Kd7"],["Nec3","Ke7"]]}'],
+        fen=TWO_KNIGHTS, cap=2, variant="visual")
+    assert prompts[1] == prompts[0] + f"\nYou answered {answer}, {fault} Another invalid answer loses the game."
+    first, second = [data for kind, _, data in events if kind == "attempt"]
+    assert (first["error"], first[field]) == (error, answer)
+    assert second["analysis"] == {"lines": [["b1c3", "e8d7"], ["e2c3", "e8e7"]]}
+    assert reviewed[0][2].uci() == "b1c3"
+
+
+def test_san_names_only_the_pieces_that_can_move(monkeypatch):
+    # The knight on e2 is pinned, so Nc3 can only mean the one on b1.
+    _, _, reviewed, prompts = run_match(monkeypatch, ['{"move":"Nc3"}'], variant="visual",
+                                        fen="k3r3/8/8/8/8/8/4N3/1N2K3 w - - 0 1")
+    assert len(prompts) == 1 and reviewed[0][2].uci() == "b1c3"
+
+
+def test_san_line_may_leave_out_the_check_sign(monkeypatch):
+    _, events, _, _ = run_match(monkeypatch, ['{"move":"Rh8","lines":[["Rh8","Ke7"]]}'], variant="visual",
+                                fen="4k3/8/8/8/8/8/8/4K2R w - - 0 1")
+    attempt = next(data for kind, _, data in events if kind == "attempt")
+    assert attempt["analysis"] == {"lines": [["h1h8", "e8e7"]]}
 
 
 @pytest.mark.parametrize("cap", [2, 3, 200])
@@ -216,15 +284,16 @@ def test_summaries_are_published_but_never_reused_as_instructions(monkeypatch):
     asyncio.run(arena.play("a", "b", START, [], 3, emit, lambda *args: None))
     assert published == ["Public plan: play a2a3"] * 3
     assert all("Public plan" not in p for p in prompts)
-    assert "Last 8 ply: e2e4\n" in prompts[2] and "Retry" not in prompts[2]
+    assert "Recent moves: White e2e4\n" in prompts[2] and "previous answer" not in prompts[2]
 
 
 def test_recent_history_is_bounded_but_repetition_uses_complete_game(monkeypatch):
     moves = "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f3e1 f6g8 e1f3 g8f6".split()
     # The last four half-moves return to the position after ...Be7.
     _, _, _, prompts = run_match(monkeypatch, ["d2d3"], moves=moves, variant="mixed")
-    assert "Last 8 ply: Ba4 Nf6 O-O Be7 Ne1 Ng8 Nf3 Nf6\n" in prompts[0]
-    assert "Occurrences: 2." in prompts[0]
+    assert ("Recent moves: White Ba4, Black Nf6, White O-O, Black Be7, "
+            "White Ne1, Black Ng8, White Nf3, Black Nf6\n") in prompts[0]
+    assert "This position has occurred twice.\n" in prompts[0]
     assert "e2e4" not in prompts[0] and "Plan:" not in prompts[0]
 
 
@@ -243,7 +312,7 @@ def test_forced_move_is_reviewed_without_consuming_a_call_or_crossing_position_b
     assert events[0][2]["forced"] and reviewed[0][2].uci() == "h8g8"
     _, events, reviewed, prompts = run_match(monkeypatch, ["h7a7"], fen=fen, variant="mixed")
     assert [d["forced"] for k, _, d in events if k == "move"] == [True, False]
-    assert len(prompts) == 1 and "Last 8 ply: Kg8\n" in prompts[0]
+    assert len(prompts) == 1 and "Recent moves: Black Kg8\n" in prompts[0]
     assert len(reviewed) == 2
 
 
@@ -359,7 +428,7 @@ def test_book_moves_finish_before_first_paid_turn(monkeypatch, timed):
     assert events[len(moves)][:2] == ("turn", 1)
     assert events[len(moves)][2].get("clock_ms") == ({"white": 1_800_000, "black": 1_800_000} if timed else None)
     assert len(calls) == 1 and calls[0][0] == "b" and calls[0][2] == len(moves) + 1
-    assert board.fen() in calls[0][1] and " ".join(moves[-8:]) in calls[0][1]
+    assert "Nc3, Nd4" in calls[0][1] and "Black c7c5, White g1f3" in calls[0][1]
     assert len(reviews) == 1 and reviews[0][0] == 1 and reviews[0][1].fen() == board.fen()
     assert result["reason"] == "call_limit"
 
@@ -378,30 +447,25 @@ def test_same_position_same_prompt_across_models(monkeypatch, variant):
 
 
 @pytest.mark.parametrize("variant", ["baseline", "uci", "mixed", "san", "visual"])
-def test_prompt_experiment_preserves_all_candidates_and_retry_order(monkeypatch, variant):
+def test_prompt_variants_leave_finding_legal_moves_to_the_model(monkeypatch, variant):
     opening = ["f2f3", "e7e5", "g2g4"]
-    board = chess.Board()
-    for move in opening:
-        board.push_uci(move)
-    ordered = sorted(board.legal_moves, key=chess.Move.uci)
     result, events, _, prompts = run_match(monkeypatch, ["Qh9", "Qh4#"], moves=opening,
                                             cap=2, position_only=True, variant=variant)
     assert result["reason"] == "checkmate"
     assert [d["uci"] for k, _, d in events if k == "move"] == ["d8h4"]
-    history = "f3 e5 g4" if variant in ("mixed", "san") else " ".join(opening)
-    assert f"Last 8 ply: {history}\n" in prompts[0]
+    history = "White f3, Black e5, White g4" if variant in ("mixed", "san", "visual") else "White f2f3, Black e7e5, White g2g4"
+    assert f"Recent moves: {history}\n" in prompts[0]
     assert len(prompts) == 2
     for prompt in prompts:
-        choices = prompt.split("Legal: ")[1].split()
-        assert choices == [board.san(m) if variant == "san" else m.uci() for m in ordered]
-        assert "Qh9" not in prompt
+        assert not any(text in prompt for text in ("Legal moves", "d8h4", "Qh4", "Qh9"))
+    assert prompts[1].endswith("\nYour previous answer was not in the required format. Another invalid answer loses the game.")
 
 
 @pytest.mark.parametrize("native", ["gpt-6.1-terra", "claude-sonnet-5-5", "gemini-3.8-flash", "kimi-k3", "future-model"])
 @pytest.mark.parametrize("variant", ["baseline", "uci", "mixed", "san", "visual"])
 def test_gateway_requests_public_analysis_on_both_sides_without_changing_notation(monkeypatch, native, variant):
     calls, events = [], []
-    san = variant == "san"
+    san = variant in ("san", "visual")
     answers = [["e4", "e5"], ["e5", "Nf3"]] if san else [["e2e4", "e7e5"], ["e7e5", "g1f3"]]
     settings = {
         "white": {"id": "direct", "provider": "openai", "api_model_id": "gpt-6-luna", "reasoning_effort": "medium"},
@@ -412,7 +476,6 @@ def test_gateway_requests_public_analysis_on_both_sides_without_changing_notatio
         line = answers[len(calls)]
         calls.append(model)
         assert '"comment"' in prompt and '"lines"' in prompt and "only the UCI move" not in prompt
-        assert line[0] in prompt.split("Legal: ")[1].split()
         if model == "direct":
             await summary("Public summary")
         answer = json.dumps({"move": line[0], "lines": [line], "comment": "Central control"})
@@ -449,7 +512,7 @@ def test_visual_publishes_only_valid_public_extras(monkeypatch):
     {"lines": [["e2e4", "e7e5", "e2e5"]]},
     {"lines": [["e2e2"]]},
     {"lines": [["e2e4"] * 7]},
-    {"lines": [["e4"]]},
+    {"lines": [["e5"]]},
     {"lines": "e2e4"},
     {"comment": "<think>secret</think>"},
     {"comment": "<|analysis|>secret"},
@@ -553,7 +616,7 @@ def test_provider_uses_completed_public_output_without_summary(monkeypatch):
     result = asyncio.run(providers.request_move("gpt-6.1-terra", "prompt", collect))
     assert result.text == "e2e4" and result.version == "versioned-model"
     assert result.usage["reasoning_tokens"] == 2 and summaries == []
-    assert request_data["reasoning"] == {"effort": "medium", "summary": "auto"}
+    assert request_data["reasoning"] == {"effort": "medium", "summary": "concise"}
     assert "max_output_tokens" not in request_data
     assert request_data["service_tier"] == "default" and "tools" not in request_data
     assert request_data["store"] is False
@@ -758,9 +821,9 @@ def test_finished_position_never_calls_provider(monkeypatch, fen, reason, result
 
 @pytest.mark.parametrize("cap,answers,status", [
     (1, ["limit"], "limit"),
-    (100, ["limit", "limit"], "interrupted"),
+    (100, ["limit", "limit"], "forfeit"),
     (100, ["limit", "d8h4"], "completed"),
-    (100, ["e2e5", "limit"], "interrupted"),
+    (100, ["e2e5", "limit"], "forfeit"),
 ])
 def test_truncation_retries_same_position_within_call_budget(monkeypatch, cap, answers, status):
     requests, moves, records = [], [], []
@@ -778,7 +841,7 @@ def test_truncation_retries_same_position_within_call_budget(monkeypatch, cap, a
     monkeypatch.setattr(providers, "request_move", send)
     outcome = asyncio.run(arena.play("terra", "luna", START, ["f2f3", "e7e5", "g2g4"], cap,
                                      emit, lambda ply, board, move: moves.append(move.uci())))
-    assert outcome["status"] == status and len(requests) == len(answers)
+    assert outcome["status"] == ("completed" if status == "forfeit" else status) and len(requests) == len(answers)
     for i, answer in enumerate(answers):
         if answer == "limit":
             assert records[i]["error"] == "provider_output_limit"
@@ -786,9 +849,11 @@ def test_truncation_retries_same_position_within_call_budget(monkeypatch, cap, a
             if i + 1 < len(answers):
                 previous, retry = requests[i], requests[i + 1]
                 assert previous.splitlines()[1] == retry.splitlines()[1]
-                assert "Black has a mate" not in retry and "Legal: " in retry
+                assert "Black has a mate" not in retry
+                assert retry == previous + "\nYour previous answer was cut off before it was complete."
     assert moves == (["d8h4"] if status == "completed" else [])
-    assert outcome["result"] == ("0-1" if moves else "*")
+    assert outcome["result"] == {"completed": "0-1", "forfeit": "1-0"}.get(status, "*")
+    assert (outcome["reason"] == "invalid_move") == (status == "forfeit")
 
 
 def test_timed_opening_retries_and_both_clocks(monkeypatch):
@@ -820,7 +885,7 @@ def test_timed_opening_retries_and_both_clocks(monkeypatch):
     assert [item["clock_ms"] for item in attempts] == [
         {"white": 900000, "black": 899000}, {"white": 900000, "black": 897000},
         {"white": 897000, "black": 897000}]
-    assert "Seconds (you/opp): 900/897" in prompts[2]
+    assert "Time left: you 900s, opponent 897s\n" in prompts[2]
     assert result == {"status": "limit", "result": "*", "reason": "call_limit",
                       "clock_ms": {"white": 897000, "black": 897000}}
 
@@ -926,7 +991,70 @@ def test_timed_output_recovery_shares_clock_and_checkmate_takes_priority(monkeyp
     outcome = asyncio.run(arena.play("w", "b", START, ["f2f3", "e7e5", "g2g4"], 2, emit,
                                     lambda *args: None,
                                     time_control={"initial_ms": 1000, "increment_ms": 0}))
-    assert "Seconds (you/opp): 1/1" in prompts[0]
+    assert "Time left: you 1s, opponent 1s\n" in prompts[0]
     assert outcome == {"status": "completed", "result": "0-1", "reason": "checkmate",
                        "clock_ms": {"white": 1000, "black": 500}}
     assert [data["clock_ms"]["black"] for kind, data in events if kind == "attempt"] == [750, 500]
+
+
+def test_prompt_gives_the_situation_rules_and_answer_without_a_role_or_advice(monkeypatch):
+    now, prompts = [0.0], []
+    replies = iter([("e2e4", 12.4), ("e7e5", 3.0), ("g1f3", 1.0)])
+
+    async def request(model, prompt, summary, *, total_timeout):
+        prompts.append(prompt)
+        answer, elapsed = next(replies)
+        now[0] += elapsed
+        return providers.ProviderResult(answer, 0, {}, model)
+
+    async def emit(*_):
+        pass
+
+    monkeypatch.setattr(arena, "monotonic", lambda: now[0])
+    monkeypatch.setattr(providers, "request_move", request)
+    asyncio.run(arena.play("w", "b", START, [], 3, emit, lambda *args: None, prompt_variant="visual",
+                           time_control={"initial_ms": 1800000, "increment_ms": 0}))
+    assert "last move" not in prompts[0] and "last move" not in prompts[1]
+    assert prompts[2] == f"""[Situation]
+White pieces: Ke1, Qd1, Ra1, Rh1, Bc1, Bf1, Nb1, Ng1, pawns a2 b2 c2 d2 f2 g2 h2 e4
+Black pieces: Ke8, Qd8, Ra8, Rh8, Bc8, Bf8, Nb8, Ng8, pawns e5 a7 b7 c7 d7 f7 g7 h7
+To move: White
+Castling rights: White O-O and O-O-O, Black O-O and O-O-O
+Half-moves since the last capture or pawn move: 0
+Recent moves: White e4, Black e5
+Time left: you 1787s, opponent 1797s
+Time spent on your last move: 12s
+
+[Rules]
+- Standard chess rules apply. Illegal moves cannot be played.
+- Moves are written in standard algebraic notation (SAN). If two pieces of the same kind can reach the square, say which, as in Nbd2 or R1e2.
+- The clock of the side to move runs while it thinks. No time is added.
+- A side whose clock reaches 0 loses, even in a winning position. It is a draw if the opponent lacks mating material.
+- Threefold repetition and the 50-move rule are automatic draws.
+- Resignation is allowed.
+
+[Answer]
+Return only JSON:
+{{"move":"SAN","lines":[["SAN","SAN"]],"comment":"brief chess annotation"}}
+- move: the move you play.
+- lines: optional. Short pairs of a legal move and a legal opponent reply, one for your choice and one alternative. Omit uncertain lines.
+- comment: optional. A position comment for spectators.
+To resign: {{"move":"GG"}}"""
+
+
+@pytest.mark.parametrize("fen,expected", [
+    ("4k3/8/8/3pP3/8/8/8/4K2R w K d6 0 2", ["White pieces: Ke1, Rh1, pawns e5", "Black pieces: Ke8, pawns d5", "To move: White",
+                                            "Castling rights: White O-O, Black none", "En passant square: d6"]),
+    ("4k3/8/8/8/8/8/8/R3K3 b - - 7 40", ["White pieces: Ke1, Ra1\nBlack pieces: Ke8\nTo move: Black\nCastling rights: White none, Black none\n"
+                                        "Half-moves since the last capture or pawn move: 7\n"]),
+])
+def test_pieces_say_everything_the_fen_said(fen, expected):
+    board = chess.Board(fen)
+    text = "\n".join(arena._pieces(board)) + "\n"
+    assert all(line in text for line in expected)
+    assert ("En passant" in text) == board.has_legal_en_passant()
+
+
+def test_untimed_positions_mention_no_clock_or_resignation(monkeypatch):
+    _, _, _, prompts = run_match(monkeypatch, ["e2e4"], position_only=True)
+    assert not re.search("clock|time|resign", prompts[0], re.IGNORECASE)

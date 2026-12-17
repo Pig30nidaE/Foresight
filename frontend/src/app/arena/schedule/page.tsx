@@ -4,6 +4,7 @@ import { useState } from "react";
 import Image from "next/image";
 import { ArenaLink as Link, useArenaHref } from "../ArenaShell";
 import ModelIcon from "@/shared/components/arena/ModelIcon";
+import { modelName } from "@/features/arena/data/format";
 import { useArenaMatches, useArenaModels, useArenaSchedules } from "@/features/arena/data/queries";
 import styles from "../catalog.module.css";
 
@@ -36,7 +37,7 @@ export default function SchedulePage() {
       {schedules.data && !schedules.data.schedules.length && <p className={styles.empty}>공개된 예약이 없습니다.</p>}
       <div className={styles.matchGrid}>{schedules.data?.schedules.map(schedule => <article className={styles.matchCard} key={schedule.id}>
         <div className={styles.matchMeta}><span className={styles.accent}>{schedule.status === "cancelled" ? "취소됨" : "예약됨"}</span><span>·</span><time dateTime={schedule.scheduled_at}>{new Date(schedule.scheduled_at).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", year: "numeric", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit" })} KST</time></div>
-        <div className={styles.contestants}><span><ModelIcon model={schedule.white} /><strong title={schedule.white}>{modelNames.get(schedule.white) || schedule.white}</strong></span><small>VS</small><span><strong title={schedule.black}>{modelNames.get(schedule.black) || schedule.black}</strong><ModelIcon model={schedule.black} /></span></div>
+        <div className={styles.contestants}><span><ModelIcon model={schedule.white} /><strong>{modelName(modelNames.get(schedule.white) || schedule.white)}</strong></span><small>VS</small><span><strong>{modelName(modelNames.get(schedule.black) || schedule.black)}</strong><ModelIcon model={schedule.black} /></span></div>
         {schedule.note && <p>{schedule.note}</p>}
       </article>)}</div>
     </section>
@@ -48,7 +49,7 @@ export default function SchedulePage() {
     {data && !data.matches.length && <p className={styles.empty}>표시할 대국이 없습니다.</p>}
     {[...groups].map(([date, matches]) => <section className={styles.dateGroup} key={date}><h2><Image src="/arena/calendar.svg" alt="" width={20} height={20} unoptimized />{date}</h2><div className={styles.matchGrid}>{matches.map((match) => <Link className={`${styles.matchCard} ${match.status === "running" ? styles.live : ""}`} href={href(`/live?match=${encodeURIComponent(match.id)}`)} key={match.id}>
       <div className={styles.matchMeta}><span className={match.status === "running" ? styles.liveLabel : styles.accent}>{match.reason === "resignation" ? "GG · 항복" : match.reason === "position_complete" ? "한 수 비교 완료" : statusLabel[match.status] ?? match.status}</span><span>·</span><span>생성 {new Date(match.created_at).toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit" })}</span>{match.benchmark === "strength" ? <><span>·</span><span>무시계 실력 평가</span></> : match.time_control && <><span>·</span><span>시간제 {match.time_control.initial_ms / 60000}+{match.time_control.increment_ms / 1000}</span></>}</div>
-      <div className={styles.contestants}><span><ModelIcon model={match.white} /><strong>{match.white}</strong></span><small>{match.result && match.result !== "*" ? match.result : "VS"}</small><span><strong>{match.black}</strong><ModelIcon model={match.black} /></span></div>
+      <div className={styles.contestants}><span><ModelIcon model={match.white} /><strong>{modelName(match.white)}</strong></span><small>{match.result && match.result !== "*" ? match.result : "VS"}</small><span><strong>{modelName(match.black)}</strong><ModelIcon model={match.black} /></span></div>
     </Link>)}</div></section>)}
   </div>;
 }

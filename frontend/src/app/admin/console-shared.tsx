@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ArrowRight, ArrowUpRight, RefreshCw, X } from "lucide-react";
 import { AdminApiError, arenaAdmin, errorMessage } from "@/features/arena/admin/client";
+import { modelName } from "@/features/arena/data/format";
 import type { ArenaModel, MatchSummary, Schedule } from "@/features/arena/data/types";
 import styles from "./admin.module.css";
 
@@ -85,7 +86,7 @@ export function ScheduleStatus({ status }: { status: Schedule["status"] }) {
 }
 
 export function Pair({ white, black }: Pick<MatchSummary, "white" | "black">) {
-  return <span className={styles.pair}><span>{white}</span><small aria-hidden="true">vs</small><span className={styles.srOnly}>대</span><span>{black}</span></span>;
+  return <span className={styles.pair}><span>{modelName(white)}</span><small aria-hidden="true">vs</small><span className={styles.srOnly}>대</span><span>{modelName(black)}</span></span>;
 }
 
 export function isActiveMatch(match: MatchSummary) {
@@ -99,11 +100,11 @@ export function matchHref(arenaBase: string, id: string) {
 const reasons: Record<string, string> = {
   operator_cancelled: "운영자 중단", worker_restart: "서버 재시작", policy_changed: "대국 규칙 변경", call_limit: "모델 호출 한도 도달",
   provider_auth: "제공자 인증 실패", provider_verification_required: "제공자 결제 수단 확인 필요", provider_rate_limit: "제공자 요청 한도 도달",
-  provider_quota: "제공자 사용 한도 도달", provider_unavailable: "제공자 사용 불가", provider_timeout: "제공자 응답 시간 초과",
+  provider_quota: "제공자 결제 또는 사용 한도 문제", provider_unavailable: "제공자 사용 불가", provider_timeout: "제공자 응답 시간 초과",
   provider_stream_interrupted: "제공자 응답 연결 끊김", provider_output_limit: "모델 출력 한도 도달", provider_refusal: "모델 응답 거부",
   provider_incomplete: "모델 응답 미완료", input_token_limit: "입력 토큰 한도 도달", output_token_limit: "출력 토큰 한도 도달",
   usage_unavailable: "토큰 사용량 확인 실패", checkmate: "체크메이트", resignation: "항복", time_forfeit: "시간 초과",
-  time_insufficient_material: "시간 초과 · 메이트 가능 기물 부족", engine_adjudication: "엔진 판정", invalid_move: "잘못된 수로 규칙패",
+  time_insufficient_material: "시간 초과 · 메이트 가능 기물 부족", engine_adjudication: "엔진 판정", operator_adjudication: "운영자 판정", invalid_move: "유효한 수를 내지 못해 규칙패",
   insufficient_material: "메이트 가능 기물 부족", stalemate: "스테일메이트", fifty_moves: "50수 규칙", seventyfive_moves: "75수 규칙",
   threefold_repetition: "동일 포지션 3회 반복", fivefold_repetition: "동일 포지션 5회 반복", position_complete: "한 수 비교 완료",
 };

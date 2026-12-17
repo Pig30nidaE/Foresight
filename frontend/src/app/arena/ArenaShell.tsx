@@ -23,7 +23,7 @@ export function useArenaHref() {
 }
 
 
-const pages = [["Home", "/"], ["Live", "/live"], ["Schedule", "/schedule"], ["LeaderBoard", "/leaderboard"]] as const;
+const pages = [["Home", "/"], ["Live", "/live"], ["MultiView", "/multi"], ["League", "/league"], ["Schedule", "/schedule"], ["LeaderBoard", "/leaderboard"]] as const;
 
 export default function ArenaShell({ children, subdomain, docsBase, chessBase }: {
   children: ReactNode;
@@ -103,7 +103,7 @@ export default function ArenaShell({ children, subdomain, docsBase, chessBase }:
       <header className={styles.header}>
         <div className={styles.navInner}>
           <nav aria-label="Arena" className={styles.nav}>
-            {pages.map(([title, path]) => <ArenaLink key={path} href={path === "/" ? base || "/" : `${base}${path}`} aria-current={current === path || (current === "/compare" && path === "/live") ? "page" : undefined}>{title}</ArenaLink>)}
+            {pages.map(([title, path]) => <ArenaLink key={path} href={path === "/" ? base || "/" : `${base}${path}`} aria-current={current === path || (current === "/compare" && path === "/live") || (current === "/records" && path === "/leaderboard") ? "page" : undefined}>{title}</ArenaLink>)}
             <a className={styles.docsLink} href={docsBase} target="_blank" rel="noopener noreferrer" aria-label="Docs (새 탭에서 열기)">Docs<span className={styles.externalIcon} aria-hidden="true" /></a>
           </nav>
           <a className={styles.login} href={signIn} title="Foresight Chess 로그인">Login</a>
