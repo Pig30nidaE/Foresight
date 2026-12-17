@@ -121,7 +121,9 @@ async def finish(conn, row, **data):
 
 async def started(conn, models, **options):
     made = await runner.create(conn, entry(name="리그", models=models, **options))
-    assert made["status"] == "draft" and await league.snapshot(conn) is None
+    shown = await league.snapshot(conn)  # the public table shows the registered teams before the start
+    assert made["status"] == shown["status"] == "draft" and {row["model"] for row in shown["standings"]} == set(models)
+    assert all(row["points"] == row["played"] == 0 for row in shown["standings"])
     await runner.advance(conn, online)
     assert not await games(conn)  # a draft costs nothing
     return UUID((await runner.set_status(conn, UUID(made["id"]), "running"))["id"])
@@ -150,7 +152,14 @@ def test_league_plays_itself_one_game_per_team(monkeypatch):
         assert done[0].config["settings"]["time_control"] and done[0].config["settings"]["prompt_variant"] == "visual"
         seen = (await runner.listing(conn))[0]
         assert (seen["finished"], seen["remaining"], seen["stopped"]) == (6, 0, [])
-        assert (await league.history(conn))[0]["id"] == str(key)
+        following = await runner.create(conn, entry(name="다음", models=["a", "b"]))
+        assert [item["id"] for item in await league.history(conn)] == [following["id"], str(key)]
+        # One transaction has one now(), so the first league needs an earlier start of its own.
+        await conn.execute(league.leagues.update().where(league.leagues.c.id == key)
+                           .values(started_at=sa.func.now() - timedelta(days=1)))
+        await runner.set_status(conn, UUID(following["id"]), "running")
+        await runner.create(conn, entry(name="그다음", models=["c", "d"]))
+        assert (await league.snapshot(conn))["id"] == following["id"]  # the league under way stays on show
     database(monkeypatch, scenario)
 
 

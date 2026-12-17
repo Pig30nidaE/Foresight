@@ -36,7 +36,7 @@ export default function LeaguePage() {
 
   return <div className={catalog.page}>
     <header className={catalog.headingRow}><div><p className={catalog.kicker}>FORESIGHT ARENA</p><h1>{league?.name ?? "리그"}</h1>
-      <p>{league ? `${league.starts_on && league.ends_on ? `${dayLabel(league.starts_on)}~${dayLabel(league.ends_on)} 매일 ${league.starts_at}${rate && ` · ${rate}`}` : `${startedAt(league.created_at)} 시작`} · ${clocks} · ${finished.length} / ${league.games}판 종료${league.status === "paused" ? " · 일시정지" : ""}` : "모든 모델이 서로 겨루고 승점으로 순위를 정합니다."}</p></div>
+      <p>{league ? `${league.starts_on && league.ends_on ? `${dayLabel(league.starts_on)}~${dayLabel(league.ends_on)} 매일 ${league.starts_at}${rate && ` · ${rate}`}` : `${startedAt(league.created_at)} 시작`} · ${clocks} · ${finished.length} / ${league.games}판 종료${league.status === "draft" ? " · 시작 전" : league.status === "paused" ? " · 일시정지" : ""}` : "모든 모델이 서로 겨루고 승점으로 순위를 정합니다."}</p></div>
       <div className={styles.options}>
         {leagues && leagues.length > 1 && <label>리그 기록<select value={viewed ?? leagues[0].id} onChange={event => setViewed(event.target.value === leagues[0].id ? undefined : event.target.value)}>
           {leagues.map(item => <option key={item.id} value={item.id}>{item.name ?? startedAt(item.created_at)} · {item.games}판</option>)}</select></label>}

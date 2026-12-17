@@ -203,18 +203,31 @@ def current(rows) -> list:
 
 
 async def history(conn) -> list[dict]:
-    """Every league that has started, newest first."""
+    """Every league that has started, newest first. The next one leads as soon as none is under way."""
     started = sa.func.min(matches.c.created_at)
     rows = await conn.execute(sa.select(matches.c.study_id, started.label("started_at"), sa.func.count().label("games"))
                               .where(matches.c.mode == MODE, matches.c.config["replaces"].astext.is_(None))
                               .group_by(matches.c.study_id))
     found = {row.study_id: {"name": None, "started_at": row.started_at, "games": row.games} for row in rows}
-    for row in await conn.execute(sa.select(leagues).where(leagues.c.started_at.is_not(None))):
+    managed = (await conn.execute(sa.select(leagues).order_by(leagues.c.started_at.desc().nulls_last(),
+                                                             leagues.c.created_at.desc()))).all()
+    drafts = [row for row in managed if row.started_at is None]
+    newest = next((row for row in managed if row.started_at), None)
+    upcoming = drafts[:1] if newest is None or await _over(conn, newest) else []
+    for row in [row for row in managed if row.started_at] + upcoming:
         planned = len(pairings(row.models)) * row.games_per_pair
-        found[row.id] = {"name": row.name, "started_at": row.started_at,
+        found[row.id] = {"name": row.name, "started_at": row.started_at or row.created_at,
                          "games": max(planned, found.get(row.id, {"games": 0})["games"])}
+    first = {row.id for row in upcoming}
+    order = sorted(found.items(), key=lambda entry: (entry[0] in first, entry[1]["started_at"]), reverse=True)
     return [{"id": str(key), "name": item["name"], "created_at": item["started_at"].isoformat(), "games": item["games"]}
-            for key, item in sorted(found.items(), key=lambda entry: entry[1]["started_at"], reverse=True)]
+            for key, item in order]
+
+
+async def _over(conn, league) -> bool:
+    rows = current((await conn.execute(sa.select(matches).where(matches.c.study_id == league.id, matches.c.mode == MODE))).all())
+    return (not remaining(league.models, league.games_per_pair, rows)
+            and not any(row.status in ("queued", "running") for row in rows))
 
 
 async def boards(conn, rows) -> list[dict]:
@@ -284,13 +297,13 @@ async def live_boards(conn) -> list[dict]:
 
 
 async def snapshot(conn, key: UUID | None = None) -> dict | None:
-    """The requested league, or the one that started last."""
+    """The requested league, or the one under way or coming up, or else the last."""
     if key is None:
         started = await history(conn)
         if not started:
             return None
         key = UUID(started[0]["id"])
-    league = (await conn.execute(sa.select(leagues).where(leagues.c.id == key, leagues.c.started_at.is_not(None)))).one_or_none()
+    league = (await conn.execute(sa.select(leagues).where(leagues.c.id == key))).one_or_none()
     every = (await conn.execute(sa.select(matches).where(matches.c.study_id == key, matches.c.mode == MODE)
                                 .order_by(matches.c.study_index))).all()
     rows = current(every)
@@ -307,7 +320,7 @@ async def snapshot(conn, key: UUID | None = None) -> dict | None:
         **MATCH_SETTINGS, "benchmark": league.benchmark,
         "time_control": MATCH_SETTINGS["time_control"] if league.benchmark == "timed" else None}
     return {"id": str(key), "name": league.name if league else None, "status": league.status if league else None,
-            "created_at": (league.started_at if league else rows[0].created_at).isoformat(), "settings": settings,
+            "created_at": (league.started_at or league.created_at if league else rows[0].created_at).isoformat(), "settings": settings,
             "starts_on": league.starts_on.isoformat() if league else None,
             "ends_on": league.ends_on.isoformat() if league else None,
             "starts_at": f"{league.starts_at:%H:%M}" if league else None,
