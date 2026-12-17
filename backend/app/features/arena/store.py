@@ -8,6 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.db.base import Base
 from app.shared.services import opening_db
 
+STUDY_MODES = ("paired", "position")
+
 matches = sa.Table(
     "arena_matches", Base.metadata,
     sa.Column("id", sa.Uuid, primary_key=True),
@@ -80,8 +82,9 @@ def envelope(row):
 
 
 async def snapshots(conn: AsyncConnection, key: UUID, *, study=False) -> tuple[str | None, list[dict]]:
-    column = matches.c.study_id if study else matches.c.id
-    rows = (await conn.execute(sa.select(matches).where(column == key).order_by(matches.c.study_index))).all()
+    condition = (sa.and_(matches.c.study_id == key, matches.c.mode.in_(STUDY_MODES))
+                 if study else matches.c.id == key)
+    rows = (await conn.execute(sa.select(matches).where(condition).order_by(matches.c.study_index))).all()
     if not rows:
         return None, []
     games = {r.id: {**r.config, "id": str(r.id), "status": r.status, "events": []} for r in rows}
