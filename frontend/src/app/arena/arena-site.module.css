@@ -155,10 +155,10 @@
 @media (max-width: 660px) {
   :global(html):has(.shell), .shell { --arena-nav-height: 88px; }
   .navInner { gap: 12px; }
-  .nav { flex: 1; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0 6px; justify-items: center; }
+  .nav { flex: 1; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 0 3px; justify-items: center; }
   .nav a, .login { font-size: clamp(11px, 3vw, 13px); }
-  .nav a { grid-column: span 2; min-height: 36px; }
-  .nav a:nth-last-child(-n+2) { grid-column: span 3; }
+  .nav a { grid-column: span 3; min-height: 36px; }
+  .nav a:nth-last-child(-n+3) { grid-column: span 4; }
   .nav a::after { bottom: 2px; }
   .sectionHeading { align-items: start; }
   .sectionHeading small { font-size: 10px; }
@@ -166,7 +166,7 @@
   .rankSlot small { font-size: 11px; }
   .footerInner > div:last-child { gap: 12px; }
 }
-@media (max-width: 360px) { .navInner { gap: 8px; } .nav { gap: 0 4px; } }
+@media (max-width: 360px) { .navInner { gap: 8px; } .nav { gap: 0 2px; } }
 @media (prefers-reduced-motion: reduce) {
   :global(html):has(.shell[data-arena-home="true"]) { scroll-snap-type: none; scroll-behavior: auto; }
   .constellationPart, .spotlight, .wordmark, .scrollHint span { animation: none; }

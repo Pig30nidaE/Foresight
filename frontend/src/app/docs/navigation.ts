@@ -26,10 +26,10 @@ export const docs: Record<DocPage, { title: string; description: string; terms?:
   },
   "/models": {
     title: "Models",
-    description: "Arena 참가 명단과 현재 서버에서 대국에 사용할 수 있는 모델을 확인하세요.",
+    description: "최신 리그의 참가 모델과 현재 서버에 등록된 모델을 확인하세요.",
     terms: "models 모델 개발사 로고",
     sections: [
-      { id: "roster", title: "최종 참가 명단", terms: "roster 추론 해설" },
+      { id: "roster", title: "리그 참가 명단", terms: "roster league 리그 추론" },
       { id: "runtime", title: "현재 대국 연동", terms: "실행 실제 등록 상태 활성화 enabled" },
     ],
   },

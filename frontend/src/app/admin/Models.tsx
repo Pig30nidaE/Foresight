@@ -165,7 +165,7 @@ function Registration({ providers, initialProvider, onClose, onRegistered }: { p
           <ExternalLink href={provider.docs_url} newTab>공식 문서</ExternalLink>
         </div>}
         {provider?.id === "baze" && <p className={styles.muted}>BAZE 목록의 모델은 BAZE 키만 사용합니다.</p>}
-        {provider?.id === "vertex" && <p className={styles.muted}>서버에 <code>VERTEX_AI_API_KEY</code>와 <code>GOOGLE_CLOUD_PROJECT</code>를 설정하세요. 모델 ID는 Vertex AI의 Gemini 텍스트 모델 문서에서 확인할 수 있습니다.</p>}
+        {provider?.id === "vertex" && <p className={styles.muted}>Gemini 모델은 서버에 <code>VERTEX_AI_API_KEY</code>와 <code>GOOGLE_CLOUD_PROJECT</code>를, Grok·Mistral 모델은 <code>VERTEX_PROJECT_ID</code>와 Google 로그인을 설정하세요. 모델 ID는 Vertex AI의 Gemini 텍스트 모델 문서에서 확인할 수 있습니다.</p>}
         {choose ? <label className={styles.formField}>API 모델<select required value={form.api_model_id} onChange={event => setForm({ ...form, api_model_id: event.target.value })}>
           <option value="">모델 선택</option>{candidates?.map(id => <option key={id} value={id}>{id}</option>)}
         </select></label> : <label className={styles.formField}>API 모델 ID<input required maxLength={100} value={form.api_model_id} onChange={event => setForm({ ...form, api_model_id: event.target.value })} /></label>}

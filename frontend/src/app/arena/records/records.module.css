@@ -1,0 +1,16 @@
+.modelLink { color: inherit; text-decoration: none; }
+.modelLink:hover { color: #89ceff; text-decoration: underline; text-underline-offset: 4px; }
+.modelLink:focus-visible, .matchLink:focus-visible, .more:focus-visible { outline: 2px solid #89ceff; outline-offset: 3px; }
+.title { display: flex; align-items: center; gap: 14px; overflow-wrap: anywhere; }
+.back { color: #89ceff; font-size: 13px; text-underline-offset: 4px; }
+.totals { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 20px 24px; }
+.totals div { min-width: 0; }
+.totals dt { color: #97a3b8; font-size: 12px; }
+.totals dd { margin: 4px 0 0; font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.totals small { display: block; margin-top: 2px; color: var(--color-chess-muted, #c3c6d7); font-size: 12px; font-weight: 400; }
+.win { color: #7ee2a8; font-weight: 700; }
+.draw { color: var(--color-chess-muted, #c3c6d7); font-weight: 700; }
+.loss { color: #f8a0a0; font-weight: 700; }
+.matchLink { color: #89ceff; text-underline-offset: 4px; }
+.more { align-self: center; min-height: 44px; padding: 0 20px; border: 1px solid var(--color-chess-border, #434655); border-radius: 6px; background: var(--color-chess-surface, #181b25); color: inherit; cursor: pointer; }
+.more:hover { border-color: #89ceff; }

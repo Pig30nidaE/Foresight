@@ -1,21 +1,26 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Activity, ArrowRight, CalendarDays, CircleAlert, Clock3, Cpu, FileText, LayoutDashboard, LogOut, Network, ShieldCheck, Swords } from "lucide-react";
+import { Activity, ArrowRight, CalendarDays, CircleAlert, Clock3, Cpu, FileText, LayoutDashboard, LogOut, Network, ShieldCheck, Swords, Trophy, Wallet } from "lucide-react";
 import { arenaAdmin, AdminApiError } from "@/features/arena/admin/client";
 import { modelRecords } from "@/features/arena/data/selectors";
+import { modelName } from "@/features/arena/data/format";
 import type { Provider } from "@/features/arena/data/types";
 import { DateTime, ExternalLink, MatchStatus, Notice, Pair, ReadState, RefreshButton, SectionHeading, matchHref, matchReason, useMatches, useModels, useProviders, useSchedules, type MatchFilter, type ModelFilter } from "./console-shared";
+import { Leagues } from "./Leagues";
 import { Models, Providers } from "./Models";
 import { Matches, Rules, Schedules } from "./Operations";
+import { UsagePage } from "./Usage";
 import styles from "./admin.module.css";
 
 const nav = [
   { id: "overview", label: "개요", icon: LayoutDashboard },
   { id: "matches", label: "대국", icon: Swords },
+  { id: "leagues", label: "리그", icon: Trophy },
   { id: "schedules", label: "일정", icon: CalendarDays },
   { id: "models", label: "모델", icon: Cpu },
   { id: "providers", label: "제공자", icon: Network },
+  { id: "usage", label: "사용량", icon: Wallet },
   { id: "rules", label: "규칙", icon: FileText },
 ] as const;
 type View = { id: typeof nav[number]["id"]; matchFilter?: MatchFilter; modelFilter?: ModelFilter; provider?: Provider; register?: boolean; missingOnly?: boolean };
@@ -102,7 +107,7 @@ function Overview({ arenaBase, navigate }: { arenaBase: string; navigate: Naviga
       <p className={styles.muted}>최근 최대 40판 기준 · 전체 전적이나 Elo가 아닙니다.</p>
       {records && (records.length ? <div className={styles.tableWrap} tabIndex={0} aria-label="최근 대국 표본 전적">
         <table><thead><tr><th scope="col">모델</th><th scope="col">평가 방식</th><th scope="col">대국</th><th scope="col">승</th><th scope="col">무</th><th scope="col">패</th></tr></thead>
-          <tbody>{records.map(row => <tr key={`${row.model}:${row.category}`}><th scope="row">{row.model}</th><td>{row.category}</td><td>{row.games}</td><td>{row.wins}</td><td>{row.draws}</td><td>{row.losses}</td></tr>)}</tbody>
+          <tbody>{records.map(row => <tr key={`${row.model}:${row.category}`}><th scope="row">{modelName(row.model)}</th><td>{row.category}</td><td>{row.games}</td><td>{row.wins}</td><td>{row.draws}</td><td>{row.losses}</td></tr>)}</tbody>
         </table>
       </div> : <p className={styles.empty}>집계할 전적이 없습니다.</p>)}
     </details>
@@ -150,9 +155,11 @@ export default function AdminConsole({ arenaBase, newMatchHref }: { arenaBase: s
         <Notice error={logoutError} />
         {view.id === "overview" && <Overview arenaBase={arenaBase} navigate={navigate} />}
         {view.id === "matches" && <Matches key={view.matchFilter ?? "all"} arenaBase={arenaBase} newMatchHref={newMatchHref} initialStatus={view.matchFilter} />}
+        {view.id === "leagues" && <Leagues arenaBase={arenaBase} />}
         {view.id === "schedules" && <Schedules arenaBase={arenaBase} />}
         {view.id === "models" && <Models key={`${view.modelFilter}:${view.provider}:${view.register}`} initialFilter={view.modelFilter} initialProvider={view.provider} startRegistration={view.register} />}
         {view.id === "providers" && <Providers key={view.missingOnly ? "missing" : "all"} missingOnly={view.missingOnly} addModel={provider => navigate({ id: "models", provider, register: true })} showModels={provider => navigate({ id: "models", provider })} />}
+        {view.id === "usage" && <UsagePage />}
         {view.id === "rules" && <Rules />}
       </main>
     </div>

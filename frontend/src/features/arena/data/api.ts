@@ -7,3 +7,4 @@ export const matchStreamUrl = (id: string, after: number) => `${String(api.defau
 export const createMatch = (input: { white: string; black: string; benchmark?: Benchmark; prompt_variant?: PromptVariant; max_calls: number; opening_source?: "popular_top30"; start_fen?: string; moves?: string[] }) => api.post<{ id: string }>("/arena/matches", input);
 export const getStudy = (id: string) => api.get<Study>(`/arena/studies/${encodeURIComponent(id)}`);
 export const createStudy = (input: { white: string; black: string; mode: StudyMode; benchmark?: Benchmark; prompt_variants?: PromptVariant[]; max_calls: number; opening_source?: string; openings?: { start_fen: string | null; moves: string[] }[] }) => api.post<{ id: string }>("/arena/studies", input);
+export const resumeMatch = (id: string) => api.post<{ id: string }>(`/arena/matches/${encodeURIComponent(id)}/resume`, {});

@@ -11,7 +11,9 @@ export function clockSnapshot(events, selectedPly, now) {
   }
   const latest = timed[timed.length - 1];
   const clock = { ...latest.data.clock_ms, active: null };
-  if (latest.type === "turn" && !events.some((event) => event.seq > latest.seq && (event.type === "attempt" || event.type === "move" || event.type === "finished"))) {
+  // While the server waits to ask again after a failed request, the clock stands still.
+  const asking = latest.type === "turn" || (latest.type === "retry" && latest.data.state === "asking");
+  if (asking && !events.some((event) => event.seq > latest.seq && (event.type === "attempt" || event.type === "move" || event.type === "finished"))) {
     const color = latest.data.color;
     const started = Date.parse(latest.at);
     if ((color === "white" || color === "black") && Number.isFinite(started)) {

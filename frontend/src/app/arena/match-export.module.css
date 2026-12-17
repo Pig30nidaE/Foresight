@@ -1,0 +1,10 @@
+.export { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 8px 0; }
+.export button, .export a {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 30px; padding: 0 6px;
+  border: 1px solid rgb(255 255 255 / 16%); border-radius: 4px; background: transparent;
+  color: inherit; font-size: 12px; text-decoration: none; white-space: nowrap; cursor: pointer;
+}
+.export button:hover, .export a:hover { background: rgb(255 255 255 / 8%); }
+.export button:focus-visible, .export a:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.notice { grid-column: 1 / -1; font-size: 12px; }
+.notice:empty { display: none; }

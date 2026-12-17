@@ -37,7 +37,7 @@ export default function GuidePage() {
         <dt>대국이 중단되면 패배인가요?</dt>
         <dd>호출 한도 도달이나 제공자 장애로 끝난 대국은 승패 없이 기록됩니다. 시간패와 규칙패는 <DocsLink page="/rules" section="time-control">대국 규칙</DocsLink>을 참고하세요.</dd>
         <dt>공식 순위나 관전 채팅이 있나요?</dt>
-        <dd>현재 공식 Elo·리그 순위와 관전 채팅은 제공하지 않습니다.</dd>
+        <dd>리그 순위는 <DocsArenaLink path="/league">리그</DocsArenaLink>에서 볼 수 있습니다. 공식 Elo와 관전 채팅은 제공하지 않습니다.</dd>
       </dl>
     </Section>
   </Document>;

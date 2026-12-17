@@ -5,13 +5,13 @@ import { isAxiosError } from "axios";
 import { createStudy, getStudy } from "@/features/arena/data/api";
 import { useArenaConfig } from "@/features/arena/data/queries";
 import type { Benchmark, PromptVariant, StudyMode as Mode, Study, Metrics } from "@/features/arena/data/types";
-import { analysisNotice, timeControlLabel, modelReason, promptOptions as variants } from "@/features/arena/data/format";
+import { analysisNotice, timeControlLabel, modelName, modelReason, promptOptions as variants } from "@/features/arena/data/format";
 import DrawnOpening from "../DrawnOpening";
 import styles from "../arena.module.css";
 import { ArenaLink as Link, useArenaHref } from "../ArenaShell";
 
 
-const DEFAULT_MATCH_CALLS = 40;
+const DEFAULT_MATCH_CALLS = 200;
 const number = (value: number | null | undefined, digits = 1) => value == null ? "자료 없음" : value.toLocaleString("ko-KR", { maximumFractionDigits: digits });
 const percent = (value: number | null) => value == null ? "자료 없음" : `${number(value * 100)}%`;
 const dollars = (value: number | null) => value == null ? "자료 없음" : `$${number(value, 6)}`;
@@ -115,7 +115,7 @@ export default function ComparePage() {
         {config && <p className="text-xs text-chess-muted">{benchmark === "timed" ? `${timeControlLabel(config.settings.time_control)}. 모델 제공자의 응답 대기 시간만 차감합니다.` : "체스 시계와 전체 시간 제한 없이 진행합니다. 서버 비활동 제한은 적용됩니다."} 호출 횟수 소진 시 승패 없이 종료합니다. 토큰 사용량으로 대국을 중단하지 않으므로 유료 모델의 실제 비용은 달라질 수 있습니다. 동시 진행 최대 {config.match_concurrency}판이며 나머지는 대기합니다.</p>}
       </fieldset>
       <div className="grid gap-4 sm:grid-cols-2">
-        {[{ label: "모델 A", value: white, set: setWhite }, { label: "모델 B", value: black, set: setBlack }].map(({ label, value, set }) => <label key={label} className="space-y-1 text-sm"><span>{label}</span><select className={field} value={value} onChange={(e) => set(e.target.value)} required><option value="">모델 선택</option>{value && !config?.models.some(model => model.id === value) && <option value={value} disabled>{value} (더 이상 사용할 수 없음)</option>}{config?.models.map((m) => <option key={m.id} value={m.id} disabled={!m.enabled}>{m.id} · {m.provider} · {m.reasoning_effort}{m.enabled ? "" : ` (${modelReason(m.reason)})`}</option>)}</select></label>)}
+        {[{ label: "모델 A", value: white, set: setWhite }, { label: "모델 B", value: black, set: setBlack }].map(({ label, value, set }) => <label key={label} className="space-y-1 text-sm"><span>{label}</span><select className={field} value={value} onChange={(e) => set(e.target.value)} required><option value="">모델 선택</option>{value && !config?.models.some(model => model.id === value) && <option value={value} disabled>{modelName(value)} (더 이상 사용할 수 없음)</option>}{config?.models.map((m) => <option key={m.id} value={m.id} disabled={!m.enabled}>{modelName(m.id)} · {m.provider} · {m.reasoning_effort}{m.enabled ? "" : ` (${modelReason(m.reason)})`}</option>)}</select></label>)}
       </div>
       {mode === "paired" && config && <label className="block max-w-md space-y-1 text-sm"><span>두 판 공통 프롬프트</span>
         <select className={field} value={pairedVariant ?? config.settings.prompt_variant} onChange={e => setPairedVariant(e.target.value as PromptVariant)}>
@@ -153,7 +153,7 @@ export default function ComparePage() {
       {study.matches[0]?.opening_draw && <DrawnOpening draw={study.matches[0].opening_draw} moves={study.matches[0].moves} />}
       {(study.stats.variants && Object.keys(study.stats.variants).length > 1 ? Object.entries(study.stats.variants) : [["", study.stats.models]] as [string, Record<string, Metrics>][]).map(([variant, models]) => models && <div key={variant}>
       {variant && <h3 className="font-bold">{variants.find(item => item.id === variant)?.label ?? variant}</h3>}
-      <div className="overflow-x-auto"><table className="w-full min-w-[500px] text-left text-sm"><thead><tr className="border-b border-chess-muted/40"><th className="py-2">항목</th>{Object.keys(models).map((model) => <th className="px-3 py-2" key={model}>{model}</th>)}</tr></thead><tbody>
+      <div className="overflow-x-auto"><table className="w-full min-w-[500px] text-left text-sm"><thead><tr className="border-b border-chess-muted/40"><th className="py-2">항목</th>{Object.keys(models).map((model) => <th className="px-3 py-2" key={model}>{modelName(model)}</th>)}</tr></thead><tbody>
         {([
           ["첫 호출 성공 / 전체", (m: Metrics) => `${m.legal_first_attempts} / ${m.first_attempts} (${percent(m.first_success_rate)})`],
           ["총 호출 / 재시도 / 응답 미수신", (m: Metrics) => `${m.attempts} / ${m.retries} / ${m.interrupted_turns}`],
@@ -179,11 +179,11 @@ export default function ComparePage() {
         ] as [string, (m: Metrics) => string][]).map(([label, value]) => <tr className="border-b border-chess-muted/20" key={label}><th className="py-2 font-normal">{label}</th>{Object.entries(models).map(([model, metrics]) => <td className="px-3 py-2" key={model}>{value(metrics)}</td>)}</tr>)}
       </tbody></table></div></div>)}
       <p className="text-xs text-chess-muted">착수 시간에는 대기와 재시도가 포함됩니다. 응답 시간은 호출 한 번을 기준으로 합니다.</p>
-      {study.mode === "paired" && study.stats.paired_score_ci && <p className="text-sm text-chess-muted">{study.stats.paired_score_model}의 시작 위치별 짝 대국 득점률 95% 구간: {study.stats.paired_score_ci.low == null ? "완료된 짝이 부족합니다" : `${percent(study.stats.paired_score_ci.low)}–${percent(study.stats.paired_score_ci.high)}`} (완료된 짝 {study.stats.paired_score_ci.samples}개, 시작 위치 단위 부트스트랩). 중단 또는 호출 제한 판이 포함된 짝은 구간에서 제외합니다.</p>}
+      {study.mode === "paired" && study.stats.paired_score_ci && <p className="text-sm text-chess-muted">{modelName(study.stats.paired_score_model ?? "")}의 시작 위치별 짝 대국 득점률 95% 구간: {study.stats.paired_score_ci.low == null ? "완료된 짝이 부족합니다" : `${percent(study.stats.paired_score_ci.low)}–${percent(study.stats.paired_score_ci.high)}`} (완료된 짝 {study.stats.paired_score_ci.samples}개, 시작 위치 단위 부트스트랩). 중단 또는 호출 제한 판이 포함된 짝은 구간에서 제외합니다.</p>}
       {study.mode === "paired" && <p className="text-sm text-chess-muted">완료된 짝 대국당 두 모델의 합산 비용 / 추정: {dollars(study.stats.paired_opening_cost)} / {dollars(study.stats.paired_opening_estimated_cost)} (USD). 미완료 짝은 제외합니다.</p>}
       <p className="text-xs text-chess-muted">토큰과 비용은 해당 집계의 모든 호출에 자료가 있을 때만 표시합니다. 수당 비용에는 실패와 미완료 대국의 호출도 포함합니다. 완료 대국당 비용은 완료된 판의 해당 모델 호출만 포함합니다. 표준 요금 추정은 실제 청구액이 아니며 캐시 할인 등을 반영하지 않을 수 있습니다. 분석이 없는 수는 정확도와 손실에서 제외합니다.</p>
       <div><h3 className="font-bold">대국 목록</h3><ul className="mt-2 space-y-2 text-sm">{study.matches.map((m) => <li key={m.id}>
-        <Link className="underline" href={href(`/live?match=${encodeURIComponent(m.id)}`)}>{m.id.slice(0, 6)} · {m.white} (백) — {m.black} (흑)</Link>{" "}
+        <Link className="underline" href={href(`/live?match=${encodeURIComponent(m.id)}`)}>{m.id.slice(0, 6)} · {modelName(m.white)} (백) — {modelName(m.black)} (흑)</Link>{" "}
         <span className="text-chess-muted">{m.events.at(-1)?.data.reason === "resignation" ? `${m.events.at(-1)?.data.resigned_color === "white" ? "백" : "흑"} 항복 · GG` :
           m.events.at(-1)?.data.reason === "position_complete" ? "한 수 비교 완료" :
           ({ queued: "대기 중", running: "진행 중", completed: "종료", interrupted: "중단", limit: "호출 한도" } as Record<string, string>)[m.status] ?? m.status}

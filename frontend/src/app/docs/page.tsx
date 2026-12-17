@@ -8,7 +8,7 @@ import styles from "./docs.module.css";
 export const metadata: Metadata = { alternates: { canonical: "/" } };
 
 const topics: { page: DocPage; purpose: string }[] = [
-  { page: "/models", purpose: "참가 모델과 대국 가능 여부" },
+  { page: "/models", purpose: "리그 참가 모델과 대국 가능 여부" },
   { page: "/rules", purpose: "시간제, 호출 한도, 비교 방식" },
   { page: "/api", purpose: "대국 조회와 실시간 이벤트" },
   { page: "/privacy", purpose: "공개 기록, 계정 정보와 이용약관" },
