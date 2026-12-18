@@ -9,6 +9,7 @@ import app.api.routes.games as games_route
 import app.api.routes.stats as stats_route
 from app.api.routes.stats import router as stats_router
 from app.features.dashboard.services.tactical_jobs import TacticalJobStore
+from app.models.schemas import GameSummary
 
 
 @pytest.fixture()
@@ -125,71 +126,44 @@ async def test_tactical_error_does_not_echo_private_details_in_progress(app, mon
     assert "private provider" not in failure.text + progress.text
 
 
-@pytest.mark.anyio
-async def test_first_moves_accepts_list_rows(app, monkeypatch):
-    async def fake_get_recent_games(*args, **kwargs):
-        return [{"dummy": True}]
-
-    rows = [
-        {"time_class": "bullet", "white": "any_hogs", "black": "opponent"},
-        {"time_class": "bullet", "white": "other", "black": "any_hogs"},
-    ]
-
-    monkeypatch.setattr(games_route.chessdotcom_svc, "get_recent_games", fake_get_recent_games)
-    monkeypatch.setattr(stats_route.analysis_svc, "build_dataframe", lambda games: rows)
-    monkeypatch.setattr(
-        stats_route.analysis_svc,
-        "get_first_move_stats",
-        lambda built_rows, username: {
-            "white": [{"eco": "e4", "games": 1}],
-            "black": [{"eco": "c5", "games": 1}],
-            "total_games": len(built_rows),
-            "username": username,
-        },
+def sample_game(i, *, black=False, opening="Sicilian: Open"):
+    return GameSummary(
+        game_id=str(i), platform="chess.com", time_class="bullet", opening_eco="B20", opening_name=opening,
+        white="opponent" if black else "Any_Hogs", black="any_hogs" if black else "opponent",
+        pgn="1. e4 (1. d4 d5) c5 *", result="loss" if i % 2 else "win", url=f"https://game.test/{i}",
     )
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
-        resp = await client.get(
-            "/api/v1/stats/first-moves/chess.com/any_hogs",
-            params={"time_class": "bullet", "max_games": 100},
-        )
 
+@pytest.mark.anyio
+async def test_first_moves_use_each_players_mainline_reply(app, monkeypatch):
+    async def games(*args, **kwargs):
+        return [sample_game(i, black=i >= 5) for i in range(12)]
+
+    monkeypatch.setattr(games_route.chessdotcom_svc, "get_recent_games", games)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        resp = await client.get("/api/v1/stats/first-moves/chess.com/any_hogs?time_class=bullet")
     assert resp.status_code == 200
     data = resp.json()
-    assert data["total_games"] == 2
-    assert data["username"] == "any_hogs"
+    assert data["total_games"] == 12
+    assert [(row["eco"], row["games"], row["wins"]) for row in data["white"]] == [("e4", 5, 3)]
+    assert [(row["eco"], row["games"], row["wins"]) for row in data["black"]] == [("c5", 7, 3)]
 
 
 @pytest.mark.anyio
-async def test_opening_tree_side_filter_with_list_rows(app, monkeypatch):
-    async def fake_get_recent_games(*args, **kwargs):
-        return [{"dummy": True}]
+async def test_opening_tree_bounds_links_but_counts_every_matching_game(app, monkeypatch):
+    async def games(*args, **kwargs):
+        return [sample_game(i) for i in range(24)] + [sample_game(24, opening="Sicilian: Closed"),
+                                                      sample_game(25, black=True)]
 
-    rows = [
-        {"white": "any_hogs", "black": "opponent", "opening_eco": "B20", "opening_name": "Sicilian"},
-        {"white": "Any_Hogs", "black": "opponent2", "opening_eco": "C20", "opening_name": "King's Pawn"},
-        {"white": "other", "black": "any_hogs", "opening_eco": "D00", "opening_name": "Queen's Pawn"},
-    ]
-
-    captured = {}
-
-    def fake_get_opening_tree(filtered_rows, depth):
-        captured["rows"] = filtered_rows
-        captured["depth"] = depth
-        return [{"games": len(filtered_rows)}]
-
-    monkeypatch.setattr(games_route.chessdotcom_svc, "get_recent_games", fake_get_recent_games)
-    monkeypatch.setattr(stats_route.analysis_svc, "build_dataframe", lambda games: rows)
-    monkeypatch.setattr(stats_route.analysis_svc, "get_opening_tree", fake_get_opening_tree)
-
+    monkeypatch.setattr(games_route.chessdotcom_svc, "get_recent_games", games)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
-        resp = await client.get(
-            "/api/v1/stats/opening-tree/chess.com/any_hogs",
-            params={"time_class": "bullet", "max_games": 100, "side": "white", "depth": 3},
-        )
-
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data[0]["games"] == 2
-    assert captured["depth"] == 3
-    assert all(r["white"].lower() == "any_hogs" for r in captured["rows"])
+        path = "/api/v1/stats/opening-tree/chess.com/any_hogs?time_class=bullet"
+        parent, = (await client.get(path + "&side=white")).json()
+        other, = (await client.get(path + "&side=black")).json()
+    assert (parent["name"], parent["games"], parent["wins"], parent["win_rate"]) == ("Sicilian", 25, 13, 52)
+    first, second = parent["children"]
+    assert (first["games"], second["games"]) == (24, 1)
+    assert [row["url"] for row in parent["top_games"]] == [f"https://game.test/{i}" for i in range(20)]
+    assert first["top_games"] == parent["top_games"]
+    assert second["top_games"][0]["url"].endswith("/24")
+    assert (other["games"], other["losses"]) == (1, 1)

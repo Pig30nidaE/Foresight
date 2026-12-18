@@ -326,6 +326,30 @@ async def test_invalid_archive_fails_across_analysis_routes_and_can_be_retried(r
             assert (await client.get(f"/{endpoint}/chess.com/Abe")).status_code == status
 
 
+@pytest.mark.anyio
+async def test_analysis_keeps_all_speeds_and_last_twenty_results_in_order(records):
+    def provider(request):
+        rows = [
+            {
+                "id": str(i), "speed": "bullet" if i % 2 else "blitz",
+                "createdAt": 1724301110000 + (i // 2) * 1000, "winner": "white" if i % 2 else "black",
+                "players": {"white": {"user": {"id": "bea", "name": "Bea"}}, "black": {}},
+            }
+            for i in range(24, -1, -1)
+        ]
+        return Response(200, text="".join(json.dumps(row) + "\n" for row in rows))
+
+    async with records(provider) as client:
+        summary = (await client.get("/analysis/performance/lichess/bea?time_class=all")).json()
+        opponent = (await client.get("/analysis/opponent/lichess/bea?time_class=all")).json()
+    assert (summary["total_games"], summary["wins"], summary["losses"]) == (25, 12, 13)
+    assert opponent["frequent_openings"] == summary["top_openings"]
+    trend = opponent["result_trend"]
+    assert len(trend) == 20
+    assert [row["played_at"] for row in trend] == sorted(row["played_at"] for row in trend)
+    assert [row["win"] for row in trend[:3]] == [0, 1, 0]
+
+
 def test_mixed_fractional_and_whole_seconds_in_provider_clocks():
     parsed = parse_pgn('1. e4 {[%clk 0:01:00]} e5 {[%clk 0:00:30]} 2. Nf3 {[%clk 0:00:29.82]} *', pressure_threshold=30)
     assert parsed and parsed.white_time_pressure_moves == 1 and parsed.black_time_pressure_moves == 0

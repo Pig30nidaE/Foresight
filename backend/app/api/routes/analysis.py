@@ -35,7 +35,7 @@ async def get_opening_stats(
     오프닝별 통계 상위 N개
     """
     games = await load_games(platform, username, time_class, max_games, None, None)
-    return analysis_svc.get_opening_stats(analysis_svc.build_rows(games), top_n)
+    return analysis_svc.get_opening_stats(games, top_n)
 
 
 @router.get("/opponent/{platform}/{username}")
@@ -50,16 +50,15 @@ async def get_opponent_analysis(
     - 상대의 자주 쓰는 오프닝, 약점 분석
     """
     games = await load_games(platform, username, time_class, max_games, None, None)
-    rows = analysis_svc.build_rows(games)
-    total = len(rows)
-    wins = sum(r["result"] == "win" for r in rows)
-    losses = sum(r["result"] == "loss" for r in rows)
+    total = len(games)
+    wins = sum(game.result == "win" for game in games)
+    losses = sum(game.result == "loss" for game in games)
     return {
         "username": username,
         "platform": platform,
         "total_games_analyzed": total,
         "win_rate": round(wins / total * 100, 1) if total else 0,
         "loss_rate": round(losses / total * 100, 1) if total else 0,
-        "frequent_openings": analysis_svc.get_opening_stats(rows, top_n=10),
-        "result_trend": analysis_svc.get_result_trend(rows)[-20:],
+        "frequent_openings": analysis_svc.get_opening_stats(games, top_n=10),
+        "result_trend": analysis_svc.get_result_trend(games),
     }

@@ -92,31 +92,8 @@ async def get_first_move_stats(
     since_ms / until_ms (Unix ms) 로 기간 필터 가능.
     """
     try:
-        logger.info(f"[First Moves] {platform}:{username} (timeClass={time_class})")
         games = await load_games(platform, username, time_class, max_games, since_ms, until_ms)
-
-        logger.info(f"  → API returned {len(games)} games")
-        
-        # Note: games는 이미 get_recent_games() 에서 time_class로 필터됨
-        # → AnalysisService는 pandas 대신 row(dict) 리스트를 반환
-        rows = analysis_svc.build_dataframe(games)
-        cols = sorted(rows[0].keys()) if rows else "EMPTY"
-        logger.info(f"  → Rows: {len(rows)} rows, columns={cols}")
-
-        if rows:
-            tc_dist: dict[str, int] = {}
-            for row in rows:
-                tc = row.get("time_class")
-                if not tc:
-                    continue
-                tc_dist[str(tc)] = tc_dist.get(str(tc), 0) + 1
-            logger.info(
-                f"  → time_class distribution: {tc_dist if tc_dist else 'NO time_class FIELD'}"
-            )
-
-        result = analysis_svc.get_first_move_stats(rows, username.lower())
-        logger.info(f"  → Result: white={len(result['white'])}, black={len(result['black'])}, total_games={result.get('total_games', 'N/A')}")
-        return result
+        return await asyncio.to_thread(analysis_svc.get_first_move_stats, games, username.lower())
     except HTTPException:
         raise
     except Exception as e:
@@ -142,23 +119,11 @@ async def get_opening_tree(
     try:
         games = await load_games(platform, username, time_class, max_games, since_ms, until_ms)
 
-        # Note: games는 이미 get_recent_games() 에서 time_class로 필터됨
-        rows = analysis_svc.build_dataframe(games)
-        if rows and side:
-            side_lower = side.lower()
-            user_lower = username.lower()
-            if side_lower == "white":
-                rows = [
-                    r for r in rows
-                    if isinstance(r.get("white"), str) and r["white"].lower() == user_lower
-                ]
-            elif side_lower == "black":
-                rows = [
-                    r for r in rows
-                    if isinstance(r.get("black"), str) and r["black"].lower() == user_lower
-                ]
-
-        return analysis_svc.get_opening_tree(rows, depth)
+        color = (side or "").lower()
+        if color in {"white", "black"}:
+            player = username.lower()
+            games = [game for game in games if getattr(game, color).lower() == player]
+        return analysis_svc.get_opening_tree(games)
     except HTTPException:
         raise
     except Exception as exc:
@@ -181,9 +146,7 @@ async def get_best_worst_openings(
     try:
         games = await load_games(platform, username, time_class, max_games, since_ms, until_ms)
 
-        # Note: games는 이미 get_recent_games() 에서 time_class로 필터됨
-        df = analysis_svc.build_dataframe(games)
-        return analysis_svc.get_best_worst_openings(df, min_games)
+        return analysis_svc.get_best_worst_openings(games, min_games)
     except HTTPException:
         raise
     except Exception as exc:
