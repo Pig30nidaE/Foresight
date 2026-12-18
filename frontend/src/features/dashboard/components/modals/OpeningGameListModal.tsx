@@ -1,25 +1,15 @@
 "use client";
 
-import { useEffect } from "react";
-import { createPortal } from "react-dom";
+import { providerGameHref } from "../../providerGame";
+import OpeningDialog from "./OpeningDialog";
 import type { OpeningGame, OpeningTreeNode } from "@/features/dashboard/types";
 import { useTranslation } from "@/shared/lib/i18n";
-import { useBodyScrollLock } from "@/shared/lib/useBodyScrollLock";
 import { X } from "lucide-react";
 import { InterpolatedText } from "@/shared/components/ui/FormattedText";
 
 interface Props {
-  node: OpeningTreeNode | null;
+  node: OpeningTreeNode;
   onClose: () => void;
-}
-
-// Chess.com 게임 URL → 분석 URL 변환
-function toAnalysisUrl(url: string): string {
-  if (!url) return url;
-  const cdotcom = url.match(/^(https?:\/\/(?:www\.)?chess\.com)\/game\/(live|daily)\/(\w+)/);
-  if (cdotcom) return `${cdotcom[1]}/analysis/game/${cdotcom[2]}/${cdotcom[3]}/analysis`;
-  if (/lichess\.org\/[A-Za-z0-9]+(?:\?|#|$)/.test(url)) return url.replace(/(\?.*)?$/, "#analysis");
-  return url;
 }
 
 const results = {
@@ -28,13 +18,13 @@ const results = {
   draw: { dot: "bg-chess-muted", cls: "bg-chess-border/30 text-chess-muted border-chess-muted/30" },
 };
 
-function GameRow({ game, rank }: { game: OpeningGame; rank: number }) {
+function GameRow({ game, href, rank }: { game: OpeningGame; href: string; rank: number }) {
   const { t, language } = useTranslation();
   const { dot, cls } = results[game.result];
 
   return (
     <a
-      href={toAnalysisUrl(game.url)}
+      href={href}
       target="_blank"
       rel="noopener noreferrer"
       className="group flex items-center gap-3 rounded-xl border border-chess-border bg-chess-surface/60
@@ -63,34 +53,21 @@ function GameRow({ game, rank }: { game: OpeningGame; rank: number }) {
 
 export default function OpeningGameListModal({ node, onClose }: Props) {
   const { t } = useTranslation();
-  useBodyScrollLock(!!node);
-
-  useEffect(() => {
-    if (!node) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [onClose, node]);
-
-  if (!node) return null;
-
-  const games = node.top_games ?? [];
+  const games = [];
+  for (const game of node.top_games ?? []) {
+    const href = providerGameHref(game.url, true);
+    if (href) games.push(<GameRow key={href} game={game} href={href} rank={games.length + 1} />);
+  }
   const total = node.games;
   const winRate = node.win_rate;
   const winRateColor =
     winRate >= 50 ? "text-chess-win" : "text-chess-loss";
 
-  const modal = (
-    <div
-      className="fixed inset-0 z-[9999] flex items-center justify-center p-4 overflow-hidden overscroll-none bg-black/50 backdrop-blur-sm"
-      onClick={onClose}
-    >
+  return (
+    <OpeningDialog title={node.name} onClose={onClose}>
       <div
         className="relative w-full max-w-xl h-[85dvh] max-h-[85vh] min-h-0 flex flex-col
                    bg-chess-bg border border-chess-border/60 rounded-2xl shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="shrink-0 flex items-start justify-between gap-3 px-6 pt-6 pb-4 border-b border-chess-border">
@@ -166,19 +143,18 @@ export default function OpeningGameListModal({ node, onClose }: Props) {
               {t("pattern.noGameLink")}
             </div>
           ) : (
-            games.map((g, i) => <GameRow key={g.url} game={g} rank={i + 1} />)
+            games
           )}
         </div>
 
-        {/* Footer */}
-        <div className="shrink-0 px-6 py-3 border-t border-chess-border text-center">
-          <p className="text-xs text-chess-muted">
-            {t("pattern.recentGamesHelp").replace("{n}", String(games.length))}
-          </p>
-        </div>
+        {games.length > 0 && (
+          <div className="shrink-0 px-6 py-3 border-t border-chess-border text-center">
+            <p className="text-xs text-chess-muted">
+              {t("pattern.recentGamesHelp").replace("{n}", String(games.length))}
+            </p>
+          </div>
+        )}
       </div>
-    </div>
+    </OpeningDialog>
   );
-
-  return createPortal(modal, document.body);
 }

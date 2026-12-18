@@ -11,6 +11,7 @@ import { useTranslation } from "@/shared/lib/i18n";
 import { buildGameAnalysisHref } from "@/shared/lib/gameAnalysisHref";
 import { useAnalysisQueue } from "../contexts/AnalysisQueueContext";
 import { getTerminationKey, getTimeControl } from "../pgn";
+import { providerGameHref } from "../providerGame";
 import { dashboardHref, shortDate, signed, type RecordRow } from "../records";
 import styles from "../records.module.css";
 
@@ -69,8 +70,7 @@ export default function GameRecord({ row, username, accuracy, reviewed, focused 
     : reviewed || busy ? t("gh.btn.openAnalysisWindow") : t("review.freeStart");
   const ready = !!(item || (pgn && details?.moves));
   const reviewLabel = ready ? `${action} · ${gameName}` : t("ga.page.pgnMissing");
-  const chessId = platform === "chess.com" && game.url?.match(/\/game\/live\/(\d+)/)?.[1];
-  const gameUrl = chessId ? `https://www.chess.com/analysis/game/live/${chessId}/analysis` : game.url;
+  const gameUrl = open ? providerGameHref(game.url) : null;
   const moves = details?.moves;
   const lengthKey = moves && (moves < 15 ? "utils.veryShort" : moves < 25 ? "utils.short" : moves < 40 ? "utils.mid" : moves < 60 ? "utils.long" : "utils.veryLong");
 
