@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import axios from "axios";
-import { useInfiniteQuery, useQueries, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
+import { infiniteQueryOptions, useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSession } from "next-auth/react";
 import { getMyReviewIndex, type ReviewIndexItem } from "@/features/user-profile/api";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
@@ -11,7 +11,6 @@ import type { Platform } from "@/shared/types";
 import { gameLookup, getPlayerProfile, getRecentGamesList } from "./api";
 import { sessionUserKey } from "@/shared/lib/sessionUserKey";
 import { gameRows, nextRecordCursor, recordBatch, recordPage, type RecordCursor, type RecordRow, type TimeFilter } from "./records";
-import type { GameSummaryItem } from "./types";
 
 const options = { staleTime: 300_000, gcTime: 1_800_000, refetchOnWindowFocus: false, retry: false };
 
@@ -48,16 +47,12 @@ export function usePlayerRecords(platform: Platform, username: string, control: 
     queryFn: ({ signal }) => getPlayerProfile(platform, username, signal),
   });
   const canonical = profile.data?.username || username;
-  const force = useRef(false);
   const key = ["games-list", platform, canonical.toLowerCase(), control];
-  const history = useInfiniteQuery({
+  const historyOptions = (refresh: boolean) => infiniteQueryOptions({
     ...options,
     queryKey: key,
-    enabled: !!profile.data,
     initialPageParam: undefined as RecordCursor | undefined,
     queryFn: async ({ pageParam, signal }) => {
-      const refresh = force.current;
-      force.current = false;
       const limit = Math.min(500, recordBatch + (pageParam?.seen.length ?? 0));
       const games = await getRecentGamesList(platform, canonical, control, limit, {
         untilMs: pageParam?.untilMs, refresh, signal,
@@ -66,6 +61,7 @@ export function usePlayerRecords(platform: Platform, username: string, control: 
     },
     getNextPageParam: (games, _, cursor) => nextRecordCursor(games, cursor),
   });
+  const history = useInfiniteQuery({ ...historyOptions(false), enabled: !!profile.data });
   const rows = useMemo(() => {
     const pages = history.data?.pages;
     if (!pages) return [];
@@ -91,19 +87,20 @@ export function usePlayerRecords(platform: Platform, username: string, control: 
 
   async function refresh() {
     if (profile.isFetching || history.isFetching) return;
-    const reload = profile.refetch();
-    if (profile.data) {
-      // An explicit refresh starts at the newest game, not at a stale pagination cursor.
-      client.setQueryData<InfiniteData<GameSummaryItem[]>>(key, (data) => data && data.pages.length > 1
-        ? { pages: [data.pages[0]], pageParams: [undefined] } : data);
-      force.current = true;
-      const result = await history.refetch();
-      if (result.isSuccess) {
-        await client.invalidateQueries({ queryKey: key.slice(0, 3), type: "inactive", refetchType: "none" });
-        await client.invalidateQueries({ queryKey: ["statistics", platform, canonical] });
-      }
+    if (!profile.data) {
+      await profile.refetch();
+      return;
     }
-    await reload;
+    // Replace the previous pages only when the fresh first page has arrived.
+    // Both queries expose their own failure to the retry and cooldown controls.
+    const [, result] = await Promise.allSettled([
+      profile.refetch(),
+      client.infiniteQuery({ ...historyOptions(true), staleTime: 0, pages: 1 }),
+    ]);
+    if (result.status === "fulfilled") {
+      await client.invalidateQueries({ queryKey: key.slice(0, 3), type: "inactive", refetchType: "none" });
+      await client.invalidateQueries({ queryKey: ["statistics", platform, canonical] });
+    }
   }
 
   return { profile, history, rows, focusIndex, finding, pinned, target: lookup ? target : undefined, refresh };
