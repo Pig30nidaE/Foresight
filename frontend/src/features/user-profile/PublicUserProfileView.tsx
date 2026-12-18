@@ -20,12 +20,12 @@ export default function PublicUserProfileView() {
   // Visitor preview must be identical for the owner and for signed-out readers.
   const { data: profile, isPending, error, refetch, isFetching } = useQuery({
     queryKey: ["visitor-profile", userId, tab, page],
-    queryFn: () => getPublicUserProfile(encodeURIComponent(userId), {
+    queryFn: ({ signal }) => getPublicUserProfile(userId, {
       posts_page: tab === "posts" ? page : 1,
       comments_page: tab === "comments" ? page : 1,
       posts_page_size: activitySize,
       comments_page_size: activitySize,
-    }),
+    }, signal),
     staleTime: 0,
     gcTime: 0,
     retry: false,
@@ -47,7 +47,7 @@ export default function PublicUserProfileView() {
       ) : (
         <>
           <h1 className="sr-only">{profile.display_name}</h1>
-          <Collection key={`${profile.id}:${profile.collection_public}`} profile={profile} visitor />
+          <Collection key={`${profile.id}:${profile.collection_public}`} profile={profile} visitor onAccessLost={refetch} />
           <Activity tab={tab} onTab={(next) => { setTab(next); setPage(1); }}
             items={profile[tab]} page={page} total={tab === "posts" ? profile.posts_total : profile.comments_total}
             onPage={setPage} busy={isFetching} totals={{ posts: profile.posts_total, comments: profile.comments_total }} />

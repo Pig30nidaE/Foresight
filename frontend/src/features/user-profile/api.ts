@@ -140,9 +140,10 @@ export const getMyBrilliantCards = async (
   token: string,
   page: number,
   pageSize: number,
+  signal: AbortSignal,
 ): Promise<PaginatedProfileList<BrilliantCard>> => {
   const { data } = await api.get<PaginatedProfileList<BrilliantCard>>("/me/brilliant-cards", {
-    params: { page, page_size: pageSize },
+    params: { page, page_size: pageSize }, signal,
     headers: authHeaders(token),
   });
   return data;
@@ -152,10 +153,11 @@ export const getPublicBrilliantCards = async (
   userId: string,
   page: number,
   pageSize: number,
+  signal: AbortSignal,
 ): Promise<PaginatedProfileList<BrilliantCard>> => {
   const { data } = await api.get<PaginatedProfileList<BrilliantCard>>(
     `/users/${encodeURIComponent(userId)}/brilliant-cards`,
-    { params: { page, page_size: pageSize } },
+    { params: { page, page_size: pageSize }, signal },
   );
   return data;
 };
@@ -201,11 +203,10 @@ export const uploadProfileImage = async (token: string, file: File): Promise<{ u
 export const getPublicUserProfile = async (
   userId: string,
   params: PublicProfileQuery,
-  token?: string,
+  signal: AbortSignal,
 ): Promise<UserPublicProfile> => {
-  const { data } = await api.get<UserPublicProfile>(`/users/${userId}`, {
-    params,
-    headers: authHeaders(token),
+  const { data } = await api.get<UserPublicProfile>(`/users/${encodeURIComponent(userId)}`, {
+    params, signal,
   });
   return data;
 };

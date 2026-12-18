@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { isAxiosError } from "axios";
 import Link from "next/link";
 import { ChevronLeft, ChevronRight, Eye, X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
@@ -31,7 +32,11 @@ function serial(number: number) {
   return `Nº ${String(number).padStart(3, "0")}`;
 }
 
-export default function Collection({ profile, visitor = false }: { profile: UserPublicProfile | MeProfile; visitor?: boolean }) {
+type CollectionProps =
+  | { profile: MeProfile; visitor?: false; onAccessLost?: never }
+  | { profile: UserPublicProfile; visitor: true; onAccessLost: () => void };
+
+export default function Collection({ profile, visitor = false, onAccessLost }: CollectionProps) {
   const { t, language } = useTranslation();
   const ko = language === "ko";
   const [page, setPage] = useState(1);
@@ -39,12 +44,20 @@ export default function Collection({ profile, visitor = false }: { profile: User
   const visible = !visitor || profile.collection_public;
   const cards = useQuery({
     queryKey: ["brilliant-cards", visitor, profile.id, page],
-    queryFn: async () => visitor
-      ? getPublicBrilliantCards(profile.public_id, page, pageSize)
-      : getMyBrilliantCards(await profileToken(), page, pageSize),
+    queryFn: async ({ signal }) => visitor
+      ? getPublicBrilliantCards(profile.public_id, page, pageSize, signal)
+      : getMyBrilliantCards(await profileToken(), page, pageSize, signal),
     enabled: visible,
     ...(visitor && { staleTime: 0, gcTime: 0, retry: false }),
   });
+  // Paging can discover a privacy change before the profile itself is refetched.
+  const status = isAxiosError(cards.error) ? cards.error.response?.status : undefined;
+  const denied = visitor && (status === 403 || status === 404);
+  useEffect(() => {
+    if (denied) onAccessLost?.();
+  }, [denied, onAccessLost]);
+  if (denied) return <ErrorMessage error={cards.error} retry={cards.refetch} fallback={t("profilePublic.error.load")} />;
+
   const total = cards.data?.total ?? profile.collection_count ?? 0;
   const first = total - (page - 1) * pageSize;
   const number = first - (index ?? 0);
