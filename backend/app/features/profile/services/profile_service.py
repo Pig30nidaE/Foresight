@@ -108,28 +108,17 @@ def _normalize_dashboard_href(value: str | None) -> str | None:
     return href
 
 
-def _normalize_timestamp_claim(value: object) -> int | None:
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str) and value.isdigit():
-        return int(value)
-    return None
-
-
 def _assert_recent_auth_for_withdrawal(claims: dict) -> None:
-    now = datetime.now(timezone.utc)
-    iat = _normalize_timestamp_claim(claims.get("iat"))
-    if iat is None:
+    # A refreshed bridge JWT has a new iat even if the OAuth session is old.
+    auth_time = claims.get("auth_time")
+    now = int(datetime.now(timezone.utc).timestamp())
+    if type(auth_time) is not int or not 0 <= now - auth_time <= _WITHDRAW_RECENT_AUTH_WINDOW.total_seconds():
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="보안을 위해 다시 로그인한 뒤 탈퇴를 진행해 주세요.",
-        )
-
-    issued_at = datetime.fromtimestamp(iat, tz=timezone.utc)
-    if now - issued_at > _WITHDRAW_RECENT_AUTH_WINDOW:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="보안을 위해 다시 로그인한 뒤 탈퇴를 진행해 주세요.",
+            detail={
+                "code": "RECENT_AUTH_REQUIRED",
+                "message": "보안을 위해 다시 로그인한 뒤 탈퇴를 진행해 주세요.",
+            },
         )
 
 

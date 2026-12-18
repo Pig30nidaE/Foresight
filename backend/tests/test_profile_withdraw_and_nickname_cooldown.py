@@ -76,7 +76,7 @@ async def test_withdraw_my_account_saves_survey_and_deletes_user():
     db = MagicMock()
     db.delete = AsyncMock()
     db.commit = AsyncMock()
-    recent_claims = {"iat": int(datetime.now(timezone.utc).timestamp())}
+    recent_claims = {"auth_time": int(datetime.now(timezone.utc).timestamp())}
 
     await profile_service.withdraw_my_account_handler(
         request=SimpleNamespace(),
@@ -95,13 +95,17 @@ async def test_withdraw_my_account_saves_survey_and_deletes_user():
 
 
 @pytest.mark.anyio
-async def test_withdraw_my_account_requires_recent_auth_claims():
+@pytest.mark.parametrize("age", [None, 301, -60, 10**30])
+async def test_renewed_token_does_not_authorize_withdrawal_without_recent_login(age):
     me = SimpleNamespace(id=uuid.uuid4())
     db = MagicMock()
     db.delete = AsyncMock()
     db.commit = AsyncMock()
 
-    stale_claims = {"iat": int((datetime.now(timezone.utc) - timedelta(minutes=10)).timestamp())}
+    now = int(datetime.now(timezone.utc).timestamp())
+    stale_claims = {"iat": now}
+    if age is not None:
+        stale_claims["auth_time"] = now - age
 
     with pytest.raises(HTTPException) as exc:
         await profile_service.withdraw_my_account_handler(
@@ -113,5 +117,7 @@ async def test_withdraw_my_account_requires_recent_auth_claims():
         )
 
     assert exc.value.status_code == 401
+    assert exc.value.detail["code"] == "RECENT_AUTH_REQUIRED"
+    db.add.assert_not_called()
     db.delete.assert_not_awaited()
     db.commit.assert_not_awaited()

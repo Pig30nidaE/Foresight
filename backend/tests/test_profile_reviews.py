@@ -189,7 +189,7 @@ async def client(isolated_postgres, monkeypatch):
     app.include_router(game_analysis.router)
     app.dependency_overrides[get_async_session] = session
     app.dependency_overrides[get_current_user] = current_user
-    app.dependency_overrides[get_token_payload] = lambda: {"iat": int(datetime.now(timezone.utc).timestamp())}
+    app.dependency_overrides[get_token_payload] = lambda: {"auth_time": int(datetime.now(timezone.utc).timestamp())}
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             yield client, sessions

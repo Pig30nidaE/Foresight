@@ -620,6 +620,7 @@ export const ko = {
   "mypage.error.avatarChange": "프로필 사진을 바꾸지 못했습니다.",
   "mypage.error.oauthAvatar": "계정 사진을 적용하지 못했습니다.",
   "mypage.error.withdraw": "회원탈퇴 처리에 실패했습니다.",
+  "mypage.withdraw.reauthenticate": "회원탈퇴는 로그인 후 5분 이내에만 가능합니다.",
   "mypage.withdraw.title": "회원탈퇴",
   "mypage.withdraw.desc":
     "탈퇴 시 계정 정보와 작성한 글/댓글/프로필 데이터가 모두 삭제되며 복구할 수 없습니다.",
@@ -1252,6 +1253,7 @@ export const en: typeof ko = {
   "mypage.error.avatarChange": "Could not update profile photo.",
   "mypage.error.oauthAvatar": "Could not apply provider photo.",
   "mypage.error.withdraw": "Could not process account withdrawal.",
+  "mypage.withdraw.reauthenticate": "To delete your account, you must have signed in within the last 5 minutes.",
   "mypage.withdraw.title": "Delete account",
   "mypage.withdraw.desc":
     "Deleting your account permanently removes your profile, posts, comments, and personal data.",

@@ -1,5 +1,6 @@
 "use client";
 
+import { isAxiosError } from "axios";
 import Link from "next/link";
 import { FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -79,7 +80,12 @@ export default function WithdrawSurveyPage() {
         <p className="text-sm text-chess-muted">{t("mypage.withdraw.desc")}</p>
       </div>
 
-      <ErrorMessage error={error} fallback={t("mypage.error.withdraw")} />
+      {isAxiosError(error) && error.response?.data?.detail?.code === "RECENT_AUTH_REQUIRED" ? (
+        <p role="alert" className="text-sm text-chess-accent">
+          {t("mypage.withdraw.reauthenticate")}{" "}
+          <a className="font-bold underline" href="/auth/signin?callbackUrl=%2Fmypage%2Fwithdraw">{t("auth.error.signInAgain")}</a>
+        </p>
+      ) : <ErrorMessage error={error} fallback={t("mypage.error.withdraw")} />}
       <form onSubmit={onWithdrawAccount} className="space-y-3">
         <label htmlFor="withdraw-reason" className="block text-sm font-medium">{t("mypage.withdraw.reasonLabel")}</label>
         <select

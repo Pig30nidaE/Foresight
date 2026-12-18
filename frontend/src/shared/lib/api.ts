@@ -36,13 +36,13 @@ api.interceptors.response.use(
   async (error: unknown) => {
     const ax = error as {
       config?: RetryConfig;
-      response?: { status?: number };
+      response?: { status?: number; data?: { detail?: { code?: string } } };
     };
     const original = ax.config;
     if (!original || original.__jwtRetried) {
       return Promise.reject(error);
     }
-    if (ax.response?.status !== 401) {
+    if (ax.response?.status !== 401 || ax.response.data?.detail?.code === "RECENT_AUTH_REQUIRED") {
       return Promise.reject(error);
     }
     const authHeader = original.headers?.Authorization;

@@ -37,6 +37,7 @@ export async function GET() {
   const token = await new SignJWT({
     provider,
     provider_account_id: providerAccountId,
+    auth_time: session.authTime,
     email: session.user.email ?? null,
     name: session.user.name ?? null,
     picture: session.user.image ?? null,
