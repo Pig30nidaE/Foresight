@@ -198,7 +198,14 @@ async def client(isolated_postgres, monkeypatch):
     app.include_router(game_analysis.router)
     app.dependency_overrides[get_async_session] = session
     app.dependency_overrides[get_current_user] = current_user
-    app.dependency_overrides[get_token_payload] = lambda: {"auth_time": int(datetime.now(timezone.utc).timestamp())}
+
+    async def token(request: Request):
+        return {
+            "provider": "google", "provider_account_id": request.headers.get("x-account"),
+            "auth_time": int(datetime.now(timezone.utc).timestamp()),
+        }
+
+    app.dependency_overrides[get_token_payload] = token
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             yield client, sessions
@@ -206,6 +213,31 @@ async def client(isolated_postgres, monkeypatch):
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.drop_all, tables=tables)
         await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_withdrawal_retries_remove_only_the_signed_in_account_and_record_one_survey(client):
+    http, sessions = client
+    body = {"reason_code": "low_usage", "additional_feedback": "  Left once  "}
+    assert (await http.post("/me/withdraw", json=body)).status_code == 401
+    http.headers["x-account"] = "first"
+    async with sessions.begin() as db:
+        db.add(User(public_id="other", provider="discord", provider_account_id="first", display_name="Other"))
+        first = await db.scalar(select(User).where(User.public_id == "first"))
+        second = await db.scalar(select(User).where(User.public_id == "second"))
+        post = Post(public_id="withdrawn", author_id=first.id, title="Personal", body="Removed on withdrawal")
+        db.add(post)
+        await db.flush()
+        db.add(Comment(post_id=post.id, author_id=second.id, body="Reply"))
+    results = await asyncio.gather(*(http.post(path, json=body) for path in ("/me/withdraw", "/forum/me/withdraw")))
+    assert [resp.status_code for resp in results] == [204, 204]
+    assert (await http.post("/me/withdraw", json=body)).status_code == 204
+    async with sessions() as db:
+        assert set(await db.scalars(select(User.public_id))) == {"second", "other"}
+        assert await db.scalar(select(func.count()).select_from(Post)) == 0
+        assert await db.scalar(select(func.count()).select_from(Comment)) == 0
+        survey, = await db.scalars(select(AccountDeletionSurvey))
+        assert (survey.reason_code, survey.additional_feedback) == ("low_usage", "Left once")
 
 
 @pytest.mark.anyio

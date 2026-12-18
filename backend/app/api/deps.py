@@ -11,7 +11,7 @@ from app.db.models.forum import User
 from app.db.session import get_async_session
 from app.shared.public_ids import next_unique_user_public_id
 from app.shared.protected_admin import is_protected_admin_email, protected_admin_display_name
-from app.shared.signup_helpers import lock_profile, mask_email_for_display
+from app.shared.signup_helpers import lock_profile, mask_email_for_display, provider_identity
 
 PageNumber = Annotated[int, Query(ge=1, le=100_000)]
 TEXT_PATTERN = r"^[^\x00]*$"
@@ -57,13 +57,7 @@ async def upsert_user_from_claims(db: AsyncSession, claims: dict) -> User:
     If a different provider already owns the same completed email, reject the sign-in.
     If the duplicate row is still incomplete, clean it up so the user can retry cleanly.
     """
-    provider = str(claims.get("provider") or "").strip()
-    provider_account_id = str(claims.get("provider_account_id") or "").strip()
-    if not provider or not provider_account_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token: missing provider identity",
-        )
+    provider, provider_account_id = provider_identity(claims)
     email = claims.get("email")
     if email is not None:
         email = str(email).strip() or None

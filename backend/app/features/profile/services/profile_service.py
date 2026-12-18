@@ -43,6 +43,7 @@ from app.shared.signup_helpers import (
     lock_profile,
     mask_email_for_display,
     normalize_email,
+    provider_identity,
 )
 
 _BUILTIN_AVATARS = frozenset({
@@ -362,14 +363,19 @@ async def update_my_profile_handler(
 
 async def withdraw_my_account_handler(
     *,
-    request: Request,
     payload: AccountWithdrawRequest,
     claims: dict,
     db: AsyncSession,
-    me: User,
 ) -> None:
-    _ = request
     _assert_recent_auth_for_withdrawal(claims)
+    provider, account_id = provider_identity(claims)
+    # Never bootstrap an account on withdrawal. Only the request that deleted
+    # the row may save a survey; the database cascades the dependent content.
+    removed = await db.scalar(delete(User).where(
+        User.provider == provider, User.provider_account_id == account_id,
+    ).returning(User.id))
+    if removed is None:
+        return
     feedback = payload.additional_feedback.strip() if payload.additional_feedback else None
     db.add(
         AccountDeletionSurvey(
@@ -377,7 +383,6 @@ async def withdraw_my_account_handler(
             additional_feedback=feedback or None,
         )
     )
-    await db.delete(me)
     await db.commit()
 
 

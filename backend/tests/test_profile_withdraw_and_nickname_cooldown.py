@@ -74,34 +74,31 @@ async def test_update_profile_changes_nickname_after_cooldown(monkeypatch):
 
 @pytest.mark.anyio
 async def test_withdraw_my_account_saves_survey_and_deletes_user():
-    me = SimpleNamespace(id=uuid.uuid4())
     db = MagicMock()
-    db.delete = AsyncMock()
+    db.scalar = AsyncMock(return_value=uuid.uuid4())
     db.commit = AsyncMock()
-    recent_claims = {"auth_time": int(datetime.now(timezone.utc).timestamp())}
+    recent_claims = {
+        "auth_time": int(datetime.now(timezone.utc).timestamp()), "provider": "google", "provider_account_id": "first",
+    }
 
     await profile_service.withdraw_my_account_handler(
-        request=SimpleNamespace(),
         payload=AccountWithdrawRequest(reason_code="low_usage"),
         claims=recent_claims,
         db=db,
-        me=me,
     )
 
     assert db.add.call_count == 1
     added = db.add.call_args.args[0]
     assert isinstance(added, AccountDeletionSurvey)
     assert added.reason_code == "low_usage"
-    db.delete.assert_awaited_once_with(me)
     db.commit.assert_awaited_once()
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("age", [None, 301, -60, 10**30])
 async def test_renewed_token_does_not_authorize_withdrawal_without_recent_login(age):
-    me = SimpleNamespace(id=uuid.uuid4())
     db = MagicMock()
-    db.delete = AsyncMock()
+    db.scalar = AsyncMock()
     db.commit = AsyncMock()
 
     now = int(datetime.now(timezone.utc).timestamp())
@@ -111,15 +108,13 @@ async def test_renewed_token_does_not_authorize_withdrawal_without_recent_login(
 
     with pytest.raises(HTTPException) as exc:
         await profile_service.withdraw_my_account_handler(
-            request=SimpleNamespace(),
             payload=AccountWithdrawRequest(reason_code="low_usage"),
             claims=stale_claims,
             db=db,
-            me=me,
         )
 
     assert exc.value.status_code == 401
     assert exc.value.detail["code"] == "RECENT_AUTH_REQUIRED"
     db.add.assert_not_called()
-    db.delete.assert_not_awaited()
+    db.scalar.assert_not_awaited()
     db.commit.assert_not_awaited()

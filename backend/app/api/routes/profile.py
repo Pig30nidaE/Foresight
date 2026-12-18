@@ -123,15 +123,8 @@ async def withdraw_my_account(
 	payload: AccountWithdrawRequest,
 	claims: Annotated[dict, Depends(get_token_payload)],
 	db: AsyncSession = Depends(get_async_session),
-	me: User = Depends(get_current_user),
 ):
-	await profile_service.withdraw_my_account_handler(
-		request=request,
-		payload=payload,
-		claims=claims,
-		db=db,
-		me=me,
-	)
+	await profile_service.withdraw_my_account_handler(payload=payload, claims=claims, db=db)
 	return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

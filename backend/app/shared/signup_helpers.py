@@ -11,6 +11,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models.forum import User
 
 
+def provider_identity(claims: dict) -> tuple[str, str]:
+    provider = str(claims.get("provider") or "").strip()
+    account_id = str(claims.get("provider_account_id") or "").strip()
+    if not provider or not account_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token: missing provider identity",
+        )
+    return provider, account_id
+
+
 async def lock_profile(db: AsyncSession, me: User) -> User:
     # A waiting request must re-read consent, avatar sync and cooldown flags,
     # even when SQLAlchemy already has the user in its identity map.
