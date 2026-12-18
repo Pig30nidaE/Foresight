@@ -479,10 +479,13 @@ class OpeningTierService:
                 if (rating not in map(str, RATING_BRACKETS) or speed not in SPEED_MAP
                         or color not in ("white", "black") or not isinstance(rows, list)):
                     return False
+                seen = set()
                 for row in rows:
                     entry = OpeningTierEntry.model_validate(row)
-                    if entry.total_games != entry.white_wins + entry.draws + entry.black_wins:
+                    identity = _opening_key(entry.eco, entry.name)
+                    if identity in seen or entry.total_games != entry.white_wins + entry.draws + entry.black_wins:
                         return False
+                    seen.add(identity)
         except (KeyError, ValueError, TypeError, OverflowError):
             return False
         self._tier_cache = items
@@ -705,7 +708,7 @@ class OpeningTierService:
                 return None
 
             return (
-                eco,
+                _opening_key(eco, name),
                 _OpeningNode(
                     eco=eco,
                     name=name,
@@ -817,12 +820,14 @@ class OpeningTierService:
                     if not uci:
                         continue
                     try:
-                        move = chess.Move.from_uci(uci)
-                        new_board = current_board.copy()
-                        new_board.push(move)
-                        queue.append((new_board, depth + 1))
-                    except Exception:
+                        move = current_board.parse_uci(uci)
+                    except ValueError:
                         continue
+                    if not move:  # A null move isn't a legal continuation.
+                        continue
+                    new_board = current_board.copy(stack=False)
+                    new_board.push(move)
+                    queue.append((new_board, depth + 1))
 
         return openings
 

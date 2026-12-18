@@ -4,6 +4,7 @@ import io
 import json
 from datetime import date, timedelta
 
+import chess
 import httpx
 import pytest
 
@@ -103,7 +104,7 @@ async def test_cancelling_a_collector_does_not_poison_the_waiter_or_publish_part
 @pytest.mark.asyncio
 @pytest.mark.parametrize("damage", [
     {"since": "not-a-date"}, {"until": "2026-02-27"}, {"stamp": "2026-01-15"},
-    {"row": None}, {"row": {"eco": "A46"}}, {"total_games": 99},
+    {"row": None}, {"row": {"eco": "A46"}}, {"total_games": 99}, {"duplicate": True},
     {"white_wins": True}, {"win_rate": float("nan")}, {"tier": "X"}, {"name": " "},
 ])
 async def test_corrupt_snapshot_is_not_served_or_installed_from_remote(monkeypatch, damage):
@@ -113,7 +114,9 @@ async def test_corrupt_snapshot_is_not_served_or_installed_from_remote(monkeypat
     payload = {"logic_version": opening_tier_service.CACHE_LOGIC_VERSION,
                "since": "2026-02-01", "until": "2026-02-28", "stamp": "2026-03-01",
                "items": {"1400|blitz|white": [row]}}
-    if "row" in damage:
+    if damage.get("duplicate"):
+        payload["items"]["1400|blitz|white"].append(dict(row))
+    elif "row" in damage:
         payload["items"]["1400|blitz|white"] = [damage["row"]]
     elif damage.keys() & row.keys():
         row.update(damage)
@@ -358,9 +361,37 @@ async def test_catalog_uses_eco_range_for_opening_side(monkeypatch):
     monkeypatch.setattr(svc, "_fetch_position", fake_fetch)
     async with httpx.AsyncClient() as client:
         result = await svc._catalog_explore(client, 1400, "blitz", "2026-02-01", "2026-02-28", min_games=100)
-    assert "A46" in result
+    opening, = result.values()
     # 이름에 Defense가 있어도 A46은 white 대역 규칙을 우선 적용
-    assert result["A46"].opening_side == "white"
+    assert (opening.eco, opening.opening_side) == ("A46", "white")
+
+
+@pytest.mark.asyncio
+async def test_catalog_and_fallback_count_each_named_variation_once(monkeypatch):
+    prefix = ["d2d4", "g8f6"]
+    monkeypatch.setattr(opening_tier_service, "OPENINGS_CATALOG", [
+        {"eco": "A46", "name": "Knights", "moves": [*prefix, "g1f3"]},
+        {"eco": "A46", "name": "Bishop", "moves": [*prefix, "c1f4"]},
+    ])
+    positions = []
+    counts = {"white": 40, "draws": 10, "black": 50}
+
+    async def respond(request):
+        board = chess.Board(request.url.params["fen"])
+        positions.append(board.fen())
+        if board.ply() == 3:
+            name = "Knights" if board.piece_at(chess.F3) else "Bishop"
+            return httpx.Response(200, json={**counts, "opening": {"eco": "A46", "name": name}, "moves": []})
+        moves = {0: ["0000", "a7a6", "a1a8", "d2d4"], 1: ["g8f6"], 2: ["g1f3"]}
+        return httpx.Response(200, json={**counts, "moves": [{**counts, "uci": m} for m in moves[board.ply()]]})
+
+    svc = OpeningTierService()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        nodes = await svc._fetch_openings(1400, "blitz", client=client, since="2025-01-01", until="2025-01-31")
+    rows = svc._assign_tiers(nodes, "white")
+    assert sorted(row["name"] for row in rows) == ["Bishop", "Knights"]
+    assert sum(row["total_games"] for row in rows) == 200
+    assert len(positions) == 5  # root, two legal prefixes, two distinct third moves
 
 
 @pytest.mark.asyncio
