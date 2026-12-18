@@ -5,7 +5,6 @@ Docs: https://lichess.org/api
 """
 from __future__ import annotations
 
-import json
 import logging
 import httpx
 import re
@@ -16,7 +15,7 @@ from urllib.parse import quote
 from app.core.config import settings
 from app.models.schemas import PlayerProfile, GameSummary, GameResult, Platform
 from app.shared.services import opening_db
-from app.shared.services.platform_client import GameHistoryCache, ProviderRateLimitedError, ProviderRequests
+from app.shared.services.platform_client import GameHistoryCache, ProviderRateLimitedError, ProviderRequests, provider_object
 
 # PGN CP eval 추출 (Lichess evals=true 요청 시 포함됨)
 _RE_EVAL = re.compile(r'\[%eval\s+([+-]?(?:\d+\.?\d*|#[+-]?\d+))\]')
@@ -186,13 +185,15 @@ class LichessService:
                 headers=self._get_headers(accept="application/json"),
             )
 
-        data = resp.json()
+        data = provider_object(resp.content)
+        canonical = data.get("username") or data.get("id")
         perfs = data.get("perfs", {})
+        if not isinstance(canonical, str) or not canonical or not isinstance(perfs, dict):
+            raise httpx.DecodingError("Invalid Lichess profile")
         profile = data.get("profile") if isinstance(data.get("profile"), dict) else {}
         avatar_url: Optional[str] = None
         if isinstance(profile.get("image"), str) and profile["image"].startswith("http"):
             avatar_url = profile["image"]
-        canonical = data.get("username") or data.get("id") or _api_username(username)
 
         def _perf_games(key: str) -> Optional[int]:
             try:
@@ -279,14 +280,14 @@ class LichessService:
                 if not line.strip():
                     continue
                 received += 1
-                raw = json.loads(line)
+                raw = provider_object(line)
                 if raw.get("status") in {"aborted", "created", "started", "noStart"}:
                     continue
                 if perf_type == "all" and raw.get("variant", "standard") != "standard":
                     continue
-                game = self._parse_game(raw, uname, perf_type)
-                if game.game_id:
-                    games.append(game)
+                if not raw.get("id") or not isinstance(raw.get("players"), dict):
+                    raise httpx.DecodingError("Invalid Lichess export")
+                games.append(self._parse_game(raw, uname, perf_type))
                 if len(games) == fetch_max:
                     break
             return games, received < fetch_max

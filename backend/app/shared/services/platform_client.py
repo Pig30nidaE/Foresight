@@ -1,5 +1,6 @@
 """Public chess providers request serial access, including across API routes."""
 import asyncio
+import json
 import math
 import time
 from collections.abc import Awaitable, Callable
@@ -10,6 +11,17 @@ from weakref import WeakValueDictionary
 import httpx
 
 from app.models.schemas import GameSummary
+
+
+def provider_object(payload: bytes | str) -> dict:
+    """A truncated export or provider error page is not a successful empty result."""
+    try:
+        data = json.loads(payload)
+    except ValueError as exc:
+        raise httpx.DecodingError("Invalid provider JSON") from exc
+    if not isinstance(data, dict) or data.get("error"):
+        raise httpx.DecodingError("Expected a provider object")
+    return data
 
 
 class ProviderRateLimitedError(Exception):

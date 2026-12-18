@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import List, Optional
 from app.core.config import settings
 from app.models.schemas import PlayerProfile, GameSummary, GameResult, Platform
-from app.shared.services.platform_client import GameHistoryCache, ProviderRequests
+from app.shared.services.platform_client import GameHistoryCache, ProviderRequests, provider_object
 
 # PGN 헤더 추출용 정규식
 _RE_ECO         = re.compile(r'\[ECO "([^"]+)"\]')
@@ -108,6 +108,17 @@ def _opening_name_from_url(eco_url: str) -> str:
     return " ".join(tokens) or "Unknown"
 
 
+def _monthly_games(response: httpx.Response) -> list[dict]:
+    rows = provider_object(response.content).get("games")
+    if not isinstance(rows, list) or not all(
+        isinstance(row, dict) and isinstance(row.get("white"), dict) and isinstance(row.get("black"), dict)
+        and (row.get("uuid") or row.get("url")) and isinstance(row.get("end_time"), int)
+        for row in rows
+    ):
+        raise httpx.DecodingError("Invalid Chess.com monthly archive")
+    return rows
+
+
 class ChessDotComService:
     BASE_URL = settings.CHESSDOTCOM_BASE_URL
     HEADERS = {"User-Agent": "Foresight Chess Analytics App (contact@foresight.dev)"}
@@ -124,10 +135,12 @@ class ChessDotComService:
         url = f"{self.BASE_URL}/player/{quote(username.lower(), safe='')}"
         async with self._client(timeout=15) as client:
             profile_resp = await self._requests.get(client, url, headers=self.HEADERS)
+            profile = provider_object(profile_resp.content)
+            if not isinstance(profile.get("username"), str) or not profile["username"]:
+                raise httpx.DecodingError("Missing Chess.com username")
             stats_resp = await self._requests.get(client, f"{url}/stats", headers=self.HEADERS)
 
-        profile = profile_resp.json()
-        stats = stats_resp.json()
+        stats = provider_object(stats_resp.content)
 
         def _record_count(key: str) -> Optional[int]:
             """stats[key].record.win + loss + draw = 누적 게임 수"""
@@ -145,7 +158,7 @@ class ChessDotComService:
         preferred = max(tc_counts, key=lambda k: tc_counts[k]) if any(tc_counts.values()) else None
 
         return PlayerProfile(
-            username=profile.get("username") or username,
+            username=profile["username"],
             platform=Platform.chessdotcom,
             rating_rapid=self._extract_rating(stats, "chess_rapid"),
             rating_blitz=self._extract_rating(stats, "chess_blitz"),
@@ -168,8 +181,11 @@ class ChessDotComService:
                 client, f"{self.BASE_URL}/player/{quote(username.lower(), safe='')}/games/archives",
                 headers=self.HEADERS,
             )
-        archives = resp.json().get("archives", [])
-        return list(reversed(archives))  # 최신 월 먼저
+        archives = provider_object(resp.content).get("archives")
+        if not isinstance(archives, list):
+            raise httpx.DecodingError("Missing Chess.com archives")
+        archives.reverse()
+        return archives
 
     async def get_player_games(
         self, username: str, year: int, month: int
@@ -178,8 +194,7 @@ class ChessDotComService:
         url = f"{self.BASE_URL}/player/{quote(username.lower(), safe='')}/games/{year}/{month:02d}"
         async with self._client(timeout=20) as client:
             resp = await self._requests.get(client, url, headers=self.HEADERS)
-        games_data = resp.json().get("games", [])
-        return [self._parse_game(game, username) for game in games_data]
+        return [self._parse_game(game, username) for game in _monthly_games(resp)]
 
     async def get_recent_games(
         self,
@@ -203,20 +218,21 @@ class ChessDotComService:
             # since_ts가 있으면 해당 월보다 오래된 아카이브는 제외 (break)
             relevant: List[str] = []
             for archive_url in archives:
-                m = re.search(r'/(\d{4})/(\d{2})$', archive_url)
-                if m:
-                    yr, mo = int(m.group(1)), int(m.group(2))
-                    # until_ts: 이 아카이브 시작(1일 0시)이 until_ts보다 나중이면 스킵
-                    if until_ts is not None:
-                        month_start = int(datetime(yr, mo, 1, tzinfo=timezone.utc).timestamp())
-                        if month_start > until_ts:
-                            continue
-                    # since_ts: 이 아카이브 끝(말일 23:59:59)이 since_ts보다 이전이면 중단
-                    if since_ts is not None:
-                        last_day = calendar.monthrange(yr, mo)[1]
-                        month_end = int(datetime(yr, mo, last_day, 23, 59, 59, tzinfo=timezone.utc).timestamp())
-                        if month_end < since_ts:
-                            break
+                if not isinstance(archive_url, str) or not archive_url.startswith(f"{self.BASE_URL}/player/"):
+                    raise httpx.DecodingError("Unexpected Chess.com archive origin")
+                m = re.search(r'/games/([0-9]{4})/(0[1-9]|1[0-2])$', archive_url)
+                if not m or m.group(1) == "0000":
+                    raise httpx.DecodingError("Invalid Chess.com archive month")
+                yr, mo = int(m.group(1)), int(m.group(2))
+                if until_ts is not None:
+                    month_start = int(datetime(yr, mo, 1, tzinfo=timezone.utc).timestamp())
+                    if month_start > until_ts:
+                        continue
+                if since_ts is not None:
+                    last_day = calendar.monthrange(yr, mo)[1]
+                    month_end = int(datetime(yr, mo, last_day, 23, 59, 59, tzinfo=timezone.utc).timestamp())
+                    if month_end < since_ts:
+                        break
                 relevant.append(archive_url)
 
             # 날짜 필터 없으면 최대 36개월(3년)로 제한 — 전체 기간 요청 시 무한 루프 방지
@@ -232,10 +248,9 @@ class ChessDotComService:
                     if len(games) >= effective_cap:
                         break
                     resp = await self._requests.get(client, archive_url, headers=self.HEADERS)
-                    monthly = resp.json().get("games", [])
-
-                    monthly_sorted = sorted(monthly, key=lambda g: g.get("end_time", 0), reverse=True)
-                    for raw in monthly_sorted:
+                    monthly = _monthly_games(resp)
+                    monthly.sort(key=lambda g: g["end_time"], reverse=True)
+                    for raw in monthly:
                         if len(games) >= effective_cap:
                             break
                         end_time = raw.get("end_time", 0)
@@ -290,7 +305,7 @@ class ChessDotComService:
             opening_name = eco_code
 
         return GameSummary(
-            game_id=str(raw.get("uuid", raw.get("url", ""))),
+            game_id=str(raw.get("uuid") or raw["url"]),
             platform=Platform.chessdotcom,
             white=white.get("username", ""),
             black=black.get("username", ""),

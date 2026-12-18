@@ -10,7 +10,7 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient, MockTransport, Response
 
-from app.api.routes import games, player, stats
+from app.api.routes import analysis, games, player, stats
 from app.core.config import settings
 from app.features.profile.services.review_proof import verify_review_game
 from app.models.schemas import Platform
@@ -30,6 +30,7 @@ def records(monkeypatch):
     app.include_router(player.router, prefix="/player")
     app.include_router(games.router, prefix="/games")
     app.include_router(stats.router, prefix="/stats")
+    app.include_router(analysis.router, prefix="/analysis")
     monkeypatch.setattr(settings, "LICHESS_API_TOKEN", "")
     monkeypatch.setattr(settings, "BRIDGE_JWT_SECRET", "test-only-review-key")
     for service in (games.lichess_svc, games.chessdotcom_svc):
@@ -284,6 +285,45 @@ async def test_http_date_rate_limit_and_expiry_are_shared_across_routes(records,
         now += 1
         assert (await client.get("/games/lichess/bea")).status_code == 200
         assert calls == ["/user/bea", "/games/user/bea"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("body", ["<!doctype html>", "[]", "{}", '{"error":"private-marker"}'])
+@pytest.mark.parametrize("platform", ["lichess", "chess.com"])
+async def test_failed_profile_is_not_confirmed_as_the_requested_name(records, platform, body):
+    async with records(lambda _: Response(200, text=body)) as client:
+        response = await client.get(f"/player/{platform}/bea")
+        assert response.status_code == 502
+        assert "private-marker" not in response.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("suffix", ['{"id":', '{"error":"private-marker"}', "null", '{"players":{}}'])
+async def test_truncated_export_never_publishes_partial_history(records, suffix):
+    first = json.dumps({"id": "one", "players": {}, "speed": "blitz"}) + "\n"
+    responses = iter([first + suffix, first + first.replace("one", "two")])
+    async with records(lambda _: Response(200, text=next(responses))) as client:
+        path = "/games/lichess/bea"
+        failed = await client.get(path)
+        assert failed.status_code == 502 and "private-marker" not in failed.text
+        assert [game["game_id"] for game in (await client.get(path)).json()] == ["one", "two"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("endpoint", ["games", "analysis/performance", "analysis/openings", "analysis/opponent"])
+async def test_invalid_archive_fails_across_analysis_routes_and_can_be_retried(records, endpoint):
+    url = "https://provider.test/player/abe/games/2025/01"
+    payloads = iter([{}, {"archives": [url.replace("provider.test", "unexpected.test")]},
+                     {"archives": [url.replace("01", "13")]}, {"archives": [url]}, {"games": [None]},
+                     {"archives": [url]}, {"games": []}])
+
+    def provider(request):
+        assert request.url.host == "provider.test"
+        return Response(200, json=next(payloads))
+
+    async with records(provider) as client:
+        for status in (502, 502, 502, 502, 200):
+            assert (await client.get(f"/{endpoint}/chess.com/Abe")).status_code == status
 
 
 def test_mixed_fractional_and_whole_seconds_in_provider_clocks():
