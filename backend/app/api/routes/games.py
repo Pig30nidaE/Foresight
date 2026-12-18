@@ -17,7 +17,7 @@ async def load_games(
         if platform == Platform.chessdotcom:
             return await chessdotcom_svc.get_recent_games(
                 username, max_games, time_class=time_class, refresh=refresh,
-                since_ts=since_ms // 1000 if since_ms is not None else None,
+                since_ts=-(-since_ms // 1000) if since_ms is not None else None,
                 until_ts=until_ms // 1000 if until_ms is not None else None,
             )
         return await lichess_svc.get_recent_games(

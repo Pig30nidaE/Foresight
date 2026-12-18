@@ -197,7 +197,7 @@ class ChessDotComService:
         effective_cap = min(max(max_games, 1), 5000)
         cache_key = (username.lower(), time_class, since_ts, until_ts)
 
-        async def load() -> list[GameSummary]:
+        async def load() -> tuple[list[GameSummary], bool]:
             archives = await self._get_archives(username)
             # until_ts가 있으면 해당 월보다 최신 아카이브는 스킵
             # since_ts가 있으면 해당 월보다 오래된 아카이브는 제외 (break)
@@ -252,7 +252,7 @@ class ChessDotComService:
                         elif time_class and speed != time_class:
                             continue
                         games.append(self._parse_game(raw, username))
-            return games
+            return games, len(games) < effective_cap
 
         return await self._history.get(cache_key, effective_cap, load, refresh=refresh)
 

@@ -42,11 +42,11 @@ class ProviderRequests:
 class GameHistoryCache:
     """Coalesce concurrent history/statistics lookups and reuse larger downloads."""
     def __init__(self):
-        self._entries: dict[tuple, tuple[float, int, list[GameSummary]]] = {}
+        self._entries: dict[tuple, tuple[float, int, list[GameSummary], bool]] = {}
         self._locks: WeakValueDictionary[tuple, asyncio.Lock] = WeakValueDictionary()
 
     async def get(
-        self, key: tuple, limit: int, load: Callable[[], Awaitable[list[GameSummary]]], *, refresh: bool,
+        self, key: tuple, limit: int, load: Callable[[], Awaitable[tuple[list[GameSummary], bool]]], *, refresh: bool,
     ) -> list[GameSummary]:
         requested_at = time.monotonic()
         lock = self._locks.get(key)
@@ -56,26 +56,26 @@ class GameHistoryCache:
             now = time.monotonic()
             cached = self._entries.get(key)
             if cached:
-                stored, fetched_limit, games = cached
+                stored, fetched_limit, games, _ = cached
                 if now - stored < 45 and fetched_limit >= limit and (not refresh or stored >= requested_at):
                     return games if len(games) <= limit else games[:limit]
-            elif not refresh and key[1] in {"bullet", "rapid", "blitz", "classical"}:
+            if not refresh and key[1] in {"bullet", "rapid", "blitz", "classical"}:
                 aggregate = self._entries.get((key[0], "all", *key[2:]))
                 if aggregate and now - aggregate[0] < 45:
-                    _, fetched_limit, games = aggregate
+                    _, _, games, complete = aggregate
                     matches = [game for game in games if game.time_class == key[1]]
-                    if len(matches) >= limit or len(games) < fetched_limit:
+                    if len(matches) >= limit or complete:
                         return matches if len(matches) <= limit else matches[:limit]
-            games = await load()
+            games, complete = await load()
             # Bound both the lifetime and the amount of retained PGN data. A refresh
             # invalidates every tab for this player, not the other players' statistics.
             expired = time.monotonic() - 45
-            for other, (stored, _, _) in tuple(self._entries.items()):
+            for other, (stored, _, _, _) in tuple(self._entries.items()):
                 if stored < expired or (refresh and other[0] == key[0]):
                     del self._entries[other]
             self._entries.pop(key, None)
             size = sum(len(entry[2]) for entry in self._entries.values()) + len(games)
             while self._entries and (size > 8000 or len(self._entries) >= 64):
                 size -= len(self._entries.pop(next(iter(self._entries)))[2])
-            self._entries[key] = (time.monotonic(), limit, games)
+            self._entries[key] = (time.monotonic(), limit, games, complete)
             return games

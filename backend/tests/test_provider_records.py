@@ -129,6 +129,94 @@ async def test_chesscom_refresh_does_not_cache_an_archive_failure(records):
         assert attempts == 3
 
 
+@pytest.mark.anyio
+async def test_chesscom_millisecond_lower_bound_excludes_earlier_second(records):
+    def provider(request):
+        if request.url.path.endswith("/archives"):
+            return Response(200, json={"archives": ["https://provider.test/player/abe/games/2025/01"]})
+        base = {
+            "white": {"username": "Abe", "result": "win"},
+            "black": {"username": "Bea", "result": "resigned"},
+            "time_class": "blitz",
+        }
+        return Response(200, json={"games": [
+            {**base, "uuid": "before", "end_time": 1736800000},
+            {**base, "uuid": "after", "end_time": 1736800001},
+        ]})
+
+    async with records(provider) as client:
+        response = await client.get("/games/chess.com/Abe", params={"since_ms": 1736800000001})
+        assert response.status_code == 200
+        assert [game["game_id"] for game in response.json()] == ["after"]
+
+
+@pytest.mark.anyio
+async def test_lichess_zero_timestamp_bounds_are_forwarded(records):
+    requests = []
+
+    def provider(request):
+        requests.append(request.url.params)
+        return Response(200, text="")
+
+    async with records(provider) as client:
+        response = await client.get("/games/lichess/bea", params={"since_ms": 0, "until_ms": 0})
+        assert response.status_code == 200
+        assert response.json() == []
+        assert requests[0]["since"] == "0"
+        assert requests[0]["until"] == "0"
+
+
+@pytest.mark.anyio
+async def test_lichess_filtered_full_aggregate_is_not_treated_as_exhaustive(records):
+    requests = []
+
+    def provider(request):
+        requests.append(request.url.params["perfType"])
+        base = {
+            "variant": "standard", "speed": "blitz", "status": "mate",
+            "players": {"white": {"user": {"id": "bea", "name": "Bea"}}, "black": {}},
+        }
+        if requests[-1] == "blitz":
+            rows = [{**base, "id": "older"}]
+        else:
+            rows = [{**base, "id": "skipped", "status": "aborted"}, {**base, "id": "newer"}]
+        return Response(200, text="".join(json.dumps(row) + "\n" for row in rows))
+
+    async with records(provider) as client:
+        aggregate = await client.get("/games/lichess/bea?time_class=all&max_games=2")
+        assert [game["game_id"] for game in aggregate.json()] == ["newer"]
+        filtered = await client.get("/games/lichess/bea?time_class=blitz&max_games=2")
+        assert [game["game_id"] for game in filtered.json()] == ["older"]
+        assert requests == ["bullet,blitz,rapid,classical", "blitz"]
+
+
+@pytest.mark.anyio
+async def test_expired_specific_cache_entry_does_not_hide_fresh_aggregate(monkeypatch):
+    from types import SimpleNamespace
+    from app.shared.services import platform_client
+
+    now = [100.0]
+    monkeypatch.setattr(platform_client.time, "monotonic", lambda: now[0])
+    cache = GameHistoryCache()
+    calls = []
+
+    async def load_specific():
+        calls.append("specific")
+        return [SimpleNamespace(time_class="blitz")], True
+
+    async def load_aggregate():
+        calls.append("aggregate")
+        return [SimpleNamespace(time_class="blitz"), SimpleNamespace(time_class="rapid")], True
+
+    await cache.get(("bea", "blitz"), 2, load_specific, refresh=False)
+    now[0] += 30
+    await cache.get(("bea", "all"), 3, load_aggregate, refresh=False)
+    now[0] += 16
+    result = await cache.get(("bea", "blitz"), 2, load_specific, refresh=False)
+    assert [game.time_class for game in result] == ["blitz"]
+    assert calls == ["specific", "aggregate"]
+
+
 def test_mixed_fractional_and_whole_seconds_in_provider_clocks():
     parsed = parse_pgn('1. e4 {[%clk 0:01:00]} e5 {[%clk 0:00:30]} 2. Nf3 {[%clk 0:00:29.82]} *', pressure_threshold=30)
     assert parsed and parsed.white_time_pressure_moves == 1 and parsed.black_time_pressure_moves == 0

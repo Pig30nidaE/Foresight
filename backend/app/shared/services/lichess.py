@@ -250,7 +250,7 @@ class LichessService:
         uname = _api_username(username)
         cache_key = (uname, perf_type, since_ms, until_ms, clocks, evals)
 
-        async def load() -> list[GameSummary]:
+        async def load() -> tuple[list[GameSummary], bool]:
             params = {
                 "max": fetch_max,
                 "opening": "true",
@@ -263,9 +263,9 @@ class LichessService:
             }
             if perf_type:
                 params["perfType"] = "bullet,blitz,rapid,classical" if perf_type == "all" else perf_type
-            if since_ms:
+            if since_ms is not None:
                 params["since"] = since_ms
-            if until_ms:
+            if until_ms is not None:
                 params["until"] = until_ms
 
             async with httpx.AsyncClient(timeout=90, trust_env=False) as client:
@@ -274,9 +274,11 @@ class LichessService:
                     headers=self._get_headers(), params=params,
                 )
             games: list[GameSummary] = []
+            received = 0
             for line in resp.iter_lines():
                 if not line.strip():
                     continue
+                received += 1
                 raw = json.loads(line)
                 if raw.get("status") in {"aborted", "created", "started", "noStart"}:
                     continue
@@ -287,7 +289,7 @@ class LichessService:
                     games.append(game)
                 if len(games) == fetch_max:
                     break
-            return games
+            return games, received < fetch_max
 
         return await self._history.get(cache_key, fetch_max, load, refresh=refresh)
 
