@@ -90,10 +90,8 @@ export const getMyAnalyzedGames = async (
   pageSize: number,
   q?: string,
   depth?: number,
-  signal?: AbortSignal,
 ): Promise<PaginatedProfileList<SavedAnalyzedGameItem>> => {
   const { data } = await api.get<PaginatedProfileList<SavedAnalyzedGameItem>>("/me/analyzed-games", {
-    signal,
     params: {
       page,
       page_size: pageSize,
@@ -104,6 +102,16 @@ export const getMyAnalyzedGames = async (
   });
   return data;
 };
+
+export type ReviewIndexItem = Pick<SavedAnalyzedGameItem, "game_id" | "color" | "accuracy">;
+
+export async function getMyReviewIndex(
+  token: string, platform: Platform, username: string, gameIds: string[], signal: AbortSignal,
+): Promise<ReviewIndexItem[]> {
+  const { data } = await api.post<ReviewIndexItem[]>("/me/review-index",
+    { platform, username, game_ids: gameIds }, { signal, headers: authHeaders(token) });
+  return data;
+}
 
 export const getMyAnalyzedGame = async (
   token: string,

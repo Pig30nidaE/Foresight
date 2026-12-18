@@ -19,6 +19,8 @@ from app.models.forum_schemas import (
 	MyCommentListResponse,
 	MyPostListResponse,
 	ProfileUpdateRequest,
+	ReviewIndexItem,
+	ReviewIndexRequest,
 	SavedAnalyzedGameCreateRequest,
 	SavedAnalyzedGameDetail,
 	SavedAnalyzedGameItem,
@@ -199,6 +201,17 @@ async def get_my_analyzed_games(
 		q=q,
 		depth=depth,
 	)
+
+
+@router.post("/me/review-index", response_model=list[ReviewIndexItem])
+@limiter.limit("60/minute")
+async def get_my_review_index(
+    request: Request,
+    payload: ReviewIndexRequest,
+    db: AsyncSession = Depends(get_async_session),
+    me: User = Depends(get_current_user),
+):
+    return await review_service.review_index(db, me.id, payload)
 
 
 @router.get("/me/analyzed-games/{saved_game_id}", response_model=SavedAnalyzedGameDetail)

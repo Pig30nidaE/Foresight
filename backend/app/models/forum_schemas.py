@@ -226,6 +226,19 @@ class SavedAnalyzedGameCreateRequest(BaseModel):
     dashboard_href: str | None = Field(None, max_length=1024)
 
 
+class ReviewIndexRequest(BaseModel):
+    platform: Platform
+    username: str = Field(min_length=1, max_length=100)
+    # One provider page and an optional pinned historical game.
+    game_ids: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(min_length=1, max_length=101)
+
+
+class ReviewIndexItem(BaseModel):
+    game_id: str
+    color: Literal["white", "black"] | None
+    accuracy: float | None
+
+
 class SavedAnalyzedGameItem(BaseModel):
     id: uuid.UUID
     game_id: str

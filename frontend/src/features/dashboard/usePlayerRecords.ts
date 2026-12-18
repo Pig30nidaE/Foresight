@@ -2,21 +2,18 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
-import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueries, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { useSession } from "next-auth/react";
-import { getMyAnalyzedGames } from "@/features/user-profile/api";
-import type { SavedAnalyzedGameItem } from "@/features/user-profile/types";
+import { getMyReviewIndex, type ReviewIndexItem } from "@/features/user-profile/api";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
 import { useTranslation } from "@/shared/lib/i18n";
 import type { Platform } from "@/shared/types";
 import { gameLookup, getPlayerProfile, getRecentGamesList } from "./api";
 import { sessionUserKey } from "@/shared/lib/sessionUserKey";
-import { gameRows, type TimeFilter } from "./records";
+import { gameRows, type RecordRow, type TimeFilter } from "./records";
 import type { GameSummaryItem } from "./types";
 
 const batch = 100;
-// /me/analyzed-games accepts up to 50, independently of provider history.
-const reviewBatch = 50;
 const options = { staleTime: 300_000, gcTime: 1_800_000, refetchOnWindowFocus: false, retry: false };
 
 export function useProviderCooldown(error: unknown, updatedAt: number) {
@@ -104,25 +101,40 @@ export function usePlayerRecords(platform: Platform, username: string, control: 
   return { profile, history, rows, focusIndex, finding, pinned, target: lookup ? target : undefined, refresh };
 }
 
-export function useReviewedGames(platform: Platform, username: string) {
+function mergeReviews(results: { data: ReviewIndexItem[] | undefined }[]) {
+  const reviews = new Map<string, ReviewIndexItem>();
+  for (const { data } of results) {
+    if (data) for (const item of data) reviews.set(item.game_id, item);
+  }
+  return reviews;
+}
+
+export function useReviewedGames(platform: Platform, username: string, rows: RecordRow[], pinnedId?: string) {
   const { data, status } = useSession();
   const user = sessionUserKey(data);
-  return useQuery({
-    ...options,
-    queryKey: ["reviewed-games", user, platform, username.toLowerCase()],
-    enabled: status === "authenticated" && !!user,
-    queryFn: async ({ signal }) => {
-      const token = await getBackendJwt();
-      const reviews = new Map<string, SavedAnalyzedGameItem>();
-      if (!token) return reviews;
-      for (let page = 1; ; page++) {
-        const result = await getMyAnalyzedGames(token, page, reviewBatch, username, undefined, signal);
-        for (const item of result.items) {
-          if (item.platform && item.platform !== platform) continue;
-          if (!reviews.has(item.game_id)) reviews.set(item.game_id, item);
-        }
-        if (page * reviewBatch >= result.total) return reviews;
-      }
-    },
-  }).data;
+  // Stable batches keep earlier pages cached when another 100 records are loaded.
+  const pages = useMemo(() => {
+    const ids: string[][] = [];
+    for (let i = 0; i < rows.length; i++) {
+      if (i % batch === 0) ids.push([]);
+      ids[ids.length - 1].push(rows[i].game.game_id);
+    }
+    if (pinnedId) {
+      if (!ids.length) ids.push([]);
+      ids[0].push(pinnedId);
+    }
+    return ids;
+  }, [rows, pinnedId]);
+
+  return useQueries({
+    queries: status === "authenticated" && user ? pages.map((ids) => ({
+      ...options,
+      queryKey: ["reviewed-games", user, platform, username.toLowerCase(), ids],
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        const token = await getBackendJwt();
+        return token ? getMyReviewIndex(token, platform, username, ids, signal) : [];
+      },
+    })) : [],
+    combine: mergeReviews,
+  });
 }

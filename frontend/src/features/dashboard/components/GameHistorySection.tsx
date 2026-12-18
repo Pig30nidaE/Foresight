@@ -33,7 +33,7 @@ export default function GameHistorySection({ profile, control, rows, stats, focu
   const { username, platform } = profile;
   const queue = useAnalysisQueue();
   const { stockfishDepth } = useSettings();
-  const reviewed = useReviewedGames(platform, username);
+  const reviewed = useReviewedGames(platform, username, rows, pinned?.game.game_id);
   const [side, setSide] = useState<Side | "all">("all");
   const [outcome, setOutcome] = useState<GameResult | "all">("all");
   const [page, setPage] = useState(focusIndex < 0 ? 0 : Math.floor(focusIndex / pageSize));
@@ -47,7 +47,7 @@ export default function GameHistorySection({ profile, control, rows, stats, focu
 
   function accuracyFor({ game, side }: RecordRow) {
     const local = queue.getItem(platform, game.game_id, stockfishDepth, game.pgn);
-    const persisted = reviewed?.get(game.game_id);
+    const persisted = reviewed.get(game.game_id);
     const analysis = local?.status === "complete" ? local.result?.[`${side}_analysis`] : null;
     return analysis?.accuracy ?? (persisted?.color === side ? persisted.accuracy : null) ?? game.accuracy;
   }
@@ -67,7 +67,7 @@ export default function GameHistorySection({ profile, control, rows, stats, focu
   function record(row: RecordRow) {
     const { game } = row;
     return <GameRecord key={game.game_id} row={row} focused={pinned === row || rows[focusIndex] === row} username={username}
-      accuracy={accuracyFor(row)} reviewed={!!(reviewed?.has(game.game_id) || queue.getItem(platform, game.game_id, stockfishDepth, game.pgn)?.result)} />;
+      accuracy={accuracyFor(row)} reviewed={!!(reviewed.has(game.game_id) || queue.getItem(platform, game.game_id, stockfishDepth, game.pgn)?.result)} />;
   }
 
   function goToPage(index: number) {

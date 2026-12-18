@@ -13,6 +13,7 @@ from app.db.session import AsyncSessionLocal
 from app.features.profile.services.pagination import activity_page
 from app.features.profile.services.review_metrics import REPORT_DAYS, analysis_report, review_metrics
 from app.features.profile.services.review_proof import ReviewSource
+from app.models.forum_schemas import ReviewIndexRequest
 from app.models.profile_reviews import AnalysisReport, BrilliantCardList
 from app.models.schemas import Platform
 
@@ -98,6 +99,22 @@ def list_summary():
     # Only a full review needs its signed proof and per-move details.
     detail = cast(["review_proof", "tier_counts", "opponent_accuracy", "highlight_ply"], ARRAY(Text))
     return SavedAnalyzedGame.summary.op("-")(detail).label("summary")
+
+
+async def review_index(db: AsyncSession, user_id: UUID, request: ReviewIndexRequest):
+    """Match the history list's newest review per game without sending its private details."""
+    game = SavedAnalyzedGame
+    # Bookmarks predating the platform column only have a participant label.
+    legacy = and_(game.platform == "", game.label.icontains(request.username, autoescape=True))
+    stmt = (
+        select(game.game_id, game.summary["color"].astext.label("color"),
+               game.summary["accuracy"].astext.label("accuracy"))
+        .where(game.user_id == user_id, game.expires_at > datetime.now(timezone.utc),
+               game.game_id.in_(request.game_ids), or_(game.platform == request.platform.value, legacy))
+        .distinct(game.game_id)
+        .order_by(game.game_id, game.analyzed_at.desc(), game.id.desc())
+    )
+    return (await db.execute(stmt)).mappings().all()
 
 
 async def get_report(db: AsyncSession, me: User, platform: Platform | None) -> AnalysisReport:

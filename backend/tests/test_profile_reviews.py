@@ -305,6 +305,42 @@ async def test_resaving_expired_game_cannot_restore_old_review(client):
 
 
 @pytest.mark.anyio
+async def test_dashboard_index_limits_private_data_to_requested_games_and_latest_depth(client):
+    http, sessions = client
+    stamp = datetime.now(timezone.utc)
+    async with sessions.begin() as db:
+        user = await db.scalar(select(User).where(User.public_id == "first"))
+
+        def entry(key, platform="lichess", depth=12, accuracy=0, expired=False):
+            return SavedAnalyzedGame(
+                user_id=user.id, platform=platform, game_id=key, depth=depth, label="Alice vs Bob",
+                analyzed_at=stamp - timedelta(minutes=depth), expires_at=stamp + timedelta(days=-1 if expired else 1),
+                summary={"color": "black", "accuracy": accuracy, "review_proof": "private"} if platform else None,
+            )
+
+        db.add_all([entry("match"), entry("match", depth=24, accuracy=85), entry("unrequested"),
+                    entry("match", "chess.com", 12, 76), entry("gone", expired=True), entry("old", "")])
+
+    async def lookup(ids, **kwargs):
+        payload = {"platform": "lichess", "username": "alice", "game_ids": ids, **kwargs}
+        return await http.post("/me/review-index", json=payload)
+
+    http.headers["x-account"] = "first"
+    ids = ["match", "match", "gone", "old"]
+    result = await lookup(ids)
+    assert result.headers["cache-control"] == "private, no-store"
+    assert result.json() == [{"game_id": "match", "color": "black", "accuracy": 0},
+                             {"game_id": "old", "color": None, "accuracy": None}]
+    assert (await lookup(["old"], username="Carol")).json() == []
+    assert (await lookup(["match"], platform="chess.com")).json()[0]["accuracy"] == 76
+    assert (await lookup(["match"] + [str(i) for i in range(100)])).status_code == 200
+    for invalid in ([], ["a"] * 102, [""], ["x" * 121]):
+        assert (await lookup(invalid)).status_code == 422
+    http.headers["x-account"] = "second"
+    assert (await lookup(ids)).json() == []
+
+
+@pytest.mark.anyio
 async def test_history_paging_preserves_ties_and_excludes_expired_games(client):
     http, sessions = client
     http.headers["x-account"] = "first"
