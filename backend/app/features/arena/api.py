@@ -10,7 +10,7 @@ import chess
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
 
 from app.db import session
 from app.shared.services import opening_db
@@ -120,6 +120,9 @@ async def get_schedules(limit: int = Query(40, ge=1, le=100), offset: int = Quer
         return await management.list_schedules(conn, limit, offset, include_drafts=False)
 
 
+_OPENING_STATE_ERROR = "오프닝 수집 상태를 읽거나 저장할 수 없습니다. 예약 파일과 저장소를 확인하세요."
+
+
 @router.get("/admin/openings", dependencies=[Depends(_admin)])
 async def admin_openings(response: Response):
     response.headers["Cache-Control"] = "no-store"
@@ -128,7 +131,10 @@ async def admin_openings(response: Response):
     except OpeningPoolUnavailable:
         # A failed read must not prevent the operator from collecting a new pool.
         ranking = []
-    return {"job": opening_jobs.status(), "ranking": ranking}
+    try:
+        return {"job": opening_jobs.status(), "ranking": ranking}
+    except (OSError, ValidationError) as exc:
+        raise HTTPException(503, _OPENING_STATE_ERROR) from exc
 
 
 @router.put("/admin/openings", dependencies=[Depends(_admin)])
@@ -137,6 +143,8 @@ async def schedule_openings(body: Schedule):
         return opening_jobs.configure(body)
     except LockTimeout as exc:
         raise HTTPException(409, "다른 운영자가 수집 설정을 변경 중입니다.") from exc
+    except (OSError, ValidationError) as exc:
+        raise HTTPException(503, _OPENING_STATE_ERROR) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -147,6 +155,8 @@ async def collect_openings():
         return opening_jobs.start()
     except LockTimeout as exc:
         raise HTTPException(409, "이미 오프닝을 수집 중입니다.") from exc
+    except (OSError, ValidationError) as exc:
+        raise HTTPException(503, _OPENING_STATE_ERROR) from exc
 
 
 @router.get("/admin/providers", dependencies=[Depends(_admin)])

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from filelock import FileLock, Timeout
-from pydantic import AwareDatetime, BaseModel, ConfigDict, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, ValidationError, model_validator
 
 from app.features.opening_tier.services.opening_tier_service import CACHE_DIR, collect_popular_openings
 
@@ -58,6 +58,16 @@ class CollectionState(BaseModel):
     last_success: AwareDatetime | None = None
     result: dict | None = None
 
+    @model_validator(mode="after")
+    def check_reservation(self):
+        start = self.schedule.start_at
+        if (start is None) != (self.next_run_at is None):
+            raise ValueError("Inconsistent collection schedule")
+        if start is not None and self.next_run_at is not None:
+            if self.next_run_at < start or (self.schedule.frequency == "once" and self.next_run_at != start):
+                raise ValueError("Unexpected collection time")
+        return self
+
 
 class OpeningJobs:
     """The schedule lives on the same persistent volume as the published ranking.
@@ -79,9 +89,10 @@ class OpeningJobs:
         return FileLock(str(self.path) + ".run.lock", timeout=0, thread_local=False)
 
     def _read(self) -> CollectionState:
-        if not self.path.exists():
+        try:
+            return CollectionState.model_validate_json(self.path.read_bytes())
+        except FileNotFoundError:
             return CollectionState()
-        return CollectionState.model_validate_json(self.path.read_bytes())
 
     def _write(self, state: CollectionState):
         tmp = self.path.with_suffix(".tmp")
@@ -149,14 +160,17 @@ class OpeningJobs:
             logger.exception("Opening collection failed; retaining the previous ranking")
             status = "failed"
         finally:
-            with self._state_lock():
-                state = self._read()
-                state.status = status
-                state.finished_at = datetime.now(KST)
-                if status == "succeeded":
-                    state.result = summary
-                    state.last_success = state.finished_at
-                self._write(state)
+            try:
+                with self._state_lock():
+                    state = self._read()
+                    state.status = status
+                    state.finished_at = datetime.now(KST)
+                    if status == "succeeded":
+                        state.result = summary
+                        state.last_success = state.finished_at
+                    self._write(state)
+            except (OSError, ValidationError, Timeout) as exc:
+                logger.error("Cannot record opening collection outcome: %s", type(exc).__name__)
 
     def _arm(self, when: datetime | None):
         if self.timer:
@@ -172,12 +186,19 @@ class OpeningJobs:
                 # A manual collection is in progress. Keep this reservation, but
                 # never issue concurrent or burst catch-up requests to Explorer.
                 await asyncio.sleep(60)
-                when = self._read().next_run_at
+            except (OSError, ValidationError) as exc:
+                logger.error("Opening schedule stopped: %s", type(exc).__name__)
+                return
 
     @asynccontextmanager
     async def lifespan(self):
         if os.getenv("ARENA_LOCAL_ADMIN") == "1" and len(os.getenv("ARENA_ADMIN_TOKEN", "")) >= 32:
-            self._arm(self._read().next_run_at)
+            # A damaged operator file must neither trigger a collection nor
+            # prevent the independent public API from starting.
+            try:
+                self._arm(self._read().next_run_at)
+            except (OSError, ValidationError) as exc:
+                logger.error("Opening schedule not loaded: %s", type(exc).__name__)
         try:
             yield
         finally:
