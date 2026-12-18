@@ -1,4 +1,5 @@
 """Provider provenance, final-pass awards and private My Page behavior."""
+import asyncio
 from datetime import datetime, timedelta, timezone
 import hashlib
 import os
@@ -17,7 +18,7 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.api.deps import get_current_user, get_token_payload
+from app.api.deps import get_current_user, get_token_payload, upsert_user_from_claims
 from app.api.routes import game_analysis, profile
 from app.core.config import settings
 from app.core.limiter import limiter
@@ -196,6 +197,65 @@ async def client(isolated_postgres, monkeypatch):
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.drop_all, tables=tables)
         await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_concurrent_first_session_requests_share_one_identity(client):
+    _, sessions = client
+    claims = {"provider": "lichess", "provider_account_id": "first-login", "name": "Same user"}
+
+    async def authenticate():
+        async with sessions() as db:
+            return await upsert_user_from_claims(db, claims)
+
+    users = await asyncio.gather(*(authenticate() for _ in range(5)))
+    assert len({user.id for user in users}) == 1
+    assert all(user.public_id and not user.signup_completed for user in users)
+    async with sessions.begin() as db:
+        user = await db.get(User, users[0].id)
+        user.display_name = "Chosen nickname"
+        user.signup_completed = True
+        user.avatar_sync_oauth = False
+        user.avatar_url = "/chess/knight.png"
+    claims["picture"] = "https://example.org/changed.png"
+    returning = await authenticate()
+    assert (returning.display_name, returning.avatar_url) == ("Chosen nickname", "/chess/knight.png")
+
+
+@pytest.mark.anyio
+async def test_profile_activity_handles_ties_moderation_and_empty_later_pages(client):
+    http, sessions = client
+    http.headers["x-account"] = "first"
+    async with sessions.begin() as db:
+        user = await db.scalar(select(User).where(User.public_id == "first"))
+        post = Post(public_id="p", author_id=user.id, title="Entry", body="가" * 500)
+        db.add(post)
+        await db.flush()
+        for i in range(4):
+            db.add(Comment(post_id=post.id, author_id=user.id, body=str(i), is_hidden=i == 3))
+
+    page1 = (await http.get("/me/comments?page_size=2")).json()
+    page2 = (await http.get("/me/comments?page=2&page_size=2")).json()
+    assert {c["body"] for c in page1["items"] + page2["items"]} == {"0", "1", "2", "3"}
+    assert (await http.get("/me/comments?page=3&page_size=2")).json() == {"total": 4, "items": []}
+    public = (await http.get("/users/first")).json()
+    assert public["comments_total"] == 3 and all(c["body"] != "3" for c in public["comments"])
+    assert public["posts"][0]["body_preview"] == "가" * 280 + "…"
+    empty = (await http.get("/users/first?posts_page=4&comments_page=4")).json()
+    assert (empty["posts_total"], empty["comments_total"]) == (1, 3)
+    assert empty["posts"] == empty["comments"] == []
+
+
+@pytest.mark.anyio
+async def test_history_search_treats_game_id_wildcards_as_text(client):
+    http, _ = client
+    http.headers["x-account"] = "first"
+    for key in ("id%1", "id_1", "idA1"):
+        response = await http.post("/me/analyzed-games", json={"game_id": key, "label": "QA", "depth": 12})
+        assert response.is_success
+    for char in ("%", "_"):
+        result = (await http.get("/me/analyzed-games", params={"q": f"qa {char}"})).json()
+        assert [game["game_id"] for game in result["items"]] == [f"id{char}1"]
 
 
 @pytest.mark.anyio

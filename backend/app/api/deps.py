@@ -2,6 +2,7 @@ from typing import Annotated
 
 from fastapi import Depends, Header, HTTPException, status
 from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -67,13 +68,8 @@ async def upsert_user_from_claims(db: AsyncSession, claims: dict) -> User:
     if avatar is not None:
         avatar = str(avatar).strip() or None
 
-    result = await db.execute(
-        select(User).where(
-            User.provider == provider,
-            User.provider_account_id == provider_account_id,
-        )
-    )
-    user = result.scalar_one_or_none()
+    identity = select(User).where(User.provider == provider, User.provider_account_id == provider_account_id)
+    user = (await db.execute(identity)).scalar_one_or_none()
 
     conflict_user = None
     if email:
@@ -90,7 +86,10 @@ async def upsert_user_from_claims(db: AsyncSession, claims: dict) -> User:
         ).scalar_one_or_none()
 
     if conflict_user is not None:
-        if conflict_user.signup_completed:
+        # A consent request may have completed while this login waited for the row.
+        if conflict_user.signup_completed or not await db.scalar(
+            delete(User).where(User.id == conflict_user.id, User.signup_completed.is_(False)).returning(User.id)
+        ):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail={
@@ -98,33 +97,32 @@ async def upsert_user_from_claims(db: AsyncSession, claims: dict) -> User:
                     "masked_email": mask_email_for_display(email),
                 },
             )
-        await db.execute(delete(User).where(User.id == conflict_user.id))
-        await db.flush()
 
-    if user:
+    try:
+        if user is None:
+            # The first authenticated page can start several requests in parallel.
+            # Only the provider identity conflict represents the same account.
+            user = await db.scalar(
+                insert(User).values(
+                    public_id=await next_unique_user_public_id(db),
+                    provider=provider, provider_account_id=provider_account_id,
+                    email=email, display_name=display_name, avatar_url=avatar,
+                ).on_conflict_do_nothing(constraint="uq_user_provider_account").returning(User)
+            )
+            if user is None:
+                user = (await db.execute(identity)).scalar_one()
+
         user.email = email
-        if getattr(user, "avatar_sync_oauth", True):
+        if user.avatar_sync_oauth:
             user.avatar_url = avatar
         if not user.signup_completed:
             user.display_name = display_name
-    else:
-        pub = await next_unique_user_public_id(db)
-        user = User(
-            public_id=pub,
-            provider=provider,
-            provider_account_id=provider_account_id,
-            email=email,
-            display_name=display_name,
-            avatar_url=avatar,
-            avatar_sync_oauth=True,
-        )
-        db.add(user)
+        if is_protected_admin_email(user.email):
+            user.role = "admin"
+            user.display_name = protected_admin_display_name()
 
-    if is_protected_admin_email(user.email):
-        user.role = "admin"
-        user.display_name = protected_admin_display_name()
-
-    try:
+        # The request session keeps loaded attributes after commit. Do not start
+        # another transaction (and hold a connection through an SSE response).
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
@@ -132,7 +130,6 @@ async def upsert_user_from_claims(db: AsyncSession, claims: dict) -> User:
             status_code=status.HTTP_409_CONFLICT,
             detail="계정 정보를 동기화하는 중 충돌이 발생했습니다. 잠시 후 다시 시도해 주세요.",
         ) from exc
-    await db.refresh(user)
     return user
 
 

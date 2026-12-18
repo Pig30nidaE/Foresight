@@ -495,11 +495,10 @@ async def get_my_analyzed_games_handler(
     if search:
         tokens = [token for token in search.split() if token]
         for token in tokens:
-            like = f"%{token}%"
             where_clause.append(
                 or_(
-                    SavedAnalyzedGame.label.ilike(like),
-                    SavedAnalyzedGame.game_id.ilike(like),
+                    SavedAnalyzedGame.label.icontains(token, autoescape=True),
+                    SavedAnalyzedGame.game_id.icontains(token, autoescape=True),
                 )
             )
 
@@ -573,10 +572,52 @@ async def delete_my_analyzed_game_handler(
     await db.commit()
 
 
-def _post_item(post: Post) -> MyPostListItem:
-    item = MyPostListItem.model_validate(post)
-    item.thumbnail_fen = thumbnail_fen_for_post(item.pgn_text, item.fen_initial, item.paper.ply if item.paper else None)
-    return item
+async def _activity_page(db: AsyncSession, stmt, page: int, page_size: int):
+    offset = (page - 1) * page_size
+    rows = (await db.execute(
+        stmt.add_columns(func.count().over().label("_total")).offset(offset).limit(page_size)
+    )).all()
+    if rows:
+        total = rows[0]._total
+    elif offset:
+        total = await db.scalar(stmt.order_by(None).with_only_columns(func.count(), maintain_column_froms=True))
+    else:
+        total = 0
+    return rows, total
+
+
+async def _posts_page(db: AsyncSession, filters, page: int, page_size: int) -> MyPostListResponse:
+    stmt = (
+        select(
+            Post.id, Post.public_id, Post.title, func.left(Post.body, 281).label("body_preview"),
+            Post.created_at, Post.updated_at, Post.board_category, Post.thumbnail_image_url,
+            Post.pgn_text, Post.fen_initial, Post.paper,
+        )
+        .where(*filters)
+        .order_by(Post.created_at.desc(), Post.id.desc())
+    )
+    rows, total = await _activity_page(db, stmt, page, page_size)
+    items = [MyPostListItem.model_validate(row) for row in rows]
+    for item in items:
+        item.thumbnail_fen = thumbnail_fen_for_post(item.pgn_text, item.fen_initial, item.paper.ply if item.paper else None)
+    return MyPostListResponse(total=total, items=items)
+
+
+async def _comments_page(db: AsyncSession, filters, page: int, page_size: int) -> MyCommentListResponse:
+    stmt = (
+        select(
+            Comment.id, Comment.body, Comment.created_at, Comment.post_id,
+            Post.public_id.label("post_public_id"), Post.title.label("post_title"),
+            Post.board_category.label("post_board_category"),
+        )
+        .join(Post, Post.id == Comment.post_id)
+        .where(*filters)
+        .order_by(Comment.created_at.desc(), Comment.id.desc())
+    )
+    rows, total = await _activity_page(db, stmt, page, page_size)
+    return MyCommentListResponse(
+        total=total, items=[MyCommentListItem.model_validate(row, from_attributes=True) for row in rows],
+    )
 
 
 async def get_my_posts_handler(
@@ -598,26 +639,7 @@ async def get_my_posts_handler(
             Post.paper["opening"].as_string().icontains(search, autoescape=True),
             Post.pgn_text.icontains(search, autoescape=True),
         ))
-    offset = (page - 1) * page_size
-    stmt = (
-        select(
-            Post,
-            func.count(Post.id).over().label("_total"),
-        )
-        .where(*where_posts)
-        .order_by(Post.created_at.desc(), Post.id.desc())
-        .offset(offset)
-        .limit(page_size)
-    )
-    result = await db.execute(stmt)
-    rows_with_total = result.all()
-    total = rows_with_total[0][1] if rows_with_total else 0
-    if not rows_with_total and offset:
-        total = await db.scalar(select(func.count()).select_from(Post).where(*where_posts))
-    return MyPostListResponse(
-        total=int(total),
-        items=[_post_item(row[0]) for row in rows_with_total],
-    )
+    return await _posts_page(db, where_posts, page, page_size)
 
 
 async def get_my_comments_handler(
@@ -632,38 +654,7 @@ async def get_my_comments_handler(
         Comment.deleted_at.is_(None),
         Post.deleted_at.is_(None),
     )
-    offset = (page - 1) * page_size
-    stmt = (
-        select(
-            Comment,
-            Post,
-            func.count(Comment.id).over().label("_total"),
-        )
-        .join(Post, Post.id == Comment.post_id)
-        .where(*where_comments)
-        .order_by(Comment.created_at.desc())
-        .offset(offset)
-        .limit(page_size)
-    )
-    result = await db.execute(stmt)
-    rows_with_total = result.all()
-    total = rows_with_total[0][2] if rows_with_total else 0
-    rows = [(r[0], r[1]) for r in rows_with_total]
-    return MyCommentListResponse(
-        total=int(total),
-        items=[
-            MyCommentListItem(
-                id=c.id,
-                body=c.body,
-                created_at=c.created_at,
-                post_id=p.id,
-                post_public_id=p.public_id,
-                post_title=p.title,
-                post_board_category=p.board_category,
-            )
-            for c, p in rows
-        ],
-    )
+    return await _comments_page(db, where_comments, page, page_size)
 
 
 async def _profile_user(db: AsyncSession, user_id: str) -> User:
@@ -718,18 +709,7 @@ async def get_user_public_profile_handler(
         Post.deleted_at.is_(None),
         Post.is_hidden.is_(False),
     )
-    posts_total = (await db.execute(select(func.count()).select_from(Post).where(*where_posts))).scalar_one()
-    p_off = (posts_page - 1) * posts_page_size
-    posts = (
-        await db.execute(
-            select(Post)
-            .where(*where_posts)
-            .order_by(Post.created_at.desc())
-            .offset(p_off)
-            .limit(posts_page_size)
-        )
-    ).scalars().all()
-
+    posts = await _posts_page(db, where_posts, posts_page, posts_page_size)
     where_comments = (
         Comment.author_id == user.id,
         Comment.deleted_at.is_(None),
@@ -737,25 +717,7 @@ async def get_user_public_profile_handler(
         Post.deleted_at.is_(None),
         Post.is_hidden.is_(False),
     )
-    comments_total = (
-        await db.execute(
-            select(func.count())
-            .select_from(Comment)
-            .join(Post, Post.id == Comment.post_id)
-            .where(*where_comments)
-        )
-    ).scalar_one()
-    c_off = (comments_page - 1) * comments_page_size
-    comments = (
-        await db.execute(
-            select(Comment, Post)
-            .join(Post, Post.id == Comment.post_id)
-            .where(*where_comments)
-            .order_by(Comment.created_at.desc())
-            .offset(c_off)
-            .limit(comments_page_size)
-        )
-    ).all()
+    comments = await _comments_page(db, where_comments, comments_page, comments_page_size)
     show_collection = user.profile_public and getattr(user, "collection_public", False)
     return UserPublicProfileResponse(
         id=user.id,
@@ -767,21 +729,10 @@ async def get_user_public_profile_handler(
         customization=getattr(user, "customization", {}),
         collection_public=show_collection,
         collection_count=await review_service.collection_count(db, user.id) if show_collection else None,
-        posts_total=int(posts_total),
-        comments_total=int(comments_total),
-        posts=[_post_item(p) for p in posts],
-        comments=[
-            MyCommentListItem(
-                id=c.id,
-                body=c.body,
-                created_at=c.created_at,
-                post_id=p.id,
-                post_public_id=p.public_id,
-                post_title=p.title,
-                post_board_category=p.board_category,
-            )
-            for c, p in comments
-        ],
+        posts_total=posts.total,
+        comments_total=comments.total,
+        posts=posts.items,
+        comments=comments.items,
     )
 
 
