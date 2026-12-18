@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { readAdminBody } from "@/features/arena/admin/requestBody";
 import { ADMIN_COOKIE, adminJson, adminSessionExpiry, adminToken, checkAdminRequest } from "@/features/arena/admin/serverAuth";
 import { resolveApiBaseUrl } from "@/shared/lib/apiBaseUrl";
 
@@ -38,9 +39,9 @@ async function forward(request: NextRequest, context: RouteContext) {
 
   let body: string | undefined;
   if (request.method !== "GET") {
-    if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json") return adminJson({ detail: "JSON 요청이 필요합니다." }, 415);
-    body = await request.text();
-    if (Buffer.byteLength(body, "utf8") > 4 * 1024 * 1024) return adminJson({ detail: "요청이 너무 큽니다." }, 413);
+    const result = await readAdminBody(request, 4 * 1024 * 1024);
+    if ("status" in result) return adminJson({ detail: result.detail }, result.status);
+    body = result.text;
   }
   const base = (process.env.FORESIGHT_INTERNAL_API_URL || resolveApiBaseUrl()).replace(/\/+$/, "");
   try {

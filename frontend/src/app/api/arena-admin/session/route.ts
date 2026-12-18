@@ -1,12 +1,15 @@
 import type { NextRequest } from "next/server";
+import { readAdminBody } from "@/features/arena/admin/requestBody";
 import { adminJson, adminPasswordMatches, adminToken, checkAdminRequest, endAdminSession, startAdminSession } from "@/features/arena/admin/serverAuth";
 
 export async function POST(request: NextRequest) {
   const rejection = checkAdminRequest(request);
   if (rejection) return rejection;
-  if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json") return adminJson({ detail: "JSON 요청이 필요합니다." }, 415);
+  // Enough for the 1,024-character password limit even with JSON escapes.
+  const result = await readAdminBody(request, 8 * 1024);
+  if ("status" in result) return adminJson({ detail: result.detail }, result.status);
   let password: unknown;
-  try { password = (await request.json())?.password; }
+  try { password = JSON.parse(result.text)?.password; }
   catch { return adminJson({ detail: "잘못된 요청입니다." }, 400); }
   const token = adminToken()!;
   if (typeof password !== "string" || password.length > 1024 || !adminPasswordMatches(password, token)) {
