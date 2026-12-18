@@ -26,9 +26,10 @@ export default function PublicUserProfileView() {
       posts_page_size: activitySize,
       comments_page_size: activitySize,
     }),
+    staleTime: 0,
     gcTime: 0,
     retry: false,
-    placeholderData: (previous) => previous,
+    placeholderData: (previous, query) => query?.queryKey[1] === userId ? previous : undefined,
   });
 
   return (
@@ -46,7 +47,7 @@ export default function PublicUserProfileView() {
       ) : (
         <>
           <h1 className="sr-only">{profile.display_name}</h1>
-          <Collection profile={profile} visitor />
+          <Collection key={`${profile.id}:${profile.collection_public}`} profile={profile} visitor />
           <Activity tab={tab} onTab={(next) => { setTab(next); setPage(1); }}
             items={profile[tab]} page={page} total={tab === "posts" ? profile.posts_total : profile.comments_total}
             onPage={setPage} busy={isFetching} totals={{ posts: profile.posts_total, comments: profile.comments_total }} />

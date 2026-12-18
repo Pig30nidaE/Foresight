@@ -43,12 +43,12 @@ export default function Collection({ profile, visitor = false }: { profile: User
       ? getPublicBrilliantCards(profile.public_id, page, pageSize)
       : getMyBrilliantCards(await profileToken(), page, pageSize),
     enabled: visible,
-    gcTime: visitor ? 0 : undefined,
+    ...(visitor && { staleTime: 0, gcTime: 0, retry: false }),
   });
   const total = cards.data?.total ?? profile.collection_count ?? 0;
   const first = total - (page - 1) * pageSize;
   const number = first - (index ?? 0);
-  const card = index !== null ? cards.data?.items[index] : null;
+  const card = index !== null && !cards.isError ? cards.data?.items[index] : null;
   const moveBy = (delta: number) => {
     if (!card || total < 2) return;
     const next = (total - number + delta + total) % total;
@@ -99,7 +99,7 @@ export default function Collection({ profile, visitor = false }: { profile: User
           <Pager page={page} onPage={setPage} size={pageSize} total={total} />
         </>
       )}
-      {index !== null && (
+      {visible && index !== null && (
         <ProfileDialog title={heading} width={540} customHeader className={`${styles.expanded} ${editions[number % 4] ?? styles.jade}`} onClose={() => setIndex(null)} onKeyDown={(event) => {
           if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
             event.preventDefault();

@@ -17,7 +17,12 @@ import styles from "../components/forum-paper.module.css";
 
 export function SharedArticle({ token }: { token: string }) {
   const { t, language } = useTranslation();
-  const { data, error } = useQuery({ queryKey: ["community", "shared", token], queryFn: () => getSharedDraft(token), gcTime: 0, retry: false });
+  const { data, error } = useQuery({
+    queryKey: ["community", "shared", token],
+    queryFn: () => getSharedDraft(token),
+    // A link can be revoked while the reader has this tab in the background.
+    staleTime: 0, gcTime: 0, retry: false,
+  });
   return <>
     <div className={styles.bar}><Link href="/forum" className={styles.button}><ArrowLeft size={15} />{language === "ko" ? "목록" : "List"}</Link></div>
     {error ? <p className={styles.error} role="alert">{t("forum.error.loadPost")}</p> : data ? <ArticleSpread article={data.draft} author={data.author} /> : <p role="status" className={styles.status}>{t("forum.loadingShort")}</p>}
