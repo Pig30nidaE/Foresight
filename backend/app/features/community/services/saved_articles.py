@@ -2,13 +2,14 @@ import secrets
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, literal, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.forum import Post, SavedArticle, User
 from app.features.community.domain.board_annotations import validate_board_annotations_payload
 from app.features.community.domain.chess import thumbnail_fen_for_post, validate_fen_optional, validate_pgn_optional
+from app.features.community.services.paper_summary import paper_summary
 from app.models.forum_schemas import ArticleDraft, SavedArticleOut
 
 
@@ -17,16 +18,19 @@ async def list_saved(db: AsyncSession, me: User) -> list[SavedArticleOut]:
     stmt = (
         select(
             SavedArticle.id, SavedArticle.updated_at, Post.public_id,
-            func.coalesce(Post.paper, SavedArticle.draft["paper"]),
+            paper_summary(func.coalesce(Post.paper, SavedArticle.draft["paper"])),
             *(func.coalesce(getattr(Post, field), SavedArticle.draft[field].as_string())
               for field in ("title", "fen_initial", "pgn_text", "thumbnail_image_url")),
         )
         .outerjoin(Post, SavedArticle.post_id == Post.id)
         .where(
             SavedArticle.user_id == me.id,
-            or_(SavedArticle.post_id.is_(None), Post.is_hidden.is_(False) & Post.deleted_at.is_(None)),
+            or_(
+                SavedArticle.post_id.is_(None),
+                Post.is_hidden.is_(False) & Post.deleted_at.is_(None) & Post.board_category.is_(None),
+            ),
         )
-        .order_by(SavedArticle.updated_at.desc())
+        .order_by(SavedArticle.updated_at.desc(), SavedArticle.id.desc())
     )
     return [
         SavedArticleOut(
@@ -39,13 +43,15 @@ async def list_saved(db: AsyncSession, me: User) -> list[SavedArticleOut]:
 
 
 async def bookmark(db: AsyncSession, me: User, post_id: UUID) -> dict:
-    post = await db.get(Post, post_id)
-    if post is None or post.is_hidden or post.deleted_at is not None or post.board_category is not None:
-        raise HTTPException(status_code=404, detail="Article not found")
-    stmt = insert(SavedArticle).values(user_id=me.id, post_id=post_id).on_conflict_do_update(
+    visible = select(literal(me.id), Post.id).where(
+        Post.id == post_id, Post.is_hidden.is_(False), Post.deleted_at.is_(None), Post.board_category.is_(None),
+    )
+    stmt = insert(SavedArticle).from_select(["user_id", "post_id"], visible).on_conflict_do_update(
         constraint="uq_saved_article_bookmark", set_={"updated_at": func.now()},
     ).returning(SavedArticle.id)
     saved_id = await db.scalar(stmt)
+    if saved_id is None:
+        raise HTTPException(status_code=404, detail="Article not found")
     await db.commit()
     return {"id": saved_id}
 

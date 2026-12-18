@@ -11,6 +11,7 @@ from sqlalchemy.orm import contains_eager, defer, selectinload
 from app.db.models.forum import Comment, Post, PostLike, SavedArticle, User
 from app.models.forum_schemas import AuthorOut, CommentOut, PostDetail, PostListItem, PostListResponse
 from app.features.community.domain.chess import thumbnail_fen_for_post
+from app.features.community.services.paper_summary import paper_summary
 from app.shared.public_ids import try_parse_uuid
 
 _PREVIEW_LEN = 280
@@ -210,11 +211,12 @@ async def _list_posts_core(
         sort_key = "new"
 
     stmt = (
-        select(Post, c_count, l_count, liked, func.left(Post.body, _PREVIEW_LEN + 1))
+        select(Post, c_count, l_count, liked, func.left(Post.body, _PREVIEW_LEN + 1), paper_summary(Post.paper))
         .outerjoin(Post.author)
         .options(
             contains_eager(Post.author).load_only(*_AUTHOR_FIELDS),
             defer(Post.body, raiseload=True),
+            defer(Post.paper, raiseload=True),
             defer(Post.board_annotations, raiseload=True),
         )
         .where(*where_clauses)
@@ -256,7 +258,7 @@ async def _list_posts_core(
             next_cursor = _encode_cursor(last.created_at, last.id)
 
     items: list[PostListItem] = []
-    for post, cc, lc, lm, preview in rows:
+    for post, cc, lc, lm, preview, paper in rows:
         body_preview = preview if len(preview) <= _PREVIEW_LEN else preview[:_PREVIEW_LEN] + "…"
         pgn_stripped = (post.pgn_text or "").strip() or None
         items.append(
@@ -268,14 +270,14 @@ async def _list_posts_core(
                 created_at=post.created_at,
                 updated_at=post.updated_at,
                 board_category=post.board_category,
-                paper=post.paper,
+                paper=paper,
                 author=_author_out(post.author),
                 comment_count=int(cc),
                 like_count=int(lc),
                 liked_by_me=bool(lm),
                 has_pgn=bool(pgn_stripped),
                 has_fen=bool(post.fen_initial and post.fen_initial.strip()),
-                thumbnail_fen=thumbnail_fen_for_post(post.pgn_text, post.fen_initial, (post.paper or {}).get("ply")),
+                thumbnail_fen=thumbnail_fen_for_post(post.pgn_text, post.fen_initial, (paper or {}).get("ply")),
                 thumbnail_image_url=post.thumbnail_image_url,
                 pgn_text=pgn_stripped,
             )

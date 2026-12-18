@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import chess
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from httpx import ASGITransport, AsyncClient
 import pytest
 from pydantic import ValidationError
@@ -24,9 +24,10 @@ from app.core.config import settings
 from app.core.limiter import limiter
 from app.db.base import Base
 from app.db.models.forum import (
-    AccountDeletionSurvey, BrilliantCard, Comment, Post, PostLike, SavedAnalyzedGame, User,
+    AccountDeletionSurvey, BrilliantCard, Comment, Post, PostLike, SavedAnalyzedGame, SavedArticle, User,
 )
 from app.db.session import get_async_session
+from app.features.community.services import forum_read_service, saved_articles
 from app.features.profile.services import review_service
 from app.features.profile.services.review_metrics import analysis_report, review_metrics
 from app.features.profile.services.review_proof import sign_review_game, verify_review_game
@@ -169,7 +170,9 @@ async def client(isolated_postgres, monkeypatch):
     monkeypatch.setattr(review_service, "AsyncSessionLocal", sessions)
     monkeypatch.setattr(game_analysis, "analyze_game_streaming", _engine)
     monkeypatch.setattr(game_analysis, "_analysis_stream_cache", game_analysis.OrderedDict())
-    tables = [model.__table__ for model in (User, BrilliantCard, SavedAnalyzedGame, Post, PostLike, Comment, AccountDeletionSurvey)]
+    tables = [model.__table__ for model in (
+        User, BrilliantCard, SavedAnalyzedGame, Post, SavedArticle, PostLike, Comment, AccountDeletionSurvey,
+    )]
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all, tables=tables)
     async with sessions.begin() as db:
@@ -340,6 +343,9 @@ async def test_final_cache_is_per_requester_and_cards_survive_depth_changes(clie
     public_cards = (await http.get("/users/second/brilliant-cards?page_size=1")).json()
     card, = public_cards["items"]
     assert public_cards["total"] == 2 and card["san"] == "e5" and card["color"] == "black"
+    other = (await http.get("/users/second/brilliant-cards?page_size=1&page=2")).json()
+    assert other["total"] == 2 and other["items"][0]["id"] != card["id"]
+    assert (await http.get("/users/second/brilliant-cards?page_size=1&page=3")).json() == {"total": 2, "items": []}
     assert not {"platform", "game_id", "user_id", "player", "opponent", "review_proof"}.intersection(card)
     assert (await http.post("/me/withdraw", json={"reason_code": "privacy_concern"})).status_code == 204
     async with sessions() as db:
@@ -362,3 +368,42 @@ async def test_study_filter_paging_and_author_position(client):
     board.push_san("f3")
     assert result["total"] == 1 and item["thumbnail_fen"] == board.fen()
     assert (await http.get("/me/posts?forum_only=true&q=bishop&page=2")).json() == {"items": [], "total": 1}
+
+
+@pytest.mark.anyio
+async def test_manuscript_lists_preserve_diagrams_and_hide_unpublished_bookmarks(client):
+    _, sessions = client
+    paper = {"opening": "Amar", "ply": 1, "notes": {"1": "First move"}, "variation": "1... e5"}
+    async with sessions() as db:
+        me = await db.scalar(select(User).where(User.public_id == "first"))
+        post = Post(author_id=me.id, public_id="paper", title="Entry", body="Text", pgn_text=PGN, paper=paper)
+        db.add_all([post, Post(public_id="plain", title="Plain", paper=None),
+                    SavedArticle(user_id=me.id, draft={"title": "Draft", "paper": None})])
+        await db.commit()
+        bookmark = await saved_articles.bookmark(db, me, post.id)
+        assert await saved_articles.bookmark(db, me, post.id) == bookmark
+        items = await saved_articles.list_saved(db, me)
+        assert len(items) == 2
+        draft, = [item for item in items if item.kind == "draft"]
+        saved, = [item for item in items if item.kind == "bookmark"]
+        assert draft.paper is None and saved.paper.opening == "Amar"
+        board = chess.Board()
+        board.push_san("f3")
+        assert saved.paper.ply == 1 and saved.thumbnail_fen == board.fen()
+
+    async with sessions() as db:
+        feed = await forum_read_service.list_forum_posts(
+            db=db, me=None, limit=10, cursor=None, sort="new", page=1, q=None,
+        )
+        entries = {entry.public_id: entry for entry in feed.items}
+        assert entries["plain"].paper is None
+        assert entries["paper"].thumbnail_fen == saved.thumbnail_fen
+        detail = await forum_read_service.get_post_detail(db=db, me=None, post_id="paper")
+        assert detail.paper.notes == paper["notes"] and detail.paper.variation == paper["variation"]
+        post = await db.get(Post, post.id)
+        post.is_hidden = True
+        await db.commit()
+        assert [item.kind for item in await saved_articles.list_saved(db, me)] == ["draft"]
+        with pytest.raises(HTTPException) as error:
+            await saved_articles.bookmark(db, me, post.id)
+        assert error.value.status_code == 404

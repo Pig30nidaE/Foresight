@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi import HTTPException, Request, UploadFile, status
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import Row, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
@@ -10,7 +10,9 @@ from starlette.concurrency import run_in_threadpool
 
 from app.db.models.forum import AccountDeletionSurvey, Comment, Post, SavedAnalyzedGame, User
 from app.features.community.domain.chess import thumbnail_fen_for_post
+from app.features.community.services.paper_summary import paper_summary
 from app.features.profile.services import review_service
+from app.features.profile.services.pagination import activity_page
 from app.models.forum_schemas import (
     AccountWithdrawRequest,
     MeResponse,
@@ -122,7 +124,7 @@ def _assert_recent_auth_for_withdrawal(claims: dict) -> None:
         )
 
 
-def _to_saved_analyzed_game_item(row: SavedAnalyzedGame) -> SavedAnalyzedGameItem:
+def _to_saved_analyzed_game_item(row: SavedAnalyzedGame | Row) -> SavedAnalyzedGameItem:
     return SavedAnalyzedGameItem(
         id=row.id,
         game_id=row.game_id,
@@ -487,15 +489,19 @@ async def get_my_analyzed_games_handler(
                 )
             )
 
+    game = SavedAnalyzedGame
     stmt = (
-        select(SavedAnalyzedGame)
+        select(
+            game.id, game.game_id, game.label, game.depth, game.dashboard_href, game.analyzed_at,
+            game.platform, game.played_at, review_service.list_summary(),
+        )
         .where(*where_clause)
-        .order_by(SavedAnalyzedGame.analyzed_at.desc(), SavedAnalyzedGame.id.desc())
+        .order_by(game.analyzed_at.desc(), game.id.desc())
     )
-    rows, total = await _activity_page(db, stmt, page, page_size)
+    rows, total = await activity_page(db, stmt, page, page_size)
     return SavedAnalyzedGameListResponse(
         total=total,
-        items=[_to_saved_analyzed_game_item(row[0]) for row in rows],
+        items=[_to_saved_analyzed_game_item(row) for row in rows],
     )
 
 
@@ -544,31 +550,17 @@ async def delete_my_analyzed_game_handler(
     await db.commit()
 
 
-async def _activity_page(db: AsyncSession, stmt, page: int, page_size: int):
-    offset = (page - 1) * page_size
-    rows = (await db.execute(
-        stmt.add_columns(func.count().over().label("_total")).offset(offset).limit(page_size)
-    )).all()
-    if rows:
-        total = rows[0]._total
-    elif offset:
-        total = await db.scalar(stmt.order_by(None).with_only_columns(func.count(), maintain_column_froms=True))
-    else:
-        total = 0
-    return rows, total
-
-
 async def _posts_page(db: AsyncSession, filters, page: int, page_size: int) -> MyPostListResponse:
     stmt = (
         select(
             Post.id, Post.public_id, Post.title, func.left(Post.body, 281).label("body_preview"),
             Post.created_at, Post.updated_at, Post.board_category, Post.thumbnail_image_url,
-            Post.pgn_text, Post.fen_initial, Post.paper,
+            Post.pgn_text, Post.fen_initial, paper_summary(Post.paper),
         )
         .where(*filters)
         .order_by(Post.created_at.desc(), Post.id.desc())
     )
-    rows, total = await _activity_page(db, stmt, page, page_size)
+    rows, total = await activity_page(db, stmt, page, page_size)
     items = [MyPostListItem.model_validate(row) for row in rows]
     for item in items:
         item.thumbnail_fen = thumbnail_fen_for_post(item.pgn_text, item.fen_initial, item.paper.ply if item.paper else None)
@@ -586,7 +578,7 @@ async def _comments_page(db: AsyncSession, filters, page: int, page_size: int) -
         .where(*filters)
         .order_by(Comment.created_at.desc(), Comment.id.desc())
     )
-    rows, total = await _activity_page(db, stmt, page, page_size)
+    rows, total = await activity_page(db, stmt, page, page_size)
     return MyCommentListResponse(
         total=total, items=[MyCommentListItem.model_validate(row, from_attributes=True) for row in rows],
     )

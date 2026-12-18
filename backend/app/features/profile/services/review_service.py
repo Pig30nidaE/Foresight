@@ -4,12 +4,13 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 from uuid import UUID
 
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import ARRAY, Text, and_, cast, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.forum import BrilliantCard, SavedAnalyzedGame, User
 from app.db.session import AsyncSessionLocal
+from app.features.profile.services.pagination import activity_page
 from app.features.profile.services.review_metrics import REPORT_DAYS, analysis_report, review_metrics
 from app.features.profile.services.review_proof import ReviewSource
 from app.models.profile_reviews import AnalysisReport, BrilliantCardList
@@ -73,16 +74,21 @@ async def collection_count(db: AsyncSession, user_id: UUID) -> int:
 
 
 async def list_cards(db: AsyncSession, user_id: UUID, page: int, page_size: int) -> BrilliantCardList:
-    total = await collection_count(db, user_id)
-    offset = (page - 1) * page_size
-    if offset >= total:
-        return BrilliantCardList(items=[], total=total)
-    rows = await db.scalars(
-        select(BrilliantCard).where(BrilliantCard.user_id == user_id)
-        .order_by(BrilliantCard.collected_at.desc(), BrilliantCard.ply.desc(), BrilliantCard.id.desc())
-        .offset(offset).limit(page_size)
+    card = BrilliantCard
+    stmt = (
+        select(card.id, card.ply, card.move_number, card.color, card.san, card.uci,
+               card.fen_before, card.fen_after, card.opening, card.collected_at)
+        .where(card.user_id == user_id)
+        .order_by(card.collected_at.desc(), card.ply.desc(), card.id.desc())
     )
-    return BrilliantCardList(items=rows.all(), total=total)
+    rows, total = await activity_page(db, stmt, page, page_size)
+    return BrilliantCardList(items=rows, total=total)
+
+
+def list_summary():
+    # Only a full review needs its signed proof and per-move details.
+    detail = cast(["review_proof", "tier_counts", "opponent_accuracy", "highlight_ply"], ARRAY(Text))
+    return SavedAnalyzedGame.summary.op("-")(detail).label("summary")
 
 
 async def get_report(db: AsyncSession, me: User, platform: Platform | None) -> AnalysisReport:
@@ -96,7 +102,7 @@ async def get_report(db: AsyncSession, me: User, platform: Platform | None) -> A
     now = datetime.now(timezone.utc)
     # Across depths, prefer the deepest completed analysis, not the most recent rerun.
     unique_games = (
-        select(game.id, game.platform, game.game_id, game.played_at, game.summary, game.report)
+        select(game.id, game.platform, game.game_id, game.played_at, list_summary(), game.report)
         .where(game.user_id == me.id, game.report.is_not(None), game.expires_at > now,
                game.played_at.between(now - timedelta(days=REPORT_DAYS), now), or_(*links))
         .distinct(game.platform, game.game_id)
