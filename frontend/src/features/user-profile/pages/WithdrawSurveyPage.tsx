@@ -2,14 +2,15 @@
 
 import { isAxiosError } from "axios";
 import Link from "next/link";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useContext, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { signOut, useSession } from "next-auth/react";
+import { useSession } from "next-auth/react";
 
-import { clearBackendJwtCache } from "@/shared/lib/backendJwt";
+import { apiErrorDetail } from "@/shared/lib/apiErrorDetail";
 import { disposeAnalysisQueueForUserKey } from "@/features/dashboard/contexts/AnalysisQueueContext";
 import { sessionUserKey } from "@/shared/lib/sessionUserKey";
-import { ErrorMessage, Loading, profileToken } from "../controls";
+import { Loading, profileToken } from "../controls";
+import { WithdrawalComplete } from "../WithdrawalBoundary";
 import styles from "../profile.module.css";
 import { useTranslation } from "@/shared/lib/i18n";
 import { withdrawMyAccount, type WithdrawReasonCode } from "@/features/user-profile/api";
@@ -39,7 +40,8 @@ export default function WithdrawSurveyPage() {
   const [withdrawReason, setWithdrawReason] = useState<WithdrawReasonCode>("low_usage");
   const [withdrawBusy, setWithdrawBusy] = useState(false);
   const [withdrawFeedback, setWithdrawFeedback] = useState("");
-  const [error, setError] = useState<unknown>(null);
+  const complete = useContext(WithdrawalComplete);
+  const [error, setError] = useState<{ message: string; reauthenticate: boolean } | null>(null);
 
   useEffect(() => {
     if (status === "unauthenticated") {
@@ -49,7 +51,7 @@ export default function WithdrawSurveyPage() {
 
   const onWithdrawAccount = async (e: FormEvent) => {
     e.preventDefault();
-    if (!window.confirm(t("mypage.withdraw.confirm"))) {
+    if (!complete || withdrawBusy || !window.confirm(t("mypage.withdraw.confirm"))) {
       return;
     }
 
@@ -63,16 +65,19 @@ export default function WithdrawSurveyPage() {
       });
       const key = sessionUserKey(session);
       if (key) disposeAnalysisQueueForUserKey(key, { forget: true });
-      clearBackendJwtCache();
-      await signOut({ redirectTo: "/" });
+      complete();
     } catch (error) {
-      setError(error);
-    } finally {
+      const detail = isAxiosError(error) && error.response?.data?.detail;
+      const reauthenticate = detail?.code === "RECENT_AUTH_REQUIRED";
+      setError({
+        reauthenticate,
+        message: reauthenticate ? t("mypage.withdraw.reauthenticate") : detail ? apiErrorDetail(error) : t("mypage.error.withdraw"),
+      });
       setWithdrawBusy(false);
     }
   };
 
-  if (status !== "authenticated") return <Loading />;
+  if (status !== "authenticated" || !complete) return <Loading />;
   return (
     <section className={`${styles.page} mx-auto max-w-xl space-y-6 pt-12`}>
       <div className="space-y-4">
@@ -80,12 +85,12 @@ export default function WithdrawSurveyPage() {
         <p className="text-sm text-chess-muted">{t("mypage.withdraw.desc")}</p>
       </div>
 
-      {isAxiosError(error) && error.response?.data?.detail?.code === "RECENT_AUTH_REQUIRED" ? (
+      {error && (
         <p role="alert" className="text-sm text-chess-accent">
-          {t("mypage.withdraw.reauthenticate")}{" "}
-          <a className="font-bold underline" href="/auth/signin?callbackUrl=%2Fmypage%2Fwithdraw">{t("auth.error.signInAgain")}</a>
+          {error.message}{" "}
+          {error.reauthenticate && <a className="font-bold underline" href="/auth/signin?callbackUrl=%2Fmypage%2Fwithdraw">{t("auth.error.signInAgain")}</a>}
         </p>
-      ) : <ErrorMessage error={error} fallback={t("mypage.error.withdraw")} />}
+      )}
       <form onSubmit={onWithdrawAccount} className="space-y-3">
         <label htmlFor="withdraw-reason" className="block text-sm font-medium">{t("mypage.withdraw.reasonLabel")}</label>
         <select

@@ -6,6 +6,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { SettingsProvider } from "../settings/SettingsContext";
 import { setApiRuntimeBaseUrl } from "@/shared/lib/api";
 import { AnalysisQueueProvider, disposeAnalysisQueueForUserKey } from "@/features/dashboard/contexts/AnalysisQueueContext";
+import { WithdrawalBoundary } from "@/features/user-profile/WithdrawalBoundary";
 import { setBackendJwtOwner } from "@/shared/lib/backendJwt";
 import { sessionUserKey } from "@/shared/lib/sessionUserKey";
 
@@ -41,7 +42,9 @@ function AccountScope({ children }: { children: React.ReactNode }) {
   return (
     <SettingsProvider>
       <Queries key={userKey ?? "guest"}>
-        <AnalysisQueueProvider userKey={userKey}>{children}</AnalysisQueueProvider>
+        <WithdrawalBoundary>
+          <AnalysisQueueProvider userKey={userKey}>{children}</AnalysisQueueProvider>
+        </WithdrawalBoundary>
       </Queries>
     </SettingsProvider>
   );
