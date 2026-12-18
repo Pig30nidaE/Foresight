@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import type { ReactNode } from "react";
+import { useModalDialog } from "@/shared/hooks/useModalDialog";
 import type { BothPlayersAnalysis, MoveTier } from "@/shared/types";
 import { useTranslation } from "@/shared/lib/i18n";
 import { gradeColors } from "./position";
@@ -42,12 +43,7 @@ export function ReviewDialog({ label, className, onClose, children }: {
   onClose: () => void;
   children: ReactNode;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(() => {
-    const dialog = ref.current!;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
+  const ref = useModalDialog();
   return (
     <dialog ref={ref} aria-label={label} className={className}
       onCancel={(event) => { event.preventDefault(); onClose(); }}

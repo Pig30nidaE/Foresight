@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useId, type ReactNode } from "react";
+import { useModalDialog } from "@/shared/hooks/useModalDialog";
 import { useSettings } from "@/shared/components/settings/SettingsContext";
 import { useBodyScrollLock } from "@/shared/lib/useBodyScrollLock";
 import Glyph from "./Glyph";
@@ -11,14 +12,9 @@ export default function Dialog({ title, kind, onClose, children }: {
   children: ReactNode;
 }) {
   const id = useId();
-  const ref = useRef<HTMLDialogElement>(null);
+  const ref = useModalDialog();
   const close = useSettings().language === "ko" ? "닫기" : "Close";
   useBodyScrollLock(true);
-  useEffect(() => {
-    const dialog = ref.current!;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
   return <dialog ref={ref} className={styles.dialog} data-kind={kind} data-modal-scroll="true"
     aria-labelledby={id} onCancel={onClose}>
     <div className={styles.layout}>

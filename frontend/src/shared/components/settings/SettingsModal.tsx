@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useModalDialog } from "@/shared/hooks/useModalDialog";
 import { useTranslation } from "../../lib/i18n";
 import { useSettings, type Language, type Theme } from "./SettingsContext";
 
@@ -13,17 +14,10 @@ const inputClass = "w-full rounded border border-chess-border bg-chess-bg px-3 p
 function SettingsDialog({ onClose }: { onClose: () => void }) {
   const { language, setLanguage, theme, setTheme, stockfishDepth, setStockfishDepth } = useSettings();
   const { t } = useTranslation();
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useModalDialog();
   const [saved, setSaved] = useState(false);
   const timer = useRef<number | undefined>(undefined);
-  useEffect(() => {
-    const node = dialog.current!;
-    node.showModal();
-    return () => {
-      window.clearTimeout(timer.current);
-      node.close();
-    };
-  }, []);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
 
   return <dialog ref={dialog} aria-labelledby="settings-title" onCancel={onClose}
     onClick={event => { if (event.target === event.currentTarget) onClose(); }}

@@ -1,4 +1,5 @@
-import { useEffect, useRef, type KeyboardEventHandler, type ReactNode } from "react";
+import type { KeyboardEventHandler, ReactNode } from "react";
+import { useModalDialog } from "@/shared/hooks/useModalDialog";
 import { isAxiosError } from "axios";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
@@ -71,13 +72,8 @@ export function ProfileDialog({ title, children, onClose, width = 480, customHea
   className?: string;
 }) {
   const { language } = useTranslation();
-  const ref = useRef<HTMLDialogElement>(null);
+  const ref = useModalDialog();
   useBodyScrollLock(true);
-  useEffect(() => {
-    const dialog = ref.current!;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
   return (
     <dialog
       ref={ref}

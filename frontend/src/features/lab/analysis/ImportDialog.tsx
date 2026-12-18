@@ -20,7 +20,7 @@ function preview(game: Analysis, ko: boolean, source: Source) {
   }
   const count = line.at(-1)?.move?.number ?? 0;
   const result = ({ "1-0": ko ? "백 승" : "White wins", "0-1": ko ? "흑 승" : "Black wins", "1/2-1/2": ko ? "무승부" : "Draw" } as Record<string, string>)[headers.Result];
-  return `${ko ? `${count}수` : `${count} moves`}${result ? `, ${result}` : ""}${headers.Opening ? `　/　${headers.Opening}` : ""}`;
+  return `${ko ? `${count}수` : `${count} ${count === 1 ? "move" : "moves"}`}${result ? `, ${result}` : ""}${headers.Opening ? `　/　${headers.Opening}` : ""}`;
 }
 
 export default function ImportDialog({ game, onChange, onClose }: {

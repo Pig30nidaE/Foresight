@@ -48,6 +48,9 @@ export default function Navbar({ chessProductionHost = false }: { chessProductio
   const shell = useRef<HTMLElement>(null);
   const arena = chessProductionHost ? ARENA_ORIGIN : "/arena";
   const close = () => setOpen("");
+  function focusMenuTrigger() {
+    shell.current?.querySelector<HTMLElement>('[aria-expanded="true"]')?.focus({ preventScroll: true });
+  }
   const account = authenticated ? "/mypage" : "/api/auth/signin?callbackUrl=%2Fpost-login";
   const name = !authenticated ? "Login" : me?.signup_completed === false ? (ko ? "가입하기" : "Sign up") : me?.display_name || (ko ? "내 프로필" : "My profile");
 
@@ -58,7 +61,7 @@ export default function Navbar({ chessProductionHost = false }: { chessProductio
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      shell.current?.querySelector<HTMLElement>('[aria-expanded="true"]')?.focus();
+      focusMenuTrigger();
       close();
     };
     document.addEventListener("pointerdown", outside);
@@ -74,7 +77,12 @@ export default function Navbar({ chessProductionHost = false }: { chessProductio
       <Icon size={17} aria-hidden />{ko ? korean : english}<ChevronRight size={14} aria-hidden />
     </Link>);
   const preferences = <>
-    <button type="button" onClick={() => { close(); setSettings(true); }}><Settings size={17} aria-hidden />{ko ? "환경 설정" : "Preferences"}</button>
+    <button type="button" onClick={() => {
+      // The menu item unmounts; let the dialog restore the surviving trigger.
+      focusMenuTrigger();
+      close();
+      setSettings(true);
+    }}><Settings size={17} aria-hidden />{ko ? "환경 설정" : "Preferences"}</button>
     {authenticated && <button type="button" onClick={() => {
       close();
       const key = sessionUserKey(session);
