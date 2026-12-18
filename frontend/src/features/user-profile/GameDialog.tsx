@@ -59,7 +59,7 @@ export default function GameDialog({ userId, game, onClose, onDeleted }: {
   const { forgetReview } = useAnalysisQueue();
   const detail = useQuery({
     queryKey: ["saved-game", userId, game.id],
-    queryFn: async () => getMyAnalyzedGame(await profileToken(), game.id),
+    queryFn: async ({ signal }) => getMyAnalyzedGame(await profileToken(), game.id, signal),
     enabled: game.has_pgn,
     gcTime: 0,
   });

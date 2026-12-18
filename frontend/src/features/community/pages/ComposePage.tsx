@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { useSession } from "next-auth/react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 import { apiErrorDetail } from "@/shared/lib/apiErrorDetail";
@@ -17,9 +18,11 @@ import styles from "../components/forum-paper.module.css";
 
 export function SharedArticle({ token }: { token: string }) {
   const { t, language } = useTranslation();
+  const { status } = useSession();
   const { data, error } = useQuery({
     queryKey: ["community", "shared", token],
-    queryFn: () => getSharedDraft(token),
+    enabled: status !== "loading",
+    queryFn: ({ signal }) => getSharedDraft(token, signal),
     // A link can be revoked while the reader has this tab in the background.
     staleTime: 0, gcTime: 0, retry: false,
   });
@@ -42,9 +45,15 @@ export default function ComposePage({ board }: { board: boolean }) {
   const { data, error } = useQuery({
     queryKey: ["community", "compose", draft || study ? identity : null, draft, study, lab, resume, fen, pgn, params.get("ply")],
     enabled: status !== "loading", gcTime: 0, staleTime: Infinity, retry: false,
-    queryFn: async () => {
-      if (draft) return getArticleDraft(await requireToken(), draft);
-      if (study) return { draft: startArticle(await getMyStudy(await requireToken(), study)), revision: undefined };
+    queryFn: async context => {
+      const id = draft || study;
+      if (id) {
+        // Only network reads can be canceled and retried. Transfers below are single-use.
+        const { signal } = context;
+        const token = await requireToken();
+        if (draft) return getArticleDraft(token, draft, signal);
+        return { draft: startArticle(await getMyStudy(token, id, signal)), revision: undefined };
+      }
       if (lab || resume) {
         const value = loadTransfer(lab ? "compose" : "login", status === "authenticated" ? identity : null, lab || resume!);
         if (!value) throw new Error(language === "ko" ? "저장한 원고를 찾을 수 없습니다." : "This transfer has expired.");

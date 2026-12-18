@@ -153,9 +153,9 @@ export async function bookmarkArticle(token: string, postId: string) {
 
 export type DraftRevision = { id: string; updated_at: string; share_token: string | null };
 
-export async function getArticleDraft(token: string, id: string) {
+export async function getArticleDraft(token: string, id: string, signal: AbortSignal) {
   const { data } = await api.get<Omit<DraftRevision, "id"> & { draft: ArticleDraft }>(
-    `/forum/saved/drafts/${encodeURIComponent(id)}`, { headers: authHeaders(token) },
+    `/forum/saved/drafts/${encodeURIComponent(id)}`, { headers: authHeaders(token), signal },
   );
   const { draft, ...meta } = data;
   return { draft, revision: { id, ...meta } };
@@ -173,8 +173,8 @@ export async function shareArticleDraft(token: string, revision: DraftRevision, 
   })).data;
 }
 
-export async function getSharedDraft(token: string) {
-  return (await api.get<{ draft: ArticleDraft; author: string }>(`/forum/shared/${encodeURIComponent(token)}`)).data;
+export async function getSharedDraft(token: string, signal: AbortSignal) {
+  return (await api.get<{ draft: ArticleDraft; author: string }>(`/forum/shared/${encodeURIComponent(token)}`, { signal })).data;
 }
 
 export const createForumPost = async (

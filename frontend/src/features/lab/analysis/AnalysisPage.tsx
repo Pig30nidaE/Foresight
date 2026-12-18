@@ -32,20 +32,20 @@ function publicBoard(params: URLSearchParams) {
   }
 }
 
-async function loadPrivate(params: URLSearchParams, owner: string | null): Promise<Analysis> {
+async function loadPrivate(params: URLSearchParams, owner: string | null, signal: AbortSignal): Promise<Analysis> {
   const study = params.get("study");
   const review = params.get("review");
   if (study || review) {
     const token = await getBackendJwt();
     if (!token) throw Error("Sign-in required");
     if (study) {
-      const saved = await getMyStudy(token, study);
+      const saved = await getMyStudy(token, study, signal);
       return {
         ...fromPgn(saved.pgn, readPly(params) ?? saved.ply, saved.path),
         title: saved.title, study: { id: study, updated_at: saved.updated_at },
       };
     }
-    const saved = await getMyAnalyzedGame(token, review!);
+    const saved = await getMyAnalyzedGame(token, review!, signal);
     if (!saved.pgn) throw Error("No PGN for this game");
     return { ...fromPgn(saved.pgn, readPly(params)), title: saved.label };
   }
@@ -61,7 +61,7 @@ function PrivateBoard({ params }: { params: URLSearchParams }) {
   const owner = sessionUserKey(data);
   const result = useQuery({
     queryKey: ["lab-board", owner, params.toString()], enabled: status === "authenticated",
-    queryFn: () => loadPrivate(params, owner), gcTime: 0, staleTime: Infinity, retry: false,
+    queryFn: ({ signal }) => loadPrivate(params, owner, signal), gcTime: 0, staleTime: Infinity, retry: false,
   });
   if (status === "unauthenticated") return <div className={styles.message}>
     <Link href={`/auth/signin?callbackUrl=${encodeURIComponent(`/lab/analysis?${params}`)}`}>

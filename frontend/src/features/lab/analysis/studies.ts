@@ -24,8 +24,8 @@ export async function getMyStudies(token: string, page: number, pageSize: number
   return data;
 }
 
-export async function getMyStudy(token: string, id: string) {
-  const { data } = await api.get<Study & StudyInput>(`${endpoint}/${encodeURIComponent(id)}`, { headers: headers(token) });
+export async function getMyStudy(token: string, id: string, signal: AbortSignal) {
+  const { data } = await api.get<Study & StudyInput>(`${endpoint}/${encodeURIComponent(id)}`, { headers: headers(token), signal });
   return data;
 }
 

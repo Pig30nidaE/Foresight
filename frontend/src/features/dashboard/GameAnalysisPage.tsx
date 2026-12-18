@@ -43,10 +43,10 @@ function SavedReview({ id }: { id: string }) {
     queryKey: ["saved-game", sessionUserKey(session), id],
     enabled: status === "authenticated",
     gcTime: 0,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const token = await getBackendJwt();
       if (!token) throw new Error(t("gh.analyze.loginRequired"));
-      return getMyAnalyzedGame(token, id);
+      return getMyAnalyzedGame(token, id, signal);
     },
   });
   if (status === "unauthenticated") return <button className="my-10 rounded border border-chess-border px-4 py-2" onClick={() => void signIn()}>{t("gh.btn.signInToAnalyze")}</button>;

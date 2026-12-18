@@ -116,9 +116,10 @@ export async function getMyReviewIndex(
 export const getMyAnalyzedGame = async (
   token: string,
   savedGameId: string,
+  signal?: AbortSignal,
 ): Promise<SavedAnalyzedGameDetail> => {
   const { data } = await api.get<SavedAnalyzedGameDetail>(`/me/analyzed-games/${encodeURIComponent(savedGameId)}`, {
-    headers: authHeaders(token),
+    headers: authHeaders(token), signal,
   });
   return data;
 };
