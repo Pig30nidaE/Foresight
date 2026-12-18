@@ -10,10 +10,30 @@ from app.features.opening_tier.services.opening_tier_service import (
 )
 
 
+@pytest.fixture(autouse=True)
+def isolated_cache(monkeypatch, tmp_path):
+    monkeypatch.setattr(opening_tier_service, "_LATEST_CACHE_PATH", tmp_path / "tiers.json")
+    monkeypatch.setattr(opening_tier_service.settings, "SUPABASE_URL", "")
+    monkeypatch.setattr(opening_tier_service, "CATALOG_REQUEST_DELAY", 0)
+    monkeypatch.setattr(opening_tier_service, "REQUEST_DELAY", 0)
+
+
+@pytest.mark.asyncio
+async def test_cache_only_miss_does_not_contact_explorer_or_remote_storage(monkeypatch):
+    monkeypatch.setattr(opening_tier_service.settings, "SUPABASE_URL", "https://storage.invalid")
+    monkeypatch.setattr(opening_tier_service.settings, "SUPABASE_SERVICE_ROLE_KEY", "test")
+
+    async def forbid_network(*args, **kwargs):
+        pytest.fail("cache-only requests must stay offline")
+
+    monkeypatch.setattr(opening_tier_service.httpx.AsyncClient, "send", forbid_network)
+    with pytest.raises(RuntimeError, match="warming"):
+        await OpeningTierService().get_opening_tiers(1400, "blitz", "white")
+
+
 @pytest.mark.asyncio
 async def test_assign_tiers_no_cache(monkeypatch):
     svc = OpeningTierService()
-    monkeypatch.setattr(svc, "_persist_cache_snapshot", lambda: None)
 
     # 탐색 시간 단축을 위해 카탈로그/폴백 임계값을 축소
     monkeypatch.setattr(
@@ -53,11 +73,9 @@ async def test_assign_tiers_no_cache(monkeypatch):
     tiers2, _, _ = await svc.get_opening_tiers(1400, "blitz", "white", allow_fetch_if_missing=True)
     assert tiers2 == tiers
     assert called["count"] == 0, "cache hit should prevent additional fetching"
-    # second call again: still cached
-    called["count"] = 0
-    tiers3, _, _ = await svc.get_opening_tiers(1400, "blitz", "white", allow_fetch_if_missing=True)
-    assert tiers3 == tiers
-    assert called["count"] == 0
+    # A process starting later should serve the same cache without collection.
+    restored = await OpeningTierService().get_opening_tiers(1400, "blitz", "white")
+    assert restored == (tiers, period, collected_at)
 
 
 @pytest.mark.asyncio
@@ -227,6 +245,8 @@ async def test_fetch_single_falls_back_to_previous_month_when_current_month_empt
     svc = OpeningTierService()
 
     class DummyResp:
+        status_code = 200
+
         def __init__(self, payload):
             self._payload = payload
 
@@ -277,6 +297,8 @@ async def test_fetch_single_uses_all_time_after_month_backoff_exhausted(monkeypa
     svc = OpeningTierService()
 
     class DummyResp:
+        status_code = 200
+
         def __init__(self, payload):
             self._payload = payload
 

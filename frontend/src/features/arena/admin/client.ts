@@ -1,5 +1,22 @@
 import type { ArenaModel, MatchPage, ModelProfileInput, ModelRegistrationInput, ModelRuntimeInput, Provider, RulesDocument, Schedule, ScheduleInput, SchedulePage } from "../data/types";
 
+export type OpeningSchedule = {
+  frequency: "off" | "once" | "weekly" | "monthly";
+  start_at: string | null;
+};
+
+export type OpeningJob = {
+  status: "idle" | "running" | "succeeded" | "failed" | "interrupted";
+  trigger: "manual" | "scheduled" | null;
+  started_at: string | null;
+  finished_at: string | null;
+  last_success: string | null;
+  next_run_at: string | null;
+  schedule: OpeningSchedule;
+};
+
+type RankedOpening = { name: string; eco: string; games: number; rank: number; since: string; until: string; moves: string[] };
+
 export type AdminProviderStatus = {
   id: Provider;
   label: string;
@@ -42,6 +59,9 @@ export const arenaAdmin = {
   login: (password: string) => adminRequest<{ authenticated: boolean }>("/session", { method: "POST", body: JSON.stringify({ password }) }),
   logout: () => adminRequest<{ authenticated: boolean }>("/session", { method: "DELETE" }),
   listProviders: (signal?: AbortSignal) => adminRequest<{ providers: AdminProviderStatus[] }>("/providers", { signal }),
+  openingPool: (signal?: AbortSignal) => adminRequest<{ job: OpeningJob; ranking: RankedOpening[] }>("/openings", { signal }),
+  collectOpenings: () => adminRequest<OpeningJob>("/openings", { method: "POST", body: "{}" }),
+  scheduleOpenings: (schedule: OpeningSchedule) => adminRequest<OpeningJob>("/openings", { method: "PUT", body: JSON.stringify(schedule) }),
   listModels: (signal?: AbortSignal) => adminRequest<{ models: ArenaModel[] }>("/models", { signal }),
   getRules: (signal?: AbortSignal) => adminRequest<RulesDocument>("/rules", { signal }),
   discoverModels: (provider: Provider, signal?: AbortSignal) => adminRequest<{ models: { api_model_id: string }[] }>(`/providers/${encodeURIComponent(provider)}/models`, { signal }),

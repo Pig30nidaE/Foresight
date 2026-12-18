@@ -1,8 +1,8 @@
 """
 오프닝 티어 산정 서비스
 =======================
-카탈로그 기반으로 Lichess Explorer API를 병렬 탐색하여 오프닝별 통계를 수집하고
-Z-score 기반 S/A/B/C/D 티어를 배정합니다.
+Arena 운영자 수집은 직전 달의 카탈로그 포지션을 집계하여 인기 30개를 발행합니다.
+별도의 티어 API는 명시적 요청이 있을 때만 해당 레이팅·속도의 통계를 조회합니다.
 
 탐색 전략:
     1. OPENINGS_CATALOG의 각 오프닝에 대해 python-chess로 FEN을 생성
@@ -20,22 +20,24 @@ import csv
 import io
 import json
 import logging
+import math
 import re
 import statistics
 from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, Dict, List, Optional, Tuple
-
-import math
 
 import chess
 import httpx
 
 from app.core.config import settings
+from app.features.arena import opening_pool
 from app.features.opening_tier.openings_catalog import OPENINGS_CATALOG, OpeningEntry
 from app.models.schemas import RatingBracket, Tier
+from app.shared.services.platform_client import ProviderRateLimitedError, ProviderRequests
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +131,7 @@ def _get_name_ko(name: str) -> str:
 
 # ── Lichess Explorer 설정 ────────────────────────────────────────────
 EXPLORER_URL = "https://explorer.lichess.org/lichess"
+_EXPLORER = ProviderRequests("Lichess Explorer")
 TOP_N_MOVES = 5
 MIN_GAMES = 30
 MAX_OPENINGS_DISPLAY = 100
@@ -160,8 +163,7 @@ _BRACKET_DISPLAY: Dict[int, str] = {
     2500: "2500",
 }
 
-# Lichess Explorer API 유효 rating bucket ID:
-# 400, 1000, 1200, 1400, 1600, 1800, 2000, 2200, 2500
+# Lichess Explorer에서 1000점 이상인 rating bucket을 사용합니다.
 # 노출 버킷은 그룹 키(1000/1400/1800/2200/2500)로 축소하고,
 # 각 키별로 실제 조회 대상 bucket을 매핑해 전달합니다.
 _LICHESS_RATINGS_PARAMS: Dict[int, List[int]] = {
@@ -179,35 +181,8 @@ SPEED_MAP: Dict[str, str] = {
     "classical": "classical",
 }
 
-# ── 데이터 기간 설정 ─────────────────────────────────────────────────
-# 전날 기준 최근 1개월(30일) 유지
-
-# ── 캐시 (자정 일괄 갱신) ─────────────────────────────────────────────
-_SPEEDS = ("bullet", "blitz", "rapid", "classical")
-
-def _default_backend_data_dir() -> Path:
-    return (
-        Path(__file__).resolve()
-        .parent   # services/
-        .parent   # opening_tier/
-        .parent   # features/
-        .parent   # app/
-        .parent   # backend/
-        / "data"
-    )
-
-
-def _configured_cache_dir() -> Path:
-    if settings.OPENING_TIER_CACHE_DIR.strip():
-        return Path(settings.OPENING_TIER_CACHE_DIR).expanduser()
-    if settings.APP_DATA_DIR.strip():
-        return Path(settings.APP_DATA_DIR).expanduser() / "opening_tier_cache"
-    return _default_backend_data_dir() / "opening_tier_cache"
-
-
-CACHE_DIR = _configured_cache_dir()
+CACHE_DIR = settings.opening_tier_cache_dir
 _LATEST_CACHE_PATH = CACHE_DIR / "opening_tier_latest.json"
-_CACHE_STAMP_FORMAT = "%Y-%m-%d"
 _MONTH_FALLBACK_STEPS = 12
 _SUPABASE_CACHE_OBJECT_KEY = "system/opening_tier_latest.json"
 
@@ -239,6 +214,102 @@ def _prev_month(ym: str) -> str:
     if month == 1:
         return f"{year - 1:04d}-12"
     return f"{year:04d}-{month - 1:02d}"
+
+
+def _explorer_headers() -> dict[str, str]:
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": settings.LICHESS_USER_AGENT.strip() or f"{settings.PROJECT_NAME}/1.0 (lichess opening explorer)",
+    }
+    if settings.LICHESS_API_TOKEN:
+        headers["Authorization"] = f"Bearer {settings.LICHESS_API_TOKEN}"
+    return headers
+
+
+def _write_snapshot(path: Path, body: bytes) -> None:
+    """Never expose a partial snapshot or clobber the previous one on failure."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with tmp:
+            tmp.write(body)
+        Path(tmp.name).replace(path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def _playable_catalog() -> dict[str, OpeningEntry]:
+    positions = {}
+    for entry in OPENINGS_CATALOG:
+        board = chess.Board()
+        for uci in entry["moves"]:
+            if not board.push_uci(uci):
+                raise ValueError(f"Invalid opening move: {uci}")
+        epd = board.epd()
+        if epd not in positions and opening_pool.has_continuation(entry["moves"]):
+            positions[epd] = entry
+    return positions
+
+
+def _popularity_record(entry: OpeningEntry, data: dict) -> dict:
+    if not isinstance(data, dict):
+        raise ValueError("Missing Explorer result")
+    counts = [data.get(key) for key in ("white", "draws", "black")]
+    if any(type(count) is not int or count < 0 for count in counts):
+        raise ValueError(f"Invalid Explorer game counts for {entry['eco']}")
+    # Explorer can report a null opening for an unnamed position.
+    identity = data.get("opening")
+    if identity is None:
+        identity = entry
+    if not isinstance(identity, dict):
+        raise ValueError("Invalid Explorer opening")
+    eco, name = identity.get("eco"), identity.get("name")
+    if (
+        not isinstance(eco, str) or not re.fullmatch(r"[A-E][0-9]{2}", eco)
+        or not isinstance(name, str) or not name.strip()
+    ):
+        raise ValueError("Invalid Explorer opening identity")
+    return {"eco": eco, "name": name, "moves": entry["moves"], "games": sum(counts)}
+
+
+async def collect_popular_openings() -> dict:
+    """Operator job only. Complete one exact month before replacing Arena's ranks.
+
+    Explorer aggregates all disjoint rating/speed groups in a single request
+    per distinct position. Never mix in older months, all-time counts or BFS
+    positions from the tier endpoint, even if the requested month is empty.
+    """
+    since, until = _compute_date_range()
+    params = {
+        "ratings": ",".join(str(value) for group in _LICHESS_RATINGS_PARAMS.values() for value in group),
+        "speeds": ",".join(SPEED_MAP.values()),
+        "since": _to_explorer_month(since),
+        "until": _to_explorer_month(until),
+        "moves": 0,
+        "topGames": 0,
+        "recentGames": 0,
+    }
+    headers = _explorer_headers()
+    records = []
+    try:
+        positions = _playable_catalog()
+        if len(positions) < 30:
+            raise ValueError("Fewer than 30 playable catalog positions")
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            for epd, entry in positions.items():
+                await asyncio.sleep(CATALOG_REQUEST_DELAY)
+                response = await _EXPLORER.get(client, EXPLORER_URL, params={**params, "fen": epd}, headers=headers)
+                record = _popularity_record(entry, response.json())
+                if record["games"] >= MIN_GAMES:
+                    records.append(record)
+        if len(records) < 30:
+            raise ValueError("Fewer than 30 openings with sufficient games for the requested month")
+        records.sort(key=lambda row: (-row["games"], row["eco"], row["name"], row["moves"]))
+        snapshot = {"since": since, "until": until, "openings": records[:30]}
+        _write_snapshot(opening_pool.PUBLISHED_PATH, json.dumps(snapshot, ensure_ascii=False).encode("utf-8"))
+    except (httpx.HTTPError, ProviderRateLimitedError, OSError, ValueError, KeyError, TypeError) as exc:
+        raise RuntimeError(f"Opening collection failed: {exc}") from exc
+    return {"since": since, "until": until, "count": len(snapshot["openings"])}
 
 
 @dataclass
@@ -314,7 +385,7 @@ def _infer_opening_side_by_eco(eco: str, _name: str, moves: Optional[List[str]],
     return "white" if ply % 2 == 1 else "black"
 
 
-# 캐시 로직 버전: 로직 변경 시 기존 캐시는 무시하고 새로 생성합니다.
+# 기존 티어 데이터는 호환되는 버전만 읽습니다. Arena의 랭킹과는 별개입니다.
 CACHE_LOGIC_VERSION = 10
 
 
@@ -330,41 +401,13 @@ def _opening_key(eco: str, name: str) -> str:
 
 class OpeningTierService:
     def __init__(self) -> None:
-        # NOTE: asyncio primitives are created lazily (first time called in async context).
-        self._tier_cache: Optional[Dict[str, List[Dict[str, Any]]]] = None
-        self._cache_since: Optional[str] = None
-        self._cache_until: Optional[str] = None
-        self._cache_stamp: Optional[str] = None
-        self._cache_ready: Optional[asyncio.Event] = None
-        self._refresh_lock: Optional[asyncio.Lock] = None
-        self._scheduler_task: Optional[asyncio.Task] = None
-        self._opening_fetch_memo: Dict[str, Dict[str, Any]] = {}
-        # rating|speed 단위 롤링 집계(색상 구분 전)
-        self._rolling_openings: Dict[str, Dict[str, Dict[str, Any]]] = {}
-        self._rolling_window_start: Optional[str] = None
-        self._rolling_window_end: Optional[str] = None
-        
-        # 미래 날짜 등 사유로 Lichess 필터가 0건 반환 시 기록해 두어 불필요한 요청 단축
-        self._disable_date_filter_for_fallback: bool = False
-
-    def _cache_key(self, rating: int, speed: str, color: str) -> str:
-        return f"{rating}|{speed}|{color}"
-
-    def _rolling_key(self, rating: int, speed: str) -> str:
-        return f"{rating}|{speed}"
-
-    def _current_stamp(self) -> str:
-        """캐시 스탬프: UTC 기준 '오늘' 날짜 (YYYY-MM-DD)."""
-        return datetime.now(UTC).strftime(_CACHE_STAMP_FORMAT)
-
-    async def _ensure_async_primitives(self) -> None:
-        if self._tier_cache is None:
-            self._tier_cache = {}
-        if self._cache_ready is None:
-            self._cache_ready = asyncio.Event()
-            self._cache_ready.clear()
-        if self._refresh_lock is None:
-            self._refresh_lock = asyncio.Lock()
+        self._tier_cache: dict[str, list[dict]] = {}
+        self._window = ("", "")
+        self._cache_stamp = ""
+        self._local_checked = False
+        self._fetch_lock = asyncio.Lock()
+        self._opening_fetch_memo: dict[str, dict] = {}
+        self._disable_date_filter_for_fallback = False
 
     @staticmethod
     def _supabase_cache_config() -> Optional[Tuple[str, str, str]]:
@@ -391,12 +434,12 @@ class OpeningTierService:
             if resp.status_code == 404:
                 return None
             resp.raise_for_status()
-            return json.loads(resp.text)
-        except Exception as exc:
+            return resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
             logger.warning("Opening tier cache load from Supabase failed: %s", exc)
             return None
 
-    def _persist_cache_payload_to_supabase(self, payload: Dict[str, Any]) -> None:
+    async def _persist_cache_payload_to_supabase(self, body: bytes) -> None:
         cfg = self._supabase_cache_config()
         if cfg is None:
             return
@@ -409,269 +452,87 @@ class OpeningTierService:
             "x-upsert": "true",
         }
         try:
-            body = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
-            with httpx.Client(timeout=10.0) as client:
-                resp = client.post(object_url, content=body, headers=headers)
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.post(object_url, content=body, headers=headers)
             resp.raise_for_status()
-        except Exception as exc:
+        except httpx.HTTPError as exc:
             logger.warning("Opening tier cache persist to Supabase skipped: %s", exc)
 
-    async def load_cache_from_disk_if_valid(self) -> bool:
-        """디스크 캐시를 로드합니다.
-
-        규칙:
-          - logic_version 이 일치하고 items/since/until 이 있으면 로드
-          - stamp 날짜가 오늘이 아니어도 재사용 (자정 갱신 전까지 유지)
-          - 없거나 손상되었을 때만 미로드 상태로 둠
-        """
-        await self._ensure_async_primitives()
-        assert self._cache_ready is not None
-
-        raw: Optional[Dict[str, Any]] = None
-        if _LATEST_CACHE_PATH.exists():
-            try:
-                raw = json.loads(_LATEST_CACHE_PATH.read_text(encoding="utf-8"))
-            except Exception as exc:
-                logger.warning("Opening tier local cache read failed: %s", exc)
-
-        if raw is None:
-            raw = await self._load_cache_payload_from_supabase()
-            if raw is None:
-                return False
-            try:
-                _LATEST_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-                _LATEST_CACHE_PATH.write_text(
-                    json.dumps(raw, ensure_ascii=False, indent=2),
-                    encoding="utf-8",
-                )
-            except Exception as exc:
-                logger.warning("Opening tier cache local mirror skipped: %s", exc)
-
-        try:
-            if raw.get("logic_version") != CACHE_LOGIC_VERSION:
-                return False
-            items: Dict[str, List[Dict[str, Any]]] = raw.get("items", {})
-            since = raw.get("since")
-            until = raw.get("until")
-            stamp = raw.get("stamp")
-            rolling_openings: Dict[str, Dict[str, Dict[str, Any]]] = raw.get("rolling_openings", {})
-            if not since or not until or not stamp or not items:
-                return False
-
-            self._tier_cache = items
-            self._cache_since = since
-            self._cache_until = until
-            self._cache_stamp = stamp
-            self._rolling_openings = rolling_openings or {}
-            self._rolling_window_start = since
-            self._rolling_window_end = until
-            self._cache_ready.set()
-            # Keep a shared snapshot so new replicas can load cache without cold re-fetch.
-            self._persist_cache_payload_to_supabase(raw)
-            logger.info("Opening tier cache loaded from disk (stamp=%s)", stamp)
-            return True
-        except Exception as exc:
-            logger.warning("Opening tier cache load failed: %s", exc)
+    def _restore_cache(self, raw: dict | None) -> bool:
+        if not isinstance(raw, dict) or raw.get("logic_version") != CACHE_LOGIC_VERSION:
             return False
+        items = raw.get("items")
+        if not isinstance(items, dict) or not items or not all(isinstance(rows, list) for rows in items.values()):
+            return False
+        if not all(isinstance(raw.get(key), str) and raw[key] for key in ("since", "until", "stamp")):
+            return False
+        self._tier_cache = items
+        self._window = raw["since"], raw["until"]
+        self._cache_stamp = raw["stamp"]
+        return True
 
-    def _persist_cache_snapshot(self) -> None:
-        """현재 메모리 캐시를 latest 파일에 저장합니다 (best-effort)."""
-        if (
-            self._tier_cache is None
-            or not self._tier_cache
-            or not self._cache_since
-            or not self._cache_until
-            or not self._cache_stamp
-        ):
+    def _load_local_cache(self) -> None:
+        self._local_checked = True
+        try:
+            with _LATEST_CACHE_PATH.open(encoding="utf-8") as source:
+                self._restore_cache(json.load(source))
+        except FileNotFoundError:
             return
+        except (OSError, ValueError) as exc:
+            logger.warning("Opening tier local cache read failed: %s", exc)
+
+    def _save_local_cache(self) -> bytes:
+        since, until = self._window
         payload = {
             "logic_version": CACHE_LOGIC_VERSION,
             "stamp": self._cache_stamp,
-            "since": self._cache_since,
-            "until": self._cache_until,
+            "since": since,
+            "until": until,
             "items": self._tier_cache,
-            "rolling_openings": self._rolling_openings,
         }
-        _LATEST_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = _LATEST_CACHE_PATH.with_suffix(".tmp")
-        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp_path.replace(_LATEST_CACHE_PATH)
-        self._persist_cache_payload_to_supabase(payload)
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        try:
+            _write_snapshot(_LATEST_CACHE_PATH, body)
+        except OSError as exc:
+            logger.warning("Opening tier local cache persist skipped: %s", exc)
+        return body
 
-    def start_midnight_cache_refresher(self) -> None:
-        """매월 1일 UTC 00:00에 전달 데이터로 캐시를 일괄 재계산합니다."""
-        if self._scheduler_task is not None:
-            return
-
-        async def loop() -> None:
-            while True:
-                try:
-                    now = datetime.now(UTC)
-                    if now.month == 12:
-                        next_month_start = now.replace(
-                            year=now.year + 1,
-                            month=1,
-                            day=1,
-                            hour=0,
-                            minute=0,
-                            second=0,
-                            microsecond=0,
-                        )
-                    else:
-                        next_month_start = now.replace(
-                            month=now.month + 1,
-                            day=1,
-                            hour=0,
-                            minute=0,
-                            second=0,
-                            microsecond=0,
-                        )
-                    sleep_s = (next_month_start - now).total_seconds()
-                    logger.info(
-                        "Opening tier cache: next monthly refresh at %s UTC",
-                        next_month_start.strftime(_CACHE_STAMP_FORMAT),
-                    )
-                    await asyncio.sleep(max(sleep_s, 0))
-                    await self.refresh_cache_for_all()
-                except asyncio.CancelledError:
-                    return
-                except Exception as exc:
-                    logger.exception("Opening tier cache refresh loop error: %s", exc)
-
-        self._scheduler_task = asyncio.create_task(loop())
-
-    def stop_midnight_cache_refresher(self) -> None:
-        if self._scheduler_task is not None:
-            self._scheduler_task.cancel()
-            self._scheduler_task = None
-
-    # ─────────────────────────────────────────────────
-    # Public API
-    # ─────────────────────────────────────────────────
-
-    def is_cache_ready_for(self, rating: int, speed: str, color: str) -> bool:
-        if not self._tier_cache:
-            return False
-        return self._cache_key(rating, speed, color) in self._tier_cache
-
-    @staticmethod
-    def _node_to_dict(node: _OpeningNode) -> Dict[str, Any]:
-        return {
-            "eco": node.eco,
-            "name": node.name,
-            "opening_side": node.opening_side,
-            "white_wins": node.white_wins,
-            "draws": node.draws,
-            "black_wins": node.black_wins,
-            "depth": node.depth,
-            "moves": node.moves,
-        }
-
-    @staticmethod
-    def _dict_to_node(d: Dict[str, Any]) -> _OpeningNode:
-        return _OpeningNode(
-            eco=str(d.get("eco", "")),
-            name=str(d.get("name", "")),
-            opening_side=str(d.get("opening_side", "white")),
-            white_wins=int(d.get("white_wins", 0)),
-            draws=int(d.get("draws", 0)),
-            black_wins=int(d.get("black_wins", 0)),
-            depth=int(d.get("depth", 0)),
-            moves=d.get("moves"),
-        )
-
-    def _merge_openings(
-        self,
-        base: Dict[str, _OpeningNode],
-        delta: Dict[str, _OpeningNode],
-        *,
-        sign: int,
-    ) -> Dict[str, _OpeningNode]:
-        merged = {k: _OpeningNode(**self._node_to_dict(v)) for k, v in base.items()}
-        for eco, node in delta.items():
-            if eco not in merged:
-                if sign > 0:
-                    merged[eco] = _OpeningNode(**self._node_to_dict(node))
-                continue
-            cur = merged[eco]
-            cur.white_wins += sign * node.white_wins
-            cur.draws += sign * node.draws
-            cur.black_wins += sign * node.black_wins
-            cur.depth = max(cur.depth, node.depth)
-            if cur.moves is None and node.moves is not None:
-                cur.moves = node.moves
-            total = cur.white_wins + cur.draws + cur.black_wins
-            if total <= 0:
-                del merged[eco]
-        return merged
+    async def _collect_tiers(self, rating: int, speed: str, window: tuple[str, str]) -> None:
+        # Both colors use the same observations. Keep temporary Explorer responses
+        # only for this request's catalog/BFS pass, including on cancellation.
+        try:
+            openings = await self._fetch_openings(rating, speed, since=window[0], until=window[1])
+        finally:
+            self._opening_fetch_memo.clear()
+            self._disable_date_filter_for_fallback = False
+        items = {f"{rating}|{speed}|{side}": self._assign_tiers(openings, side) for side in ("white", "black")}
+        if self._window != window:
+            self._tier_cache.clear()
+            self._window = window
+        self._tier_cache.update(items)
+        self._cache_stamp = _date_str(datetime.now(UTC).date())
+        body = self._save_local_cache()
+        await self._persist_cache_payload_to_supabase(body)
 
     async def get_opening_tiers(
         self, rating: int, speed: str, color: str, *, allow_fetch_if_missing: bool = False
     ) -> Tuple[List[Dict[str, Any]], str, str]:
-        """오프닝 티어 목록, 데이터 기간, 마지막 수집일(YYYY-MM-DD) 반환.
-
-        캐시가 로드된 경우에는 캐시에서 반환하고,
-        캐시가 없는 경우(서버 시작 직후/첫 자정 전 등)에는 요청 시점에만 탐색합니다.
-        """
-        await self._ensure_async_primitives()
-
-        stamp = self._current_stamp()
-
-        assert self._cache_ready is not None
-        if self._cache_ready.is_set() and self._tier_cache is not None:
-            key = self._cache_key(rating, speed, color)
-            cached = self._tier_cache.get(key)
-            if cached is not None and self._cache_since and self._cache_until:
-                return (
-                    cached,
-                    f"{self._cache_since} ~ {self._cache_until}",
-                    self._cache_stamp or stamp,
-                )
-
-        if not allow_fetch_if_missing:
+        """Cache-only by default. Explicit requests may fetch one rating/speed pair."""
+        if not self._local_checked:
+            self._load_local_cache()
+        key = f"{rating}|{speed}|{color}"
+        if allow_fetch_if_missing:
+            window = _compute_date_range()
+            if self._window != window or key not in self._tier_cache:
+                async with self._fetch_lock:
+                    if not self._tier_cache and self._restore_cache(await self._load_cache_payload_from_supabase()):
+                        self._save_local_cache()
+                    if self._window != window or key not in self._tier_cache:
+                        await self._collect_tiers(rating, speed, window)
+        if key not in self._tier_cache:
             raise RuntimeError("warming")
-
-        since, until = _compute_date_range()
-        openings = await self._fetch_openings(rating, speed, since=since, until=until)
-        tiers = self._assign_tiers(openings, color)
-
-        # 캐시 파일이 없던 시작 케이스도 포함해, 요청 결과는 메모리/디스크에 재사용 가능하게 적재합니다.
-        assert self._tier_cache is not None
-        self._tier_cache[self._cache_key(rating, speed, color)] = tiers
-        rk = self._rolling_key(rating, speed)
-        self._rolling_openings[rk] = {
-            eco: self._node_to_dict(node) for eco, node in openings.items()
-        }
-        self._rolling_window_start = since
-        self._rolling_window_end = until
-        if self._cache_since is None:
-            self._cache_since = since
-            self._cache_until = until
-        if self._cache_stamp is None:
-            self._cache_stamp = stamp
-        if not self._cache_ready.is_set():
-            self._cache_ready.set()
-        try:
-            self._persist_cache_snapshot()
-        except Exception as exc:
-            logger.warning("Opening tier cache persist skipped: %s", exc)
-        return tiers, f"{since} ~ {until}", stamp
-
-    async def wait_until_cache_ready(self, timeout_seconds: float = 120.0) -> bool:
-        """캐시 준비 완료를 timeout 까지 대기합니다.
-
-        Returns:
-            bool: timeout 내 준비 완료 시 True, 아니면 False
-        """
-        await self._ensure_async_primitives()
-        assert self._cache_ready is not None
-        if self._cache_ready.is_set():
-            return True
-        try:
-            await asyncio.wait_for(self._cache_ready.wait(), timeout=timeout_seconds)
-            return True
-        except TimeoutError:
-            return False
+        since, until = self._window
+        return self._tier_cache[key], f"{since} ~ {until}", self._cache_stamp
 
     def get_bracket_labels(self, speed: str) -> List[RatingBracket]:  # noqa: ARG002
         """레이팅 구간 목록 반환 (Chess.com 기준 라벨)."""
@@ -732,70 +593,6 @@ class OpeningTierService:
             "openings": openings_data,
         }
         return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
-    async def refresh_cache_for_all(
-        self,
-        ratings: Optional[List[int]] = None,
-        speeds: Optional[List[str]] = None,
-        colors: Optional[List[str]] = None,
-    ) -> str:
-        """매월 1일, 전달(1일~말일) 구간으로 전체 오프닝 티어 캐시를 갱신합니다."""
-        await self._ensure_async_primitives()
-        assert self._refresh_lock is not None
-
-        async with self._refresh_lock:
-            assert self._cache_ready is not None
-
-            stamp = self._current_stamp()
-            since, until = _compute_date_range()
-
-            if ratings is None:
-                ratings = list(RATING_BRACKETS)
-            if speeds is None:
-                speeds = list(_SPEEDS)
-            if colors is None:
-                colors = ["white", "black"]
-
-            self._opening_fetch_memo.clear()
-            new_items: Dict[str, List[Dict[str, Any]]] = {}
-            # 월 단위(전달 전체) 집계로 전환되어 매번 전체 재수집합니다.
-            self._rolling_openings = {}
-            for rating in ratings:
-                for speed in speeds:
-                    openings = await self._fetch_openings(
-                        rating, speed, since=since, until=until, min_games=MIN_GAMES
-                    )
-                    rk = self._rolling_key(rating, speed)
-                    self._rolling_openings[rk] = {
-                        eco: self._node_to_dict(node) for eco, node in openings.items()
-                    }
-                    for color in colors:
-                        tiers = self._assign_tiers(openings, color)
-                        new_items[self._cache_key(rating, speed, color)] = tiers
-            self._rolling_window_start = since
-            self._rolling_window_end = until
-
-            payload = {
-                "logic_version": CACHE_LOGIC_VERSION,
-                "stamp": stamp,
-                "since": self._rolling_window_start or since,
-                "until": self._rolling_window_end or until,
-                "items": new_items,
-                "rolling_openings": self._rolling_openings,
-            }
-            _LATEST_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-
-            # atomic-ish write: temp -> replace
-            tmp_path = _LATEST_CACHE_PATH.with_suffix(".tmp")
-            tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp_path.replace(_LATEST_CACHE_PATH)
-            self._persist_cache_payload_to_supabase(payload)
-
-            self._tier_cache = new_items
-            self._cache_since = self._rolling_window_start or since
-            self._cache_until = self._rolling_window_end or until
-            self._cache_stamp = stamp
-            self._cache_ready.set()
-            return stamp
 
     async def _fetch_openings(
         self,
@@ -1055,32 +852,22 @@ class OpeningTierService:
                 return self._opening_fetch_memo[memo_key]
                 
             try:
-                ua = (
-                    settings.LICHESS_USER_AGENT.strip()
-                    or f"{settings.PROJECT_NAME}/1.0 (lichess opening explorer)"
-                )
-                headers = {"Accept": "application/json", "User-Agent": ua}
-                if settings.LICHESS_API_TOKEN:
-                    headers["Authorization"] = f"Bearer {settings.LICHESS_API_TOKEN}"
                 async with httpx.AsyncClient(timeout=10.0) as client:
-                    last_exc: Exception | None = None
                     for attempt in range(3):
                         try:
-                            resp = await client.get(EXPLORER_URL, params=params, headers=headers)
-                            resp.raise_for_status()
-                            data = resp.json()
-                            self._opening_fetch_memo[memo_key] = data
-                            return data
-                        except Exception as exc:
-                            last_exc = exc
-                            if attempt < 2:
-                                await asyncio.sleep(0.35 * (attempt + 1))
-                    if last_exc:
-                        raise last_exc
-            except Exception as err:
+                            resp = await _EXPLORER.get(client, EXPLORER_URL, params=params, headers=_explorer_headers())
+                            break
+                        except httpx.TransportError:
+                            if attempt == 2:
+                                raise
+                            await asyncio.sleep(0.35 * (attempt + 1))
+                data = resp.json()
+                self._opening_fetch_memo[memo_key] = data
+                return data
+            except (httpx.HTTPError, ProviderRateLimitedError, ValueError) as err:
                 logger.error("Lichess Explorer failed ratings=%s speed=%s exc=%s", ratings_str, speed_val, err)
                 return None
-        
+
         data = None
         if not self._disable_date_filter_for_fallback:
             probe_since, probe_until = since_month, until_month

@@ -14,9 +14,12 @@ from pydantic import Field, model_validator
 
 from app.db import session
 from app.shared.services import opening_db
+from filelock import Timeout as LockTimeout
+
 from . import management, registry, store
 from .comparison import Opening, StudyRequest, build_games, summarize
-from .opening_pool import OpeningPoolUnavailable, draw_opening
+from .opening_pool import OpeningPoolUnavailable, draw_opening, popular_top30
+from .opening_jobs import Schedule, opening_jobs
 from .play import Benchmark, DEFAULT_VARIANT, MAX_CALLS, MATCH_SETTINGS, PromptVariant, public_analysis_requested
 from .provider_catalog import ProviderCatalogError, discover_models, provider_catalog
 from .review import REVIEW_SETTINGS
@@ -115,6 +118,35 @@ async def get_rules():
 async def get_schedules(limit: int = Query(40, ge=1, le=100), offset: int = Query(0, ge=0)):
     async with _db().connect() as conn:
         return await management.list_schedules(conn, limit, offset, include_drafts=False)
+
+
+@router.get("/admin/openings", dependencies=[Depends(_admin)])
+async def admin_openings(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        ranking = popular_top30()
+    except OpeningPoolUnavailable:
+        # A failed read must not prevent the operator from collecting a new pool.
+        ranking = []
+    return {"job": opening_jobs.status(), "ranking": ranking}
+
+
+@router.put("/admin/openings", dependencies=[Depends(_admin)])
+async def schedule_openings(body: Schedule):
+    try:
+        return opening_jobs.configure(body)
+    except LockTimeout as exc:
+        raise HTTPException(409, "다른 운영자가 수집 설정을 변경 중입니다.") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/admin/openings", status_code=202, dependencies=[Depends(_admin)])
+async def collect_openings():
+    try:
+        return opening_jobs.start()
+    except LockTimeout as exc:
+        raise HTTPException(409, "이미 오프닝을 수집 중입니다.") from exc
 
 
 @router.get("/admin/providers", dependencies=[Depends(_admin)])
