@@ -8,6 +8,7 @@
 import axios, { type InternalAxiosRequestConfig } from "axios";
 import type { AnalysisSSEEvent, Platform } from "@/shared/types";
 import { resolveApiBaseUrl } from "@/shared/lib/apiBaseUrl";
+import { rejectApiError } from "@/shared/lib/apiErrorDetail";
 import { getBackendJwt, refreshBackendJwt } from "@/shared/lib/backendJwt";
 import { readReviewEvents } from "@/shared/lib/reviewStream";
 
@@ -40,19 +41,19 @@ api.interceptors.response.use(
     };
     const original = ax.config;
     if (!original || original.__jwtRetried) {
-      return Promise.reject(error);
+      return rejectApiError(error);
     }
     if (ax.response?.status !== 401 || ax.response.data?.detail?.code === "RECENT_AUTH_REQUIRED") {
-      return Promise.reject(error);
+      return rejectApiError(error);
     }
     const authHeader = original.headers?.Authorization;
     if (typeof authHeader !== "string" || !authHeader.startsWith("Bearer ")) {
-      return Promise.reject(error);
+      return rejectApiError(error);
     }
     original.__jwtRetried = true;
     const token = await refreshBackendJwt(authHeader.slice("Bearer ".length));
     if (!token) {
-      return Promise.reject(error);
+      return rejectApiError(error);
     }
     if (original.headers && typeof original.headers.set === "function") {
       original.headers.set("Authorization", `Bearer ${token}`);

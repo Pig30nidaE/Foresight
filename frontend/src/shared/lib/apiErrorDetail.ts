@@ -1,3 +1,21 @@
+import { AxiosHeaders, isAxiosError } from "axios";
+
+// Query and component state may outlive the request. Detach the transport only
+// after the last authentication retry, keeping status, detail and cancellation.
+export function rejectApiError(error: unknown): never {
+  if (isAxiosError(error)) {
+    delete error.config;
+    delete error.request;
+    delete error.cause;
+    if ("event" in error) delete error.event;
+    if (error.response) {
+      delete error.response.request;
+      error.response.config = { headers: new AxiosHeaders() };
+    }
+  }
+  throw error;
+}
+
 /** Normalize FastAPI `detail` (string | validation array | object) for UI. */
 export function apiErrorDetail(err: unknown): string {
   const d = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
