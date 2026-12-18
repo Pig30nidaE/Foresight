@@ -10,6 +10,7 @@ from app.db.models.forum import User
 from app.db.session import get_async_session
 from app.shared.public_ids import next_unique_user_public_id
 from app.shared.protected_admin import is_protected_admin_email, protected_admin_display_name
+from app.shared.signup_helpers import mask_email_for_display
 
 
 def _bearer_token(authorization: str | None) -> str | None:
@@ -94,7 +95,7 @@ async def upsert_user_from_claims(db: AsyncSession, claims: dict) -> User:
                 status_code=status.HTTP_409_CONFLICT,
                 detail={
                     "code": "EMAIL_CONFLICT",
-                    "masked_email": email,
+                    "masked_email": mask_email_for_display(email),
                 },
             )
         await db.execute(delete(User).where(User.id == conflict_user.id))

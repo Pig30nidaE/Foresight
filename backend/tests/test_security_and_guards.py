@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import jwt
 from fastapi import HTTPException
@@ -11,6 +11,7 @@ from app.api.deps import (
     get_current_user_completed,
     get_optional_token_payload,
     get_token_payload,
+    upsert_user_from_claims,
 )
 from app.core.config import Settings, settings
 from app.core.security import create_access_token, decode_access_token, parse_uuid
@@ -98,6 +99,18 @@ class TokenDependencyTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SecurityGuardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_oauth_provider_conflict_returns_only_masked_email(self):
+        result = MagicMock()
+        result.scalar_one_or_none.side_effect = [None, SimpleNamespace(signup_completed=True)]
+        db = SimpleNamespace(execute=AsyncMock(return_value=result))
+        claims = {"provider": "discord", "provider_account_id": "123", "email": "player@example.org"}
+
+        with self.assertRaises(HTTPException) as ctx:
+            await upsert_user_from_claims(db, claims)
+
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertEqual(ctx.exception.detail, {"code": "EMAIL_CONFLICT", "masked_email": "pl****@example.org"})
+
     def test_parse_uuid_invalid_raises_400(self):
         with self.assertRaises(HTTPException) as ctx:
             parse_uuid("not-a-uuid", field="post_id")
