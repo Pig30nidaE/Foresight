@@ -47,6 +47,20 @@ async def test_cache_scope_for_games_shared_drafts_and_authenticated_requests(cl
 
 
 @pytest.mark.anyio
+async def test_anonymous_profile_aliases_have_the_same_revocation_policy(client, monkeypatch):
+    async def public_profile(**kwargs):
+        return {"id": "e86a4a24-bfb6-40e4-8447-8e12f3794e98", "public_id": "reader", "display_name": "Reader",
+                "profile_public": True, "activity_visible": True}
+
+    monkeypatch.setattr(forum.profile_service, "get_user_public_profile_handler", public_profile)
+    async with client:
+        for path in ("/api/v1/users/reader", "/api/v1/forum/users/reader"):
+            response = await client.get(path)
+            assert response.status_code == 200
+            assert response.headers["cache-control"] == "private, no-store"
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("error", [
     OperationalError("private query", {}, Exception("internal host")),
     ConnectionRefusedError(errno.ECONNREFUSED, "internal host"),

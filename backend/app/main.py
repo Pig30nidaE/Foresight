@@ -80,9 +80,10 @@ app.mount("/uploads", StaticFiles(directory=str(_LOCAL_UPLOADS_DIR)), name="uplo
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     response = await call_next(request)
-    # These two anonymous endpoints carry a revocable draft or a signed game.
+    # Anonymous responses can contain revocable content or a signed game.
+    # The legacy forum profile URL is outside the private profile router.
     if "authorization" in request.headers or request.scope.get("endpoint") in (
-        forum.get_shared_draft, games.get_recent_games,
+        forum.get_shared_draft, forum.get_user_public_profile, games.get_recent_games,
     ):
         cache = "private, no-store"
         if "no-transform" in response.headers.get("Cache-Control", ""):
