@@ -13,7 +13,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
-from app.api.deps import get_current_user_completed
+from app.api.deps import TEXT_PATTERN, PageNumber, get_current_user_completed
 from app.core.limiter import limiter
 from app.db.models.forum import User
 from app.db.models.study import Study
@@ -120,8 +120,8 @@ def _study_values(payload: StudyInput) -> dict:
 
 @router.get("", response_model=StudyList)
 @limiter.limit("60/minute")
-async def list_studies(request: Request, me: Owner, db: Session, page: int = Query(1, ge=1, le=100000),
-                       page_size: int = Query(12, ge=1, le=50), q: str = Query("", max_length=200)):
+async def list_studies(request: Request, me: Owner, db: Session, page: PageNumber = 1,
+                       page_size: int = Query(12, ge=1, le=50), q: str = Query("", max_length=200, pattern=TEXT_PATTERN)):
     filters = [Study.user_id == me.id]
     if query := q.strip():
         filters.append(Study.title.icontains(query, autoescape=True) | Study.opening.icontains(query, autoescape=True))

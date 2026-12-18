@@ -9,6 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import (
+    TEXT_PATTERN,
+    LookupKey,
+    PageNumber,
     get_current_admin,
     get_current_user,
     get_current_user_completed,
@@ -147,7 +150,7 @@ async def withdraw_my_account(
 async def get_my_posts(
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user_completed),
-    page: int = Query(1, ge=1),
+    page: PageNumber = 1,
     page_size: int = Query(10, ge=1, le=50),
 ):
     return await profile_service.get_my_posts_handler(
@@ -162,7 +165,7 @@ async def get_my_posts(
 async def get_my_comments(
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user_completed),
-    page: int = Query(1, ge=1),
+    page: PageNumber = 1,
     page_size: int = Query(10, ge=1, le=50),
 ):
     return await profile_service.get_my_comments_handler(
@@ -177,12 +180,12 @@ async def get_my_comments(
 @limiter.limit("60/minute")
 async def get_user_public_profile(
     request: Request,
-    user_id: str,
+    user_id: LookupKey,
     db: AsyncSession = Depends(get_async_session),
     me: User | None = Depends(get_optional_current_user),
-    posts_page: int = Query(1, ge=1),
+    posts_page: PageNumber = 1,
     posts_page_size: int = Query(10, ge=1, le=50),
-    comments_page: int = Query(1, ge=1),
+    comments_page: PageNumber = 1,
     comments_page_size: int = Query(10, ge=1, le=50),
 ):
     return await profile_service.get_user_public_profile_handler(
@@ -201,10 +204,10 @@ async def get_user_public_profile(
 async def list_saved_articles(
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user_completed),
-    page: int = Query(1, ge=1, le=100000),
+    page: PageNumber = 1,
     page_size: int = Query(12, ge=1, le=50),
     kind: Literal["draft", "bookmark"] | None = None,
-    q: str = Query("", max_length=100),
+    q: str = Query("", max_length=100, pattern=TEXT_PATTERN),
 ):
     return await saved_articles.list_saved(db, me, page=page, page_size=page_size, kind=kind, q=q)
 
@@ -260,7 +263,7 @@ async def share_article_draft(
 @limiter.limit("60/minute")
 async def get_shared_draft(
     request: Request,
-    token: str,
+    token: LookupKey,
     db: AsyncSession = Depends(get_async_session),
 ):
     return await saved_articles.shared_draft(db, token)
@@ -287,7 +290,7 @@ async def list_posts(
     cursor: str | None = None,
     sort: str = Query("new"),
     page: int = Query(1, ge=1, le=forum_read_service.MAX_RANKED_PAGE),
-    q: str | None = Query(None, min_length=1, max_length=100),
+    q: str | None = Query(None, min_length=1, max_length=100, pattern=TEXT_PATTERN),
     kind: PaperKind | None = None,
     topic: PaperTopic | None = None,
     positions: bool = False,
@@ -323,7 +326,7 @@ async def list_board_posts(
     cursor: str | None = None,
     sort: str = Query("new"),
     page: int = Query(1, ge=1, le=forum_read_service.MAX_RANKED_PAGE),
-    q: str | None = Query(None, min_length=1, max_length=100),
+    q: str | None = Query(None, min_length=1, max_length=100, pattern=TEXT_PATTERN),
     positions: bool = False,
 ):
     _ = request
@@ -349,7 +352,7 @@ async def list_board_posts(
 @limiter.limit("60/minute")
 async def get_post(
     request: Request,
-    post_id: str,
+    post_id: LookupKey,
     db: AsyncSession = Depends(get_async_session),
     me: User | None = Depends(get_optional_current_user),
 ):

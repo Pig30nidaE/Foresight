@@ -544,6 +544,26 @@ async def test_counts_and_search_exclude_moderated_articles(client):
 
 
 @pytest.mark.anyio
+async def test_invalid_search_text_ids_and_out_of_range_pages_are_rejected_before_db_queries(client):
+    http, _ = client
+    http.headers["x-account"] = "first"
+    for path in ("/studies", "/me/posts", "/me/analyzed-games", "/forum/saved", "/forum/posts", "/forum/board/posts"):
+        assert (await http.get(path, params={"q": "a\0b"})).status_code == 422, path
+        assert (await http.get(path, params={"q": "  "})).status_code == 200, path
+    for path in ("/users/", "/forum/users/", "/forum/posts/", "/forum/shared/"):
+        assert (await http.get(path + "a%00b")).status_code == 422, path
+        assert (await http.get(path + "unknown")).status_code == 404, path
+    for path in ("/me/posts", "/me/comments", "/me/analyzed-games", "/me/brilliant-cards",
+                 "/forum/me/posts", "/forum/me/comments", "/forum/saved", "/studies"):
+        assert (await http.get(path, params={"page": 100_000})).status_code == 200, path
+        for page in (0, 100_001, 2 ** 64):
+            assert (await http.get(path, params={"page": page})).status_code == 422, path
+    for path in ("/users/first", "/forum/users/first"):
+        for key in ("posts_page", "comments_page"):
+            assert (await http.get(path, params={key: 100_001})).status_code == 422
+
+
+@pytest.mark.anyio
 async def test_history_search_treats_game_id_wildcards_as_text(client):
     http, _ = client
     http.headers["x-account"] = "first"

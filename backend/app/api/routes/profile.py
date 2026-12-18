@@ -4,6 +4,9 @@ from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFi
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
+	TEXT_PATTERN,
+	LookupKey,
+	PageNumber,
 	get_current_user,
 	get_current_user_completed,
 	get_optional_current_user,
@@ -136,10 +139,10 @@ async def withdraw_my_account(
 async def get_my_posts(
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user_completed),
-    page: int = Query(1, ge=1),
+    page: PageNumber = 1,
     page_size: int = Query(10, ge=1, le=50),
     forum_only: bool = False,
-    q: str | None = Query(None, max_length=100),
+    q: str | None = Query(None, max_length=100, pattern=TEXT_PATTERN),
 ):
     return await profile_service.get_my_posts_handler(
         db=db,
@@ -155,7 +158,7 @@ async def get_my_posts(
 async def get_my_comments(
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user_completed),
-    page: int = Query(1, ge=1),
+    page: PageNumber = 1,
     page_size: int = Query(10, ge=1, le=50),
 ):
     return await profile_service.get_my_comments_handler(
@@ -188,9 +191,9 @@ async def get_my_analyzed_games(
 	request: Request,
 	db: AsyncSession = Depends(get_async_session),
 	me: User = Depends(get_current_user),
-	page: int = Query(1, ge=1),
+	page: PageNumber = 1,
 	page_size: int = Query(10, ge=1, le=50),
-	q: str | None = Query(None, max_length=100),
+	q: str | None = Query(None, max_length=100, pattern=TEXT_PATTERN),
 	depth: int | None = Query(None, ge=1, le=99),
 ):
 	return await profile_service.get_my_analyzed_games_handler(
@@ -242,7 +245,7 @@ async def get_my_brilliant_cards(
     request: Request,
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user_completed),
-    page: int = Query(1, ge=1),
+    page: PageNumber = 1,
     page_size: int = Query(12, ge=1, le=50),
 ):
     return await review_service.list_cards(db, me.id, page, page_size)
@@ -252,9 +255,9 @@ async def get_my_brilliant_cards(
 @limiter.limit("60/minute")
 async def get_public_brilliant_cards(
     request: Request,
-    user_id: str,
+    user_id: LookupKey,
     db: AsyncSession = Depends(get_async_session),
-    page: int = Query(1, ge=1),
+    page: PageNumber = 1,
     page_size: int = Query(12, ge=1, le=50),
 ):
     return await profile_service.get_public_cards_handler(db=db, user_id=user_id, page=page, page_size=page_size)
@@ -281,12 +284,12 @@ async def delete_my_analyzed_game(
 @limiter.limit("60/minute")
 async def get_user_public_profile(
     request: Request,
-    user_id: str,
+    user_id: LookupKey,
     db: AsyncSession = Depends(get_async_session),
     me: User | None = Depends(get_optional_current_user),
-    posts_page: int = Query(1, ge=1),
+    posts_page: PageNumber = 1,
     posts_page_size: int = Query(10, ge=1, le=50),
-    comments_page: int = Query(1, ge=1),
+    comments_page: PageNumber = 1,
     comments_page_size: int = Query(10, ge=1, le=50),
 ):
     return await profile_service.get_user_public_profile_handler(

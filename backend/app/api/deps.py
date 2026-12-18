@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Path, Query, status
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
@@ -12,6 +12,10 @@ from app.db.session import get_async_session
 from app.shared.public_ids import next_unique_user_public_id
 from app.shared.protected_admin import is_protected_admin_email, protected_admin_display_name
 from app.shared.signup_helpers import lock_profile, mask_email_for_display
+
+PageNumber = Annotated[int, Query(ge=1, le=100_000)]
+TEXT_PATTERN = r"^[^\x00]*$"
+LookupKey = Annotated[str, Path(pattern=TEXT_PATTERN)]
 
 
 def _bearer_token(authorization: str | None) -> str | None:
