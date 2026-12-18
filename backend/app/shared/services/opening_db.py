@@ -37,6 +37,9 @@ def _build_indexes(rows: list[dict]) -> None:
     # Most variations share the same first several moves. Parse each edge once,
     # keeping exact positions distinct from their nearest display labels.
     transitions: dict[tuple[str, str], tuple[chess.Move, str]] = {}
+    by_eco: dict[str, dict] = {}
+    by_epd: dict[str, dict] = {}
+    book_parent: dict[str, str | None] = {}
     for row in rows:
         board = chess.Board()
         key = ""
@@ -51,15 +54,18 @@ def _build_indexes(rows: list[dict]) -> None:
                 move = board.push_san(san)
                 child = board.epd()
                 transitions[edge] = move, child
-                if _book_parent.setdefault(child, key) != key:
-                    _book_parent[child] = None
+                if book_parent.setdefault(child, key) != key:
+                    book_parent[child] = None
                 key = child
 
         eco = row["eco"]
-        if eco not in _by_eco:
-            _by_eco[eco] = {field: row[field] for field in ("name", "pgn", "uci", "epd")}
-        if key not in _by_epd:
-            _by_epd[key] = {field: row[field] for field in ("eco", "name", "uci")}
+        if eco not in by_eco:
+            by_eco[eco] = {field: row[field] for field in ("name", "pgn", "uci", "epd")}
+        if key not in by_epd:
+            by_epd[key] = {field: row[field] for field in ("eco", "name", "uci")}
+    _by_eco.update(by_eco)
+    _by_epd.update(by_epd)
+    _book_parent.update(book_parent)
 
 
 async def load_opening_db() -> int:
@@ -67,10 +73,11 @@ async def load_opening_db() -> int:
     if not _by_eco:
         try:
             rows = cached_rows()
-        except (OSError, ValueError, KeyError) as exc:
+            _build_indexes(rows)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            cached_rows.cache_clear()
             logger.warning("Local ECO book unavailable: %s", exc)
             return 0
-        _build_indexes(rows)
     return len(_by_eco)
 
 

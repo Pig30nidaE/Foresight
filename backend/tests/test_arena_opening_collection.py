@@ -1,5 +1,7 @@
 """Operator collection is independent of both random draws and tier cache writes."""
 
+import json
+
 import chess
 import httpx
 import pytest
@@ -77,6 +79,45 @@ async def test_failed_refresh_leaves_last_publication_drawable(catalog, monkeypa
     with pytest.raises(RuntimeError, match="Opening collection failed"):
         await tiers.collect_popular_openings()
     assert opening_pool.popular_top30() == published
+
+
+def test_invalid_publication_keeps_last_good_pool(catalog):
+    path = opening_pool.PUBLISHED_PATH
+    path.parent.mkdir()
+    path.write_bytes(opening_pool._SNAPSHOT.read_bytes())
+    previous = opening_pool.popular_top30()
+    path.write_text("{")
+    assert opening_pool.popular_top30() == previous
+    replacement = json.loads(opening_pool._SNAPSHOT.read_text())
+    replacement["openings"][0]["games"] += 1
+    path.write_text(json.dumps(replacement))
+    assert opening_pool.popular_top30()[0]["games"] == previous[0]["games"] + 1
+
+
+def test_invalid_publication_on_start_uses_bundled_pool(catalog):
+    path = opening_pool.PUBLISHED_PATH
+    path.parent.mkdir()
+    path.write_text("{")
+    assert len(opening_pool.popular_top30()) == 30
+
+
+@pytest.mark.asyncio
+async def test_invalid_local_book_can_be_reloaded(tmp_path, monkeypatch):
+    row = opening_db.cached_rows()[0]
+    path = tmp_path / "eco_book.json"
+    path.write_text(json.dumps({"rows": [row, {**row, "pgn": "1. invalid"}]}))
+    monkeypatch.setattr(opening_db, "_BOOK_PATH", path)
+    for index in ("_by_eco", "_by_epd", "_book_parent"):
+        monkeypatch.setattr(opening_db, index, {})
+    opening_db.cached_rows.cache_clear()
+    try:
+        assert await opening_db.load_opening_db() == 0
+        assert not opening_db.is_loaded()
+        path.write_text(json.dumps({"rows": [row]}))
+        assert await opening_db.load_opening_db() == 1
+        assert opening_db.get_name_by_eco(row["eco"]) == row["name"]
+    finally:
+        opening_db.cached_rows.cache_clear()
 
 
 @pytest.mark.asyncio

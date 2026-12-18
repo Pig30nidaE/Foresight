@@ -6,6 +6,7 @@ each bucket. Positions overlap; these are not counts of distinct games.
 """
 
 import json
+import logging
 import random
 from collections.abc import Iterator
 from functools import lru_cache
@@ -19,6 +20,8 @@ from app.shared.services import opening_db
 
 _SNAPSHOT = Path(__file__).with_name("popular_top30.json")
 PUBLISHED_PATH = settings.opening_tier_cache_dir / _SNAPSHOT.name
+logger = logging.getLogger(__name__)
+_last_published: tuple[Path, list[dict]] | None = None
 
 
 class OpeningPoolUnavailable(ValueError):
@@ -39,12 +42,21 @@ def _load_pool(path: Path, _version: tuple[int, int] | None) -> list[dict]:
 
 def popular_top30() -> list[dict]:
     """A same-directory atomic replace is visible even across API processes."""
+    global _last_published
     try:
         try:
             stat = PUBLISHED_PATH.stat()
         except FileNotFoundError:
             return _load_pool(_SNAPSHOT, None)
-        return _load_pool(PUBLISHED_PATH, (stat.st_ino, stat.st_mtime_ns))
+        try:
+            pool = _load_pool(PUBLISHED_PATH, (stat.st_ino, stat.st_mtime_ns))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            logger.warning("Published opening pool unavailable, retaining last good pool: %s", exc)
+            if _last_published is not None and _last_published[0] == PUBLISHED_PATH:
+                return _last_published[1]
+            return _load_pool(_SNAPSHOT, None)
+        _last_published = (PUBLISHED_PATH, pool)
+        return pool
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         raise OpeningPoolUnavailable(f"Popular opening pool unavailable: {exc}") from exc
 
