@@ -6,6 +6,7 @@ from sqlalchemy import engine_from_config, pool
 from app.core.config import settings
 from app.db.base import Base
 import app.db.models  # noqa: F401
+import app.db.models.study  # noqa: F401 — register private Lab studies
 from app.features.arena import store as arena_store  # noqa: F401 — register tables
 from app.features.arena import management as arena_management  # noqa: F401 — register tables
 from app.features.arena import registry as arena_registry  # noqa: F401 — register tables

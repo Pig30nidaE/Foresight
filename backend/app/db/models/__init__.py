@@ -1,5 +1,6 @@
 from app.db.models.forum import (
 	AccountDeletionSurvey,
+	BrilliantCard,
 	Comment,
 	ModerationLog,
 	Post,
@@ -17,5 +18,6 @@ __all__ = [
 	"Report",
 	"ModerationLog",
 	"AccountDeletionSurvey",
+	"BrilliantCard",
 	"SavedAnalyzedGame",
 ]
