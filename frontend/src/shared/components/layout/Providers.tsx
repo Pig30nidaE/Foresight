@@ -25,7 +25,7 @@ export default function Providers({
     setApiRuntimeBaseUrl(apiBaseUrl);
   }
 
-  if (adminHost) return <Queries admin>{children}</Queries>;
+  if (adminHost) return <Queries>{children}</Queries>;
   return <SessionProvider><AccountScope>{children}</AccountScope></SessionProvider>;
 }
 
@@ -55,14 +55,14 @@ function AccountScope({ children }: { children: React.ReactNode }) {
   );
 }
 
-function Queries({ children, admin = false }: { children: React.ReactNode; admin?: boolean }) {
+function Queries({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(
     () =>
       new QueryClient({
         defaultOptions: {
           // Do not queue consent or edits for reconnect. Release detached form
           // data promptly, without polling still-pending mutations at 0 ms.
-          mutations: admin ? undefined : { networkMode: "always", gcTime: 1_000 },
+          mutations: { networkMode: "always", gcTime: 1_000 },
           queries: {
             staleTime: 60 * 1000, // 1분
             gcTime: 30 * 60 * 1000, // 30분간 비활성 캐시 유지 (탭 전환 시 데이터 보존)

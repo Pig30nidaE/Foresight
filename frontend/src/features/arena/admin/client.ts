@@ -48,6 +48,9 @@ async function adminRequest<T>(path: string, init: RequestInit = {}): Promise<T>
     ...init,
     headers: { ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },
     cache: "no-store",
+  }).catch(error => {
+    if (error instanceof TypeError) throw new Error("네트워크 연결을 확인하고 다시 시도해 주세요.", { cause: error });
+    throw error;
   });
   if (!response.ok) {
     if (response.status === 401 && path !== "/session") {

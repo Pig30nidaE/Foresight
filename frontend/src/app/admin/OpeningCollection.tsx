@@ -55,7 +55,13 @@ export function OpeningCollection() {
     },
   });
   const refresh = () => query.refetch();
-  const run = useMutation({ mutationFn: arenaAdmin.collectOpenings, onSettled: refresh });
+  const run = useMutation({
+    mutationFn: arenaAdmin.collectOpenings,
+    onSuccess: refresh,
+    // The status read may wait for connectivity. Never hold back the error
+    // or leave the operator's action pending until that read completes.
+    onError: () => { void refresh(); },
+  });
   const job = query.data?.job;
   const ranking = query.data?.ranking;
   const [tone, label] = statuses[job?.status ?? "idle"];
