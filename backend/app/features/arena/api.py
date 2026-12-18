@@ -3,7 +3,7 @@ import json
 import os
 import secrets
 from time import monotonic
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 import chess
@@ -27,6 +27,8 @@ from .worker import match_concurrency
 
 router = APIRouter()
 _LOOPBACK = {"localhost", "127.0.0.1", "::1"}
+# SQLAlchemy binds these offsets as PostgreSQL INTEGER.
+PageOffset = Annotated[int, Query(ge=0, le=2_147_483_647)]
 
 
 class MatchRequest(Opening):
@@ -115,7 +117,7 @@ async def get_rules():
 
 
 @router.get("/schedules")
-async def get_schedules(limit: int = Query(40, ge=1, le=100), offset: int = Query(0, ge=0)):
+async def get_schedules(limit: int = Query(40, ge=1, le=100), offset: PageOffset = 0):
     async with _db().connect() as conn:
         return await management.list_schedules(conn, limit, offset, include_drafts=False)
 
@@ -229,7 +231,7 @@ async def update_rules(body: management.RulesInput):
 
 
 @router.get("/admin/schedules", dependencies=[Depends(_admin)])
-async def admin_schedules(limit: int = Query(40, ge=1, le=100), offset: int = Query(0, ge=0)):
+async def admin_schedules(limit: int = Query(40, ge=1, le=100), offset: PageOffset = 0):
     async with _db().connect() as conn:
         return await management.list_schedules(conn, limit, offset, include_drafts=True)
 
@@ -280,7 +282,7 @@ async def _enqueue(white, black, configs, *, benchmark: Benchmark, mode=None):
 
 
 @router.get("/matches")
-async def list_matches(limit: int = Query(40, ge=1, le=100), offset: int = Query(0, ge=0),
+async def list_matches(limit: int = Query(40, ge=1, le=100), offset: PageOffset = 0,
                        active: bool = False):
     async with _db().connect() as conn:
         return await store.list_matches(conn, limit=limit, offset=offset, active=active)
@@ -289,7 +291,7 @@ async def list_matches(limit: int = Query(40, ge=1, le=100), offset: int = Query
 @router.get("/admin/matches", dependencies=[Depends(_admin)])
 async def admin_matches(
     status: Literal["all", "active", "queued", "running", "completed", "interrupted", "limit"] = "all",
-    limit: int = Query(40, ge=1, le=100), offset: int = Query(0, ge=0),
+    limit: int = Query(40, ge=1, le=100), offset: PageOffset = 0,
 ):
     async with _db().connect() as conn:
         return await store.list_matches(conn, limit=limit, offset=offset, active=status == "active",
@@ -314,7 +316,7 @@ async def create_match(body: MatchRequest):
         try:
             game["moves"], game["opening_draw"] = draw_opening()
         except OpeningPoolUnavailable as exc:
-            raise HTTPException(503, str(exc)) from exc
+            raise HTTPException(503, "Popular opening pool unavailable") from exc
     return await _enqueue(body.white, body.black, [game], benchmark=body.benchmark)
 
 
@@ -323,7 +325,7 @@ async def create_study(body: StudyRequest):
     try:
         games = build_games(body)
     except OpeningPoolUnavailable as exc:
-        raise HTTPException(503, str(exc)) from exc
+        raise HTTPException(503, "Popular opening pool unavailable") from exc
     return await _enqueue(body.white, body.black, games, benchmark=body.benchmark, mode=body.mode)
 
 

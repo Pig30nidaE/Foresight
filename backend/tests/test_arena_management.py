@@ -167,6 +167,11 @@ def test_content_and_manual_schedule_persistence(monkeypatch):
                     await conn.run_sync(table.create)
                 await conn.execute(registry.registry.insert(), list(registry.DEFAULT_ROWS))
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app()), base_url="http://localhost") as client:
+                for path in ("/matches", "/admin/matches", "/schedules", "/admin/schedules"):
+                    for offset in (-1, 2**31, 2**64):
+                        assert (await client.get(path, params={"offset": offset}, headers=HEADERS)).status_code == 422
+                    end = await client.get(path, params={"offset": 2**31 - 1}, headers=HEADERS)
+                    assert end.status_code == 200 and not end.json()["has_more"]
                 defaults = (await client.get("/models")).json()["models"]
                 model = defaults[0]
                 assert len(defaults) == 20 and model["enabled"]

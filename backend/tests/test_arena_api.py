@@ -83,9 +83,11 @@ def test_popular_study_reports_unavailable_pool(monkeypatch, tmp_path):
                 "opening_source": "popular_top30", "max_calls": 2})
             assert response.status_code == 503
             assert "opening pool unavailable" in response.json()["detail"]
+            assert str(tmp_path) not in response.text
             for selection in ({}, {"opening_source": "popular_top30"}):
                 single = await client.post("/matches", json=selection)
                 assert single.status_code == 503
+                assert str(tmp_path) not in single.text
             for manual in ({"moves": []}, {"moves": ["e2e4"]}, {"opening_source": None},
                            {"start_fen": api.chess.STARTING_FEN}):
                 single = await client.post("/matches", json=manual)
