@@ -41,6 +41,8 @@ function validationMessage(detail: unknown) {
   }).filter(Boolean).join(" · ") || null;
 }
 
+export const ADMIN_SESSION_ENDED = "arena-admin-session-ended";
+
 async function adminRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(`/api/arena-admin${path}`, {
     ...init,
@@ -48,6 +50,9 @@ async function adminRequest<T>(path: string, init: RequestInit = {}): Promise<T>
     cache: "no-store",
   });
   if (!response.ok) {
+    if (response.status === 401 && path !== "/session") {
+      window.dispatchEvent(new Event(ADMIN_SESSION_ENDED));
+    }
     const body = await response.json().catch(() => null);
     const detail = validationMessage(body?.detail ?? body?.error ?? body?.message);
     throw new AdminApiError(detail ?? (response.status === 401 ? "세션이 만료되었습니다. 다시 로그인해 주세요." : `요청에 실패했습니다. (${response.status})`), response.status);

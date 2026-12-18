@@ -2,7 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Activity, ArrowRight, CalendarDays, CircleAlert, Clock3, Cpu, FileText, LayoutDashboard, LogOut, Network, ShieldCheck, Swords } from "lucide-react";
-import { arenaAdmin, AdminApiError } from "@/features/arena/admin/client";
+import { useQueryClient } from "@tanstack/react-query";
+import { ADMIN_SESSION_ENDED, arenaAdmin } from "@/features/arena/admin/client";
+import AdminLogin from "./AdminLogin";
 import { modelRecords } from "@/features/arena/data/selectors";
 import type { Provider } from "@/features/arena/data/types";
 import { DateTime, ExternalLink, MatchStatus, Notice, Pair, ReadState, RefreshButton, SectionHeading, matchHref, matchReason, useMatches, useModels, useProviders, useSchedules, type MatchFilter, type ModelFilter } from "./console-shared";
@@ -112,7 +114,33 @@ function Overview({ arenaBase, navigate }: { arenaBase: string; navigate: Naviga
   </div>;
 }
 
-export default function AdminConsole({ arenaBase, newMatchHref }: { arenaBase: string; newMatchHref: string }) {
+export default function AdminConsole({ arenaBase, newMatchHref, expiresAt }: {
+  arenaBase: string; newMatchHref: string; expiresAt: number;
+}) {
+  const client = useQueryClient();
+  const [ended, setEnded] = useState(false);
+  const peers = useRef<BroadcastChannel | null>(null);
+  useEffect(() => {
+    if (ended) {
+      client.clear();
+      return;
+    }
+    const end = () => setEnded(true);
+    const checkExpiry = () => { if (Date.now() >= expiresAt) end(); };
+    const timer = window.setTimeout(end, Math.max(0, expiresAt - Date.now()));
+    const channel = new BroadcastChannel(ADMIN_SESSION_ENDED);
+    peers.current = channel;
+    channel.onmessage = end;
+    window.addEventListener(ADMIN_SESSION_ENDED, end);
+    document.addEventListener("visibilitychange", checkExpiry);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener(ADMIN_SESSION_ENDED, end);
+      document.removeEventListener("visibilitychange", checkExpiry);
+      peers.current = null;
+      channel.close();
+    };
+  }, [client, ended, expiresAt]);
   const [view, setView] = useState<View>({ id: "overview" });
   const [logoutError, setLogoutError] = useState<unknown>(null);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -131,12 +159,16 @@ export default function AdminConsole({ arenaBase, newMatchHref }: { arenaBase: s
   }
   async function logout() {
     setLogoutError(null); setLoggingOut(true);
-    try { await arenaAdmin.logout(); window.location.reload(); }
-    catch (err) {
-      if (err instanceof AdminApiError && err.status === 401) window.location.reload();
-      else { setLogoutError(err); setLoggingOut(false); }
+    try {
+      await arenaAdmin.logout();
+      peers.current?.postMessage("logout");
+      setEnded(true);
+    } catch (err) {
+      setLogoutError(err);
+      setLoggingOut(false);
     }
   }
+  if (ended) return <AdminLogin configured />;
   return <div className={styles.shell} data-console>
     <header className={styles.header}>
       <div className={styles.brand}><span className={styles.brandIcon}><Swords size={19} aria-hidden="true" /></span><span><strong>Foresight <b>Arena</b></strong><small>운영 콘솔</small></span></div>

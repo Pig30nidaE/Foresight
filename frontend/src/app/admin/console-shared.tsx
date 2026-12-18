@@ -36,11 +36,9 @@ export function retryRead(failures: number, error: Error) {
 
 export function Notice({ error, retry }: { error: unknown; retry?: () => void }) {
   if (!error) return null;
-  const expired = error instanceof AdminApiError && error.status === 401;
   return <div className={styles.error} role="alert">
-    <span>{expired ? "세션이 만료되었습니다." : errorMessage(error)}</span>
-    {expired ? <button className={styles.textButton} type="button" onClick={() => window.location.reload()}>다시 로그인</button>
-      : retry && <button className={styles.textButton} type="button" onClick={retry}>다시 시도</button>}
+    <span>{errorMessage(error)}</span>
+    {retry && <button className={styles.textButton} type="button" onClick={retry}>다시 시도</button>}
   </div>;
 }
 

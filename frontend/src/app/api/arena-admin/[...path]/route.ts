@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { ADMIN_COOKIE, adminJson, adminToken, checkAdminRequest, verifyAdminSession } from "@/features/arena/admin/serverAuth";
+import { ADMIN_COOKIE, adminJson, adminSessionExpiry, adminToken, checkAdminRequest } from "@/features/arena/admin/serverAuth";
 import { resolveApiBaseUrl } from "@/shared/lib/apiBaseUrl";
 
 type RouteContext = { params: Promise<{ path: string[] }> };
@@ -32,7 +32,7 @@ function endpointFor(method: string, path: string[]): string | null {
 async function forward(request: NextRequest, context: RouteContext) {
   const rejection = checkAdminRequest(request);
   if (rejection) return rejection;
-  if (!await verifyAdminSession(request.cookies.get(ADMIN_COOKIE)?.value)) return adminJson({ detail: "관리자 로그인이 필요합니다." }, 401);
+  if (!await adminSessionExpiry(request.cookies.get(ADMIN_COOKIE)?.value)) return adminJson({ detail: "관리자 로그인이 필요합니다." }, 401);
   const endpoint = endpointFor(request.method, (await context.params).path);
   if (!endpoint) return adminJson({ detail: "Not found" }, 404);
 
