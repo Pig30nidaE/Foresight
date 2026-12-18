@@ -4,7 +4,8 @@ import { useSettings } from "@/shared/components/settings/SettingsContext";
 import { transferStorageError } from "@/shared/lib/accountStorage";
 import PositionThumbnail from "@/shared/components/ui/PositionThumbnail";
 import { getForumPosts } from "@/features/community/api";
-import { exportPgn, fromFen, fromPgn, MAX_PGN, type Analysis } from "./game";
+import { exportPgn, fromFen, fromPgn, type Analysis } from "./game";
+import { usePgnInput } from "./usePgnInput";
 import Dialog from "./Dialog";
 import Glyph from "./Glyph";
 import styles from "./dialog.module.css";
@@ -31,9 +32,8 @@ export default function ImportDialog({ game, onChange, onClose }: {
 }) {
   const ko = useSettings().language === "ko";
   const [tab, setTab] = useState<Source>("PGN");
-  const [pgn, setPgn] = useState(() => exportPgn(game).pgn);
+  const { pgn, editPgn, chooseFile, reading, fileError } = usePgnInput(() => exportPgn(game).pgn, ko);
   const [fen, setFen] = useState(game.line[game.ply].fen);
-  const [fileError, setFileError] = useState(false);
   const [openError, setOpenError] = useState("");
   const [input, setInput] = useState("");
   const [q, setQuery] = useState("");
@@ -64,18 +64,6 @@ export default function ImportDialog({ game, onChange, onClose }: {
       return null;
     }
   }, [community, isPgn, fen, pgn, post, input, q]);
-
-  async function readFile(selectedFile: File) {
-    if (selectedFile.size > MAX_PGN * 4) { setFileError(true); return; }
-    try {
-      const content = await selectedFile.text();
-      if (content.length > MAX_PGN) { setFileError(true); return; }
-      setPgn(content);
-      setFileError(false);
-    } catch {
-      setFileError(true);
-    }
-  }
 
   function open(next: Analysis) {
     try {
@@ -112,25 +100,22 @@ export default function ImportDialog({ game, onChange, onClose }: {
           </div>
         </div> : <p>{ko ? "해당하는 연구가 없습니다." : "No studies found."}</p>}
     </> : <div className={styles.editor}>
-      <textarea value={isPgn ? pgn : fen} aria-label={tab} spellCheck={false}
-        onChange={event => { setFileError(false); (isPgn ? setPgn : setFen)(event.target.value); }} />
+      <textarea value={isPgn ? pgn : fen} aria-label={tab} spellCheck={false} aria-busy={isPgn && reading}
+        onChange={event => (isPgn ? editPgn : setFen)(event.target.value)} />
       {isPgn && <>
-        <input hidden ref={file} type="file" accept=".pgn,text/plain,application/x-chess-pgn" onChange={event => {
-          const selectedFile = event.target.files?.[0];
-          if (selectedFile) void readFile(selectedFile);
-          event.target.value = "";
-        }} />
+        <input hidden ref={file} type="file" accept=".pgn,text/plain,application/x-chess-pgn" onChange={chooseFile} />
         <button type="button" title={pickFile} aria-label={pickFile} onClick={() => file.current?.click()}><Glyph name="file" /></button>
       </>}
     </div>}
-    {isPgn && fileError ? <p role="alert" className={styles.error}>{ko ? "파일을 읽을 수 없거나 20만 자를 초과합니다." : "Unreadable file or over 200,000 characters."}</p>
+    {isPgn && reading ? <p role="status" className={styles.detail}>{ko ? "불러오는 중…" : "Loading…"}</p>
+      : isPgn && fileError ? <p role="alert" className={styles.error}>{fileError}</p>
       : parsed ? <p className={styles.detail} role="status">{preview(parsed, ko, tab)}</p>
       : (!community || (!waiting && post)) && <p className={styles.error} role="alert">{ko ? "유효한 기보 또는 국면을 입력하세요." : "Enter a valid game or position."}</p>}
     {openError && <p className={styles.error} role="alert">{openError}</p>}
     <div className={styles.actions}>
       <button type="button" onClick={onClose} title={cancel} aria-label={cancel}><Glyph name="cancel" /></button>
       <button type="button" className={styles.text} onClick={() => open(fromFen())}>{ko ? "새 기보" : "New game"}</button>
-      <button type="button" className={styles.primary} disabled={!parsed || (isPgn && fileError)} title={importLabel} aria-label={importLabel}
+      <button type="button" className={styles.primary} disabled={!parsed || (isPgn && (reading || !!fileError))} title={importLabel} aria-label={importLabel}
         onClick={() => parsed && open(parsed)}><Glyph name="analyse" /></button>
     </div>
   </Dialog>;
