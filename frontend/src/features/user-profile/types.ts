@@ -67,6 +67,7 @@ export type AnalysisReport = {
 export type MeProfile = {
   id: string;
   public_id: string;
+  role: string;
   email: string | null;
   display_name: string;
   signup_completed: boolean;

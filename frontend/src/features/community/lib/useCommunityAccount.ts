@@ -1,11 +1,10 @@
 "use client";
 
 import { useSession } from "next-auth/react";
-import { useQuery } from "@tanstack/react-query";
+import { useMyProfile } from "@/features/user-profile/useMyProfile";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
 import { sessionUserKey } from "@/shared/lib/sessionUserKey";
 import { useTranslation } from "@/shared/lib/i18n";
-import { getMeSummary } from "../api";
 
 export function useCommunityAccount() {
   const { t } = useTranslation();
@@ -18,13 +17,6 @@ export function useCommunityAccount() {
     if (!token) throw new Error(t("forum.error.backendJwt"));
     return token;
   }
-  const account = useQuery({
-    queryKey: ["community", "account", identity],
-    enabled: authenticated,
-    queryFn: async () => getMeSummary(await requireToken()),
-    staleTime: 60_000,
-    gcTime: 0,
-    retry: false,
-  });
+  const account = useMyProfile();
   return { status, authenticated, identity, me: authenticated ? account.data : undefined, requireToken };
 }

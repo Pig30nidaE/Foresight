@@ -23,7 +23,10 @@ export function useProfileUpdate() {
         void client.invalidateQueries({ queryKey: ["analysis-report", profile.id] });
         void client.invalidateQueries({ queryKey: ["lab-drills"] });
       }
-      if ("display_name" in input) void client.invalidateQueries({ queryKey: ["community", "account"] });
+      if ("display_name" in input || "avatar_url" in input || input instanceof File || "use_site_default_avatar" in input || "restore_oauth_avatar" in input) {
+        void client.invalidateQueries({ queryKey: ["community", "forum"] });
+        void client.invalidateQueries({ queryKey: ["community", "board"] });
+      }
     },
   });
 }

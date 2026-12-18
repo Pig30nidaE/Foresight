@@ -55,13 +55,6 @@ export type ForumPostListResponse = {
   next_page?: number | null;
 };
 
-export type MeSummary = {
-  display_name?: string;
-  id?: string;
-  signup_completed?: boolean;
-  role?: string;
-};
-
 export type ForumCommentItem = {
   id: string;
   body: string;
@@ -171,13 +164,6 @@ export async function shareArticleDraft(token: string, draftId: string, enabled:
 export async function getSharedDraft(token: string) {
   return (await api.get<{ draft: ArticleDraft; author: string }>(`/forum/shared/${encodeURIComponent(token)}`)).data;
 }
-
-export const getMeSummary = async (token: string): Promise<MeSummary> => {
-  const { data } = await api.get<MeSummary>("/me", {
-    headers: authHeaders(token),
-  });
-  return data;
-};
 
 export const createForumPost = async (
   token: string | null | undefined,
