@@ -1,6 +1,16 @@
-from pydantic import BaseModel
-from typing import Any, Optional, List
+from pydantic import AfterValidator, BaseModel
+from typing import Annotated, Any, Optional, List
 from enum import Enum
+
+
+def _stored_text(value: str) -> str:
+    # PostgreSQL rejects U+0000 in both text and nested JSONB strings.
+    if "\x00" in value:
+        raise ValueError("Text cannot contain a null character")
+    return value
+
+
+StoredText = Annotated[str, AfterValidator(_stored_text)]
 
 
 class Tier(str, Enum):

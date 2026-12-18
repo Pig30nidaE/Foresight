@@ -11,6 +11,8 @@ from typing import Annotated, Literal
 import chess
 from pydantic import BaseModel, Field, model_validator
 
+from app.models.schemas import StoredText
+
 from .opening_pool import draw_opening
 from .play import Benchmark, DEFAULT_VARIANT, MATCH_SETTINGS, MAX_CALLS, PromptVariant
 
@@ -43,8 +45,8 @@ class Opening(BaseModel):
 class StudyRequest(BaseModel):
     model_config = {"extra": "forbid"}
 
-    white: str = Field(min_length=1, max_length=100)
-    black: str = Field(min_length=1, max_length=100)
+    white: StoredText = Field(min_length=1, max_length=100)
+    black: StoredText = Field(min_length=1, max_length=100)
     mode: Literal["paired", "position"]
     benchmark: Benchmark = "timed"
     prompt_variants: list[PromptVariant] | None = Field(default=None, min_length=1, max_length=5)

@@ -12,7 +12,9 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from fastapi.responses import StreamingResponse
 from pydantic import Field, ValidationError, model_validator
 
+from app.api.deps import LookupKey
 from app.db import session
+from app.models.schemas import StoredText
 from app.shared.services import opening_db
 from filelock import Timeout as LockTimeout
 
@@ -36,8 +38,8 @@ class MatchRequest(Opening):
 
     benchmark: Benchmark = "timed"
     prompt_variant: PromptVariant = DEFAULT_VARIANT
-    white: str = Field(default="gpt-6.1-terra", max_length=100)
-    black: str = Field(default="gpt-6-luna", max_length=100)
+    white: StoredText = Field(default="gpt-6.1-terra", max_length=100)
+    black: StoredText = Field(default="gpt-6-luna", max_length=100)
     max_calls: int = Field(default=4, ge=1, le=MAX_CALLS)
     opening_source: Literal["popular_top30"] | None = None
 
@@ -178,7 +180,7 @@ async def admin_provider_models(provider: str, response: Response):
 
 
 @router.put("/admin/models/{model_id}", dependencies=[Depends(_admin)])
-async def update_model(model_id: str, body: management.ProfileInput):
+async def update_model(model_id: LookupKey, body: management.ProfileInput):
     async with _db().begin() as conn:
         row = (await conn.execute(sa.select(registry.registry).where(registry.registry.c.id == model_id))).mappings().first()
         if row is None:
@@ -198,7 +200,7 @@ async def register_model(body: registry.ModelRegistrationInput):
 
 
 @router.put("/admin/models/{model_id}/runtime", dependencies=[Depends(_admin)])
-async def update_model_runtime(model_id: str, body: registry.RuntimeInput):
+async def update_model_runtime(model_id: LookupKey, body: registry.RuntimeInput):
     async with _db().begin() as conn:
         try:
             model = await registry.update_runtime(conn, model_id, body)
@@ -211,7 +213,7 @@ async def update_model_runtime(model_id: str, body: registry.RuntimeInput):
 
 
 @router.put("/admin/models/{model_id}/activation", dependencies=[Depends(_admin)])
-async def set_model_activation(model_id: str, body: registry.ActivationInput):
+async def set_model_activation(model_id: LookupKey, body: registry.ActivationInput):
     async with _db().begin() as conn:
         try:
             model = await registry.set_activation(conn, model_id, body.active)

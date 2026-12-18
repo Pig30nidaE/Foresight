@@ -142,6 +142,34 @@ def test_non_namespaced_provider_rejects_slash(provider):
                                    reasoning_effort="medium", active=False)
 
 
+@pytest.mark.asyncio
+async def test_invalid_text_and_timezone_bounds_rejected_before_touching_arena_storage(monkeypatch):
+    monkeypatch.setenv("ARENA_LOCAL_ADMIN", "1")
+    monkeypatch.setenv("ARENA_ADMIN_TOKEN", TOKEN)
+    monkeypatch.setenv("ARENA_LOCAL_CONTROL", "1")
+    monkeypatch.delenv("ARENA_OPERATOR_TOKEN", raising=False)
+    monkeypatch.setattr(api.session, "engine", None)
+    bad = "name\0suffix"
+    profile = {"display_name": "name", "company": "company", "released": None, "description": "", "traits": []}
+    schedule = {"white": "a", "black": "b", "scheduled_at": "2026-12-12T03:00:00Z", "status": "draft", "note": ""}
+    rules = {"title": "Rules", "description": "", "sections": [
+        {"id": key, "title": "Section", "paragraphs": ["Game"]} for key in management.SECTION_IDS
+    ]}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app()), base_url="http://localhost", headers=HEADERS) as client:
+        for change in ({"note": bad}, {"white": bad}, {"black": bad}, {"scheduled_at": "0001-01-01T00:00:00+09:00"},
+                       {"scheduled_at": "9999-12-31T23:59:59-01:00"}):
+            assert (await client.post("/admin/schedules", json={**schedule, **change})).status_code == 422
+        for change in ({"description": bad}, {"traits": [bad]}, {"display_name": bad}):
+            assert (await client.put("/admin/models/demo", json={**profile, **change})).status_code == 422
+        for suffix, body in (("", profile), ("/activation", {"active": False}), ("/runtime", {"reasoning_effort": "low"})):
+            assert (await client.put("/admin/models/a%00b" + suffix, json=body)).status_code == 422
+        rules["sections"][2]["paragraphs"].append(bad)
+        assert (await client.put("/admin/rules", json=rules)).status_code == 422
+        assert (await client.post("/matches", json={"white": bad, "moves": []})).status_code == 422
+        study = {"white": "a", "black": bad, "mode": "paired", "openings": [{}], "max_calls": 2}
+        assert (await client.post("/studies", json=study)).status_code == 422
+
+
 @pytest.mark.skipif(not os.getenv("ARENA_TEST_DATABASE_URL"), reason="requires a disposable PostgreSQL database")
 def test_content_and_manual_schedule_persistence(monkeypatch):
     monkeypatch.setenv("ARENA_LOCAL_ADMIN", "1")

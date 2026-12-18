@@ -2,20 +2,10 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, AliasChoices, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from app.models.profile_reviews import ChesscomUsername, CountryCode, LichessUsername, ProfileCustomization
-from app.models.schemas import GameResult, Platform
-
-
-def _stored_text(value: str) -> str:
-    # PostgreSQL rejects U+0000 in both text and nested JSONB strings.
-    if "\x00" in value:
-        raise ValueError("Text cannot contain a null character")
-    return value
-
-
-StoredText = Annotated[str, AfterValidator(_stored_text)]
+from app.models.schemas import GameResult, Platform, StoredText
 
 
 class AuthorOut(BaseModel):
