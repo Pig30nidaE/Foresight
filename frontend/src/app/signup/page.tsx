@@ -4,10 +4,11 @@ import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { AuthPanel } from "@/shared/components/signup/AuthPanel";
 import { TermsModal } from "@/shared/components/signup/TermsModal";
-import { SIGN_IN_URL } from "@/shared/components/signup/signupAccount";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { myProfileKey } from "@/features/user-profile/useMyProfile";
+import { completeSignup, SIGN_IN_URL } from "@/shared/components/signup/signupAccount";
 import { useSignupAccount } from "@/shared/components/signup/useSignupAccount";
 import styles from "@/shared/components/signup/auth.module.css";
-import api from "@/shared/lib/api";
 import { apiErrorDetail } from "@/shared/lib/apiErrorDetail";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
 import { useTranslation } from "@/shared/lib/i18n";
@@ -15,37 +16,38 @@ import { useTranslation } from "@/shared/lib/i18n";
 export default function SignupPage() {
   const router = useRouter();
   const { t } = useTranslation();
-  const { account, failed } = useSignupAccount(SIGN_IN_URL);
+  const { account, failed, authenticated, owner } = useSignupAccount(SIGN_IN_URL);
+  const client = useQueryClient();
   const [displayName, setDisplayName] = useState("");
   const [agree, setAgree] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [invalidName, setInvalidName] = useState(false);
+  const signup = useMutation({
+    mutationFn: async (name: string) => {
+      const token = await getBackendJwt();
+      if (!token) throw new Error(t("signup.error.noToken"));
+      return completeSignup(token, name, agree);
+    },
+    onSuccess: async profile => {
+      const queryKey = myProfileKey(owner);
+      await client.cancelQueries({ queryKey });
+      client.setQueryData(queryKey, profile);
+    },
+  });
+  const busy = signup.isPending || signup.isSuccess;
+  const error = invalidName ? t("signup.error.nicknameRule") : signup.error && apiErrorDetail(signup.error);
   const conflict = Boolean(account?.email_conflict);
-  const disabled = busy || conflict || !agree;
+  const disabled = !authenticated || busy || conflict || !agree;
 
-  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+  function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (disabled) return;
     const normalizedName = displayName.replace(/\s+/g, " ").trim();
     if (!/^[\p{L}\p{N}_][\p{L}\p{N} ._-]{1,49}$/u.test(normalizedName)) {
-      setError(t("signup.error.nicknameRule"));
+      setInvalidName(true);
       return;
     }
-    setError(null);
-    setBusy(true);
-    try {
-      const token = await getBackendJwt();
-      if (!token) throw new Error(t("signup.error.noToken"));
-      await api.post(
-        "/forum/signup",
-        { display_name: normalizedName, agree_terms: agree },
-        { headers: { Authorization: `Bearer ${token}` } },
-      );
-      router.replace("/");
-    } catch (err) {
-      setError(apiErrorDetail(err));
-      setBusy(false);
-    }
+    setInvalidName(false);
+    signup.mutate(normalizedName, { onSuccess: () => router.replace("/") });
   }
 
   return (

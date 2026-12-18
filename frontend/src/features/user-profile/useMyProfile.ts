@@ -6,11 +6,13 @@ import { sessionUserKey } from "@/shared/lib/sessionUserKey";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
 import { getMeProfile } from "./api";
 
+export const myProfileKey = (user: string | null) => ["my-profile", user] as const;
+
 export function useMyProfile() {
   const { data: session, status } = useSession();
   const user = sessionUserKey(session);
   return useQuery({
-    queryKey: ["my-profile", user],
+    queryKey: myProfileKey(user),
     enabled: status === "authenticated" && !!user,
     queryFn: async () => {
       const token = await getBackendJwt();

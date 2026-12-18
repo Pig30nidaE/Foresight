@@ -4,7 +4,7 @@ import { Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { signOut } from "next-auth/react";
 import { disposeAnalysisQueueForUserKey } from "@/features/dashboard/contexts/AnalysisQueueContext";
-import { sessionUserKey } from "@/shared/lib/sessionUserKey";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AuthPanel } from "@/shared/components/signup/AuthPanel";
 import { getSignupAccount, SIGN_IN_URL } from "@/shared/components/signup/signupAccount";
 import { useSignupAccount } from "@/shared/components/signup/useSignupAccount";
@@ -15,30 +15,32 @@ import { useTranslation } from "@/shared/lib/i18n";
 function SignupConsentContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { account, session, failed } = useSignupAccount("/");
+  const { account, owner, authenticated, failed } = useSignupAccount("/");
+  const client = useQueryClient();
   const { t } = useTranslation();
   const redirectedConflict = searchParams.get("code") === "email_conflict";
   const conflict = redirectedConflict || account?.email_conflict;
   const masked = account?.masked_conflict_email || (redirectedConflict && searchParams.get("email"));
 
-  async function leave(callbackUrl: string) {
-    const key = sessionUserKey(session);
-    if (key) disposeAnalysisQueueForUserKey(key);
-    clearBackendJwtCache();
-    await signOut({ callbackUrl });
-  }
-
-  async function accept() {
-    // Another tab may have finished registration while this page was open.
-    try {
-      if ((await getSignupAccount())?.signup_completed) {
-        router.replace("/");
+  const action = useMutation({
+    mutationFn: async (callbackUrl: string | null) => {
+      if (callbackUrl) {
+        if (owner) disposeAnalysisQueueForUserKey(owner);
+        clearBackendJwtCache();
+        await signOut({ callbackUrl });
         return;
       }
-    } catch {
+      // Another tab may have finished registration while this page was open.
+      return getSignupAccount(client, owner);
+    },
+  });
+  const busy = !authenticated || action.isPending;
+  function accept() {
+    action.mutate(null, {
+      onSuccess: current => current?.signup_completed ? router.replace("/") : router.push("/signup"),
       // The registration form checks again, including when a session has expired.
-    }
-    router.push("/signup");
+      onError: () => router.push("/signup"),
+    });
   }
 
   return (
@@ -51,10 +53,10 @@ function SignupConsentContent() {
       )}
       {failed && !conflict && <p className={styles.error} role="alert">{t("postLogin.failed")}</p>}
       <div className={styles.actions}>
-        <button type="button" className={styles.primary} onClick={conflict ? () => leave(SIGN_IN_URL) : accept}>
+        <button type="button" className={styles.primary} disabled={busy} onClick={conflict ? () => action.mutate(SIGN_IN_URL) : accept}>
           {t(conflict ? "signup.conflict.ctaSignIn" : "signupConsent.accept")}
         </button>
-        <button type="button" className={styles.secondary} onClick={() => leave("/")}>
+        <button type="button" className={styles.secondary} disabled={busy} onClick={() => action.mutate("/")}>
           {t(conflict ? "signup.conflict.ctaHome" : "signupConsent.reject")}
         </button>
       </div>

@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
+import { useQueryClient } from "@tanstack/react-query";
+import { sessionUserKey } from "@/shared/lib/sessionUserKey";
 import { AuthPanel } from "@/shared/components/signup/AuthPanel";
 import { getSignupAccount } from "@/shared/components/signup/signupAccount";
 import styles from "@/shared/components/signup/auth.module.css";
@@ -13,7 +15,9 @@ type Message = "postLogin.checking" | "postLogin.needConsent" | "postLogin.faile
 
 export default function PostLoginPage() {
   const router = useRouter();
-  const { status } = useSession();
+  const { status, data: session } = useSession();
+  const owner = sessionUserKey(session);
+  const client = useQueryClient();
   const { t } = useTranslation();
   const [message, setMessage] = useState<Message>("postLogin.checking");
 
@@ -21,7 +25,7 @@ export default function PostLoginPage() {
     if (status === "unauthenticated") router.replace("/");
     if (status !== "authenticated") return;
     let active = true;
-    void getSignupAccount().then((account) => {
+    void getSignupAccount(client, owner).then((account) => {
       if (!active) return;
       if (!account || account.signup_completed) {
         router.replace("/");
@@ -35,7 +39,7 @@ export default function PostLoginPage() {
       if (active) setMessage("postLogin.failed");
     });
     return () => { active = false; };
-  }, [router, status]);
+  }, [client, owner, router, status]);
 
   const failed = message === "postLogin.failed";
   return (
