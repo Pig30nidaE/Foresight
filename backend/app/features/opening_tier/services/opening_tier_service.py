@@ -252,25 +252,37 @@ def _playable_catalog() -> dict[str, OpeningEntry]:
     return positions
 
 
-def _popularity_record(entry: OpeningEntry, data: dict) -> dict:
+def _explorer_total(data: dict) -> int:
     if not isinstance(data, dict):
         raise ValueError("Missing Explorer result")
-    counts = [data.get(key) for key in ("white", "draws", "black")]
-    if any(type(count) is not int or count < 0 for count in counts):
-        raise ValueError(f"Invalid Explorer game counts for {entry['eco']}")
-    # Explorer can report a null opening for an unnamed position.
-    identity = data.get("opening")
-    if identity is None:
-        identity = entry
+    total = 0
+    for key in ("white", "draws", "black"):
+        count = data.get(key)
+        if type(count) is not int or not 0 <= count <= 2**63 - 1:
+            raise ValueError("Invalid Explorer game counts")
+        total += count
+    return total
+
+
+def _check_opening(identity: dict) -> None:
     if not isinstance(identity, dict):
         raise ValueError("Invalid Explorer opening")
     eco, name = identity.get("eco"), identity.get("name")
     if (
         not isinstance(eco, str) or not re.fullmatch(r"[A-E][0-9]{2}", eco)
-        or not isinstance(name, str) or not name.strip()
+        or not isinstance(name, str) or not name.strip() or "\x00" in name
     ):
         raise ValueError("Invalid Explorer opening identity")
-    return {"eco": eco, "name": name, "moves": entry["moves"], "games": sum(counts)}
+
+
+def _popularity_record(entry: OpeningEntry, data: dict) -> dict:
+    total = _explorer_total(data)
+    # Explorer can report a null opening for an unnamed position.
+    identity = data.get("opening")
+    if identity is None:
+        identity = entry
+    _check_opening(identity)
+    return {"eco": identity["eco"], "name": identity["name"], "moves": entry["moves"], "games": total}
 
 
 async def collect_popular_openings() -> dict:
@@ -666,7 +678,7 @@ class OpeningTierService:
         """OPENINGS_CATALOG 기반 FEN 생성 후 Lichess Explorer 병렬 조회.
 
         asyncio.Semaphore(MAX_CONCURRENT)로 동시 요청 수를 제한하며
-        모든 카탈로그 항목을 asyncio.gather()로 병렬 처리합니다.
+        하나라도 조회에 실패하면 나머지를 중단하고 이전 집계를 유지합니다.
         """
         semaphore = asyncio.Semaphore(MAX_CONCURRENT)
 
@@ -690,9 +702,6 @@ class OpeningTierService:
             async with semaphore:
                 await asyncio.sleep(CATALOG_REQUEST_DELAY)
                 data = await self._fetch_position(client, fen, rating, speed, since, until)
-
-            if not data:
-                return None
 
             # Lichess opening 정보 우선, 없으면 카탈로그 메타 사용
             opening_info = data.get("opening") or {}
@@ -722,12 +731,16 @@ class OpeningTierService:
                 ),
             )
 
-        tasks = [fetch_one(entry) for entry in OPENINGS_CATALOG]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            async with asyncio.TaskGroup() as group:
+                tasks = [group.create_task(fetch_one(entry)) for entry in OPENINGS_CATALOG]
+        except* RuntimeError as exc:
+            raise RuntimeError("Explorer catalog unavailable") from exc
 
         openings: Dict[str, _OpeningNode] = {}
-        for result in results:
-            if isinstance(result, Exception) or result is None:
+        for task in tasks:
+            result = task.result()
+            if result is None:
                 continue
             key, node = result
             # 동일 ECO+이름 조합에서는 더 깊은(구체적인) 변형 우선
@@ -765,17 +778,6 @@ class OpeningTierService:
 
             await asyncio.sleep(REQUEST_DELAY)
             data = await self._fetch_position(client, fen, rating, speed, since, until)
-            if not data:
-                logger.warning(
-                    "_fetch_position no data: fen=%s rating=%s speed=%s",
-                    fen, rating, speed,
-                )
-                if node_count == 0 and depth == 0:
-                    raise RuntimeError(
-                        "failed to fetch initial opening data from Lichess Explorer"
-                    )
-                continue
-
             node_count += 1
 
             opening_info = data.get("opening")
@@ -837,7 +839,7 @@ class OpeningTierService:
 
     async def _fetch_position(
         self, client: httpx.AsyncClient, fen: str, rating: int, speed: str, since: str, until: str
-    ) -> Optional[Dict[str, Any]]:
+    ) -> Dict[str, Any]:
         """레이팅 구간에 해당하는 Lichess bucket ID들을 단일 요청으로 전송합니다.
 
         Lichess Explorer API의 ratings 파라미터는 쉼표로 구분된 단일 문자열이어야 합니다.
@@ -849,7 +851,7 @@ class OpeningTierService:
 
     async def _fetch_single(
         self, client: httpx.AsyncClient, fen: str, ratings_str: str, speed: str, since: str, until: str
-    ) -> Optional[Dict[str, Any]]:
+    ) -> Dict[str, Any]:
         """Lichess Explorer API 단건 호출.
 
         Lichess lila-openingexplorer 소스 확인:
@@ -878,7 +880,7 @@ class OpeningTierService:
             ("recentGames", 0),
         ]
         
-        async def _do_fetch(month_window: Optional[Tuple[str, str]]) -> Optional[Dict[str, Any]]:
+        async def _do_fetch(month_window: Optional[Tuple[str, str]]) -> Dict[str, Any]:
             params = list(base_params)
             if month_window is not None:
                 s_month, u_month = month_window
@@ -900,21 +902,29 @@ class OpeningTierService:
                             raise
                         await asyncio.sleep(0.35 * (attempt + 1))
                 data = resp.json()
-                self._opening_fetch_memo[memo_key] = data
-                return data
+                _explorer_total(data)
+                if data.get("opening") is not None:
+                    _check_opening(data["opening"])
+                moves = data.get("moves", [])
+                if not isinstance(moves, list):
+                    raise ValueError("Invalid Explorer moves")
+                for move in moves:
+                    _explorer_total(move)
+                    if not isinstance(move.get("uci"), str):
+                        raise ValueError("Invalid Explorer continuation")
             except (httpx.HTTPError, ProviderRateLimitedError, ValueError) as err:
-                logger.error("Lichess Explorer failed ratings=%s speed=%s exc=%s", ratings_str, speed_val, err)
-                return None
+                # An unavailable month is not a zero-game month. Do not retry
+                # it as all-time or publish a ranking with missing positions.
+                logger.warning("Explorer lookup failed for %s %s: %s", ratings_str, speed_val, type(err).__name__)
+                raise RuntimeError("Explorer data unavailable") from err
+            self._opening_fetch_memo[memo_key] = data
+            return data
 
-        data = None
         if not self._disable_date_filter_for_fallback:
             probe_since, probe_until = since_month, until_month
             for _ in range(_MONTH_FALLBACK_STEPS + 1):
                 data = await _do_fetch((probe_since, probe_until))
-                if data is None:
-                    break
-                total_games = data.get("white", 0) + data.get("draws", 0) + data.get("black", 0)
-                if total_games > 0:
+                if data["white"] or data["draws"] or data["black"]:
                     return data
                 # 0건이면 이전 월로 이동하여 재탐색
                 probe_since = _prev_month(probe_since)

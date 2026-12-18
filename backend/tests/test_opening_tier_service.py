@@ -221,15 +221,40 @@ def test_csv_keeps_provider_names_literal_without_changing_cached_or_json_values
 
 
 @pytest.mark.asyncio
-async def test_fetch_failure_propagates(monkeypatch):
+@pytest.mark.parametrize("failure", [
+    503, [], {"white": -1}, {"draws": None}, {"black": True}, {"black": 1.5},
+    {"opening": "A46"}, {"opening": {"eco": "?", "name": "unknown"}},
+    {"moves": None}, {"moves": [{"uci": "g1f3", "white": 30, "draws": 0}]},
+])
+async def test_incomplete_scan_never_replaces_previous_results(monkeypatch, failure):
     svc = OpeningTierService()
-    async def none_fetch(client, fen, rating, speed, since, until):
-        return None
+    monkeypatch.setattr(opening_tier_service, "OPENINGS_CATALOG", [
+        {"eco": "A46", "name": "Indian Game", "moves": ["d2d4", "g8f6", "g1f3"]},
+        {"eco": "B20", "name": "Sicilian Defense", "moves": ["e2e4", "c7c5"]},
+    ])
+    monkeypatch.setattr(opening_tier_service, "MAX_CONCURRENT", 1)
+    monkeypatch.setattr(opening_tier_service, "MIN_CATALOG_RESULTS", 1)
+    calls = []
+    valid = {"white": 60, "draws": 20, "black": 20, "moves": []}
 
-    monkeypatch.setattr(svc, "_fetch_position", none_fetch)
+    async def send(client, request, **kwargs):
+        calls.append(request.url.params.get("since"))
+        if len(calls) != 4:
+            return httpx.Response(200, json=valid, request=request)
+        if failure == 503:
+            return httpx.Response(503, request=request)
+        body = {**valid, **failure} if isinstance(failure, dict) else failure
+        return httpx.Response(200, json=body, request=request)
 
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    await svc.get_opening_tiers(1400, "blitz", "white", allow_fetch_if_missing=True)
+    saved = opening_tier_service._LATEST_CACHE_PATH.read_bytes()
     with pytest.raises(RuntimeError):
-        await svc.get_opening_tiers(1400, "blitz", "white", allow_fetch_if_missing=True)
+        await svc.get_opening_tiers(1800, "blitz", "white", allow_fetch_if_missing=True)
+    assert len(calls) == 4 and all(calls)
+    assert opening_tier_service._LATEST_CACHE_PATH.read_bytes() == saved
+    with pytest.raises(RuntimeError, match="warming"):
+        await svc.get_opening_tiers(1800, "blitz", "white")
 
 
 
