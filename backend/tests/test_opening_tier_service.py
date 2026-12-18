@@ -1,4 +1,6 @@
 import asyncio
+import csv
+import io
 import json
 from datetime import date, timedelta
 import pytest
@@ -198,6 +200,19 @@ async def test_assign_tiers_no_cache(monkeypatch):
     # A process starting later should serve the same cache without collection.
     restored = await OpeningTierService().get_opening_tiers(1400, "blitz", "white")
     assert restored == (tiers, period, collected_at)
+
+
+@pytest.mark.parametrize("name", ['=1+1', '  +2', '-3', '@test', '\tvalue', '\nvalue'])
+def test_csv_keeps_provider_names_literal_without_changing_cached_or_json_values(name):
+    svc = OpeningTierService()
+    rows = svc._assign_tiers({"A46": _OpeningNode("A46", name, "white", 40, 10, 50, 3)}, "white")
+    csv_bytes = svc.export_to_csv(rows, 1400, "blitz", "white")
+    data = io.StringIO(csv_bytes.decode(), newline="")
+    next(data)  # export metadata
+    result, = csv.DictReader(data)
+    assert result["name"] == "'" + name
+    assert result["tier"] in {"S", "A", "B", "C", "D"}
+    assert json.loads(svc.export_to_json_bytes(rows, 1400, "blitz", "white"))["openings"][0]["name"] == name
 
 
 @pytest.mark.asyncio

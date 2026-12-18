@@ -606,7 +606,13 @@ class OpeningTierService:
         )
         writer = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
-        writer.writerows(openings_data)
+        for row in openings_data:
+            # Spreadsheet applications evaluate formulas even inside quoted
+            # cells. Protect provider text in CSV only, without mutating JSON.
+            name = row["name"]
+            if name.startswith(("\t", "\n", "\r")) or name.lstrip().startswith(("=", "+", "-", "@")):
+                row = {**row, "name": "'" + name}
+            writer.writerow(row)
         return buf.getvalue().encode("utf-8")
 
     def export_to_json_bytes(
@@ -1087,7 +1093,7 @@ class OpeningTierService:
                     "eco": node.eco,
                     "name": node.name,
                     "name_ko": _get_name_ko(node.name),
-                    "tier": tier,
+                    "tier": tier.value,
                     "white_wins": node.white_wins,
                     "draws": node.draws,
                     "black_wins": node.black_wins,
