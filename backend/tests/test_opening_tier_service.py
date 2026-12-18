@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import date, timedelta
 import pytest
 
@@ -93,6 +94,63 @@ async def test_cancelling_a_collector_does_not_poison_the_waiter_or_publish_part
     rows, *_ = await asyncio.wait_for(waiting, timeout=1)
     assert rows[0]["eco"] == "A46"
     assert (await OpeningTierService().get_opening_tiers(1400, "rapid", "white"))[0] == rows
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", [
+    {"since": "not-a-date"}, {"until": "2026-02-27"}, {"stamp": "2026-01-15"},
+    {"row": None}, {"row": {"eco": "A46"}}, {"total_games": 99},
+    {"white_wins": True}, {"win_rate": float("nan")}, {"tier": "X"}, {"name": " "},
+])
+async def test_corrupt_snapshot_is_not_served_or_installed_from_remote(monkeypatch, damage):
+    row = {"eco": "A46", "name": "Indian Game", "name_ko": "", "tier": "B",
+           "white_wins": 60, "black_wins": 20, "draws": 20, "total_games": 100,
+           "win_rate": 0.6, "draw_rate": 0.2, "tier_score": 0.4, "is_minor": False, "moves": None}
+    payload = {"logic_version": opening_tier_service.CACHE_LOGIC_VERSION,
+               "since": "2026-02-01", "until": "2026-02-28", "stamp": "2026-03-01",
+               "items": {"1400|blitz|white": [row]}}
+    if "row" in damage:
+        payload["items"]["1400|blitz|white"] = [damage["row"]]
+    elif damage.keys() & row.keys():
+        row.update(damage)
+    else:
+        payload.update(damage)
+    path = opening_tier_service._LATEST_CACHE_PATH
+    path.write_text(json.dumps(payload))
+    svc = OpeningTierService()
+    with pytest.raises(RuntimeError, match="warming"):
+        await svc.get_opening_tiers(1400, "blitz", "white")
+    path.unlink()
+
+    async def remote():
+        return payload
+
+    async def unavailable(*args, **kwargs):
+        raise RuntimeError("Unavailable")
+
+    monkeypatch.setattr(svc, "_load_cache_payload_from_supabase", remote)
+    monkeypatch.setattr(svc, "_fetch_openings", unavailable)
+    with pytest.raises(RuntimeError, match="Unavailable"):
+        await svc.get_opening_tiers(1400, "blitz", "white", allow_fetch_if_missing=True)
+    assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_empty_collection_does_not_replace_previous_month(monkeypatch):
+    svc = OpeningTierService()
+    month = ("2026-02-01", "2026-02-28")
+    monkeypatch.setattr(opening_tier_service, "_compute_date_range", lambda: month)
+
+    async def collect(*args, **kwargs):
+        return {"A46": _OpeningNode("A46", "Indian Game", "white", 60, 20, 20, 3)} if month[0] == "2026-02-01" else {}
+
+    monkeypatch.setattr(svc, "_fetch_openings", collect)
+    previous = await svc.get_opening_tiers(1400, "blitz", "white", allow_fetch_if_missing=True)
+    month = ("2026-03-01", "2026-03-31")
+    with pytest.raises(RuntimeError):
+        await svc.get_opening_tiers(1400, "blitz", "white", allow_fetch_if_missing=True)
+    for reader in (svc, OpeningTierService()):
+        assert await reader.get_opening_tiers(1400, "blitz", "white") == previous
 
 
 @pytest.mark.asyncio

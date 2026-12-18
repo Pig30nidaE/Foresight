@@ -1,4 +1,4 @@
-from pydantic import AfterValidator, BaseModel
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, StrictInt
 from typing import Annotated, Any, Optional, List
 from enum import Enum
 
@@ -22,16 +22,21 @@ class Tier(str, Enum):
 
 
 class OpeningTierEntry(BaseModel):
-    eco: str
-    name: str
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    eco: str = Field(pattern=r"^[A-E][0-9]{2}$")
+    name: StoredText = Field(pattern=r"\S")
+    name_ko: StoredText
     tier: Tier
-    white_wins: int
-    draws: int
-    black_wins: int
-    total_games: int
-    win_rate: float
-    draw_rate: float
-    tier_score: float
+    white_wins: StrictInt = Field(ge=0)
+    draws: StrictInt = Field(ge=0)
+    black_wins: StrictInt = Field(ge=0)
+    total_games: StrictInt = Field(gt=0)
+    win_rate: float = Field(strict=True, ge=0, le=1)
+    draw_rate: float = Field(strict=True, ge=0, le=1)
+    tier_score: float = Field(strict=True)
+    moves: list[StoredText] | None
+    is_minor: StrictBool
 
 
 class RatingBracket(BaseModel):

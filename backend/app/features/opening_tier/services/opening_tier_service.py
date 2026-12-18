@@ -37,7 +37,7 @@ import httpx
 from app.core.config import settings
 from app.features.arena import opening_pool
 from app.features.opening_tier.openings_catalog import OPENINGS_CATALOG, OpeningEntry
-from app.models.schemas import RatingBracket, Tier
+from app.models.schemas import OpeningTierEntry, RatingBracket, Tier
 from app.shared.services.platform_client import ProviderRateLimitedError, ProviderRequests
 
 logger = logging.getLogger(__name__)
@@ -464,9 +464,26 @@ class OpeningTierService:
         if not isinstance(raw, dict) or raw.get("logic_version") != CACHE_LOGIC_VERSION:
             return False
         items = raw.get("items")
-        if not isinstance(items, dict) or not items or not all(isinstance(rows, list) for rows in items.values()):
+        if not isinstance(items, dict) or not items:
             return False
-        if not all(isinstance(raw.get(key), str) and raw[key] for key in ("since", "until", "stamp")):
+        # Never install a partially valid file. Both local and remote caches
+        # feed the public JSON and CSV serializers without further conversion.
+        try:
+            start = date.fromisoformat(raw["since"])
+            end = date.fromisoformat(raw["until"])
+            stamp = date.fromisoformat(raw["stamp"])
+            if start != end.replace(day=1) or (end + timedelta(days=1)).day != 1 or stamp <= end:
+                return False
+            for key, rows in items.items():
+                rating, speed, color = key.split("|")
+                if (rating not in map(str, RATING_BRACKETS) or speed not in SPEED_MAP
+                        or color not in ("white", "black") or not isinstance(rows, list)):
+                    return False
+                for row in rows:
+                    entry = OpeningTierEntry.model_validate(row)
+                    if entry.total_games != entry.white_wins + entry.draws + entry.black_wins:
+                        return False
+        except (KeyError, ValueError, TypeError, OverflowError):
             return False
         self._tier_cache = items
         self._window = raw["since"], raw["until"]
@@ -508,6 +525,8 @@ class OpeningTierService:
             self._opening_fetch_memo.clear()
             self._disable_date_filter_for_fallback = False
         items = {f"{rating}|{speed}|{side}": self._assign_tiers(openings, side) for side in ("white", "black")}
+        if not any(items.values()):
+            raise RuntimeError("No usable openings in this collection")
         if self._window != window:
             self._tier_cache.clear()
             self._window = window
