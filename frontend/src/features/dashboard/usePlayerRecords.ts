@@ -16,12 +16,20 @@ import type { GameSummaryItem } from "./types";
 const batch = 100;
 const options = { staleTime: 300_000, gcTime: 1_800_000, refetchOnWindowFocus: false, retry: false };
 
-export function useProviderCooldown(error: unknown, updatedAt: number) {
+type ProviderResult = { error: unknown; errorUpdatedAt: number };
+
+export function useProviderCooldown(results: readonly (ProviderResult | undefined)[]) {
   const { language } = useTranslation();
   const [expired, setExpired] = useState(0);
-  const response = axios.isAxiosError(error) ? error.response : undefined;
-  const limited = response?.status === 429 || response?.status === 503;
-  const until = limited ? updatedAt + (Number(response.headers["retry-after"]) || 60) * 1000 : 0;
+  let until = 0;
+  for (const result of results) {
+    if (!result || !axios.isAxiosError(result.error)) continue;
+    const response = result.error.response;
+    if (response?.status === 429 || response?.status === 503) {
+      const seconds = Number(response.headers["retry-after"]) || 60;
+      until = Math.max(until, result.errorUpdatedAt + seconds * 1000);
+    }
+  }
   useEffect(() => {
     if (!until) return;
     const timer = window.setTimeout(() => setExpired(until), Math.max(0, until - Date.now()));
@@ -38,7 +46,7 @@ export function usePlayerRecords(platform: Platform, username: string, control: 
   const profile = useQuery({
     ...options,
     queryKey: ["profile", platform, name],
-    queryFn: () => getPlayerProfile(platform, username),
+    queryFn: ({ signal }) => getPlayerProfile(platform, username, signal),
   });
   const canonical = profile.data?.username || username;
   const force = useRef(false);

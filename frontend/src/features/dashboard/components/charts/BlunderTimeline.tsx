@@ -67,14 +67,9 @@ export default function BlunderTimeline({ data }: Props) {
   if (!data?.games_with_clock) {
     return <p className="text-sm text-chess-muted">{language === "en" ? "No clock data for these games." : "이 대국에는 시계 기록이 없습니다."}</p>;
   }
-  const perMove = data.per_move;
-  const moveData = perMove.length <= 15 ? perMove : perMove.filter((_, i) => i % 2 === 0);
-  const maxAvgThinkTime = Math.max(
-    5,
-    ...moveData
-      .map((d) => (typeof d.avg_time_spent === "number" ? d.avg_time_spent : 0))
-      .filter((v) => Number.isFinite(v)),
-  );
+  const moveData = data.per_move;
+  const maxAvgThinkTime = moveData.reduce((max, move) => Math.max(max, move.avg_time_spent ?? 0), 5);
+  const radius = moveData.length > 15 ? 1.5 : 3;
 
   // ── 페이즈별 압박 비율 (실제) ─────────────────────────────
   const phaseData = data.by_phase.map((p) => ({
@@ -194,7 +189,7 @@ export default function BlunderTimeline({ data }: Props) {
           </p>
           <div className="h-40 sm:h-[245px]">
             <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={moveData} margin={{ left: -10, right: isMobile ? -10 : 8, top: 4, bottom: 0 }}>
+              <ComposedChart data={moveData} margin={{ left: 4, right: 4, top: 8, bottom: 0 }}>
                 <defs>
                   <pattern id={areaPatternId} width="5" height="5" patternUnits="userSpaceOnUse">
                     <rect width="5" height="5" fill="#ea580c" fillOpacity={0.28} />
@@ -206,6 +201,7 @@ export default function BlunderTimeline({ data }: Props) {
                 <CartesianGrid strokeDasharray="4 4" stroke="#b9bdb4" strokeWidth={1.5} />
                 <XAxis
                   dataKey="move_number"
+                  interval="preserveStartEnd"
                   tickFormatter={(v) => t("chart.moveN").replace("{n}", String(v))}
                   tick={{ fill: "var(--color-chess-muted)", fontSize: 10 }}
                 />
@@ -214,7 +210,7 @@ export default function BlunderTimeline({ data }: Props) {
                   tickFormatter={(v) => `${v}%`}
                   tick={{ fill: "var(--color-chess-muted)", fontSize: 10 }}
                   domain={[0, 100]}
-                  width={32}
+                  width={36}
                 />
                 <YAxis
                   yAxisId="time"
@@ -223,7 +219,7 @@ export default function BlunderTimeline({ data }: Props) {
                   tick={{ fill: "var(--color-chess-muted)", fontSize: 10 }}
                   domain={[0, Math.ceil(maxAvgThinkTime * 1.25)]}
                   hide={isMobile}
-                  width={isMobile ? 0 : 32}
+                  width={isMobile ? 0 : 44}
                 />
                 <Tooltip
                   formatter={(v, name) => [
@@ -240,7 +236,7 @@ export default function BlunderTimeline({ data }: Props) {
                   stroke="#c2410c"
                   strokeWidth={3}
                   fill={`url(#${areaPatternId})`}
-                  dot={{ r: 3, strokeWidth: 2, stroke: "#1a1714", fill: "#ea580c" }}
+                  dot={{ r: radius, strokeWidth: 2, stroke: "#1a1714", fill: "#ea580c" }}
                   activeDot={{ r: 5, fill: "#b91c1c", stroke: "#1a1714", strokeWidth: 2 }}
                 />
                 {!isMobile && (
@@ -248,10 +244,9 @@ export default function BlunderTimeline({ data }: Props) {
                     yAxisId="time"
                     type="linear"
                     dataKey="avg_time_spent"
-                    connectNulls
                     stroke="#1d4ed8"
                     strokeWidth={3}
-                    dot={{ r: 3, strokeWidth: 2, stroke: "#1a1714", fill: "#3b82f6" }}
+                    dot={{ r: radius, strokeWidth: 2, stroke: "#1a1714", fill: "#3b82f6" }}
                     activeDot={{ r: 5, fill: "#1d4ed8", stroke: "#1a1714", strokeWidth: 2 }}
                   />
                 )}

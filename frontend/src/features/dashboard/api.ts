@@ -9,81 +9,42 @@ import type {
   GameSummaryItem,
 } from "./types";
 
-export async function getPlayerProfile(platform: Platform, username: string) {
-  const { data } = await api.get<PlayerProfile>(`/player/${platform}/${encodeURIComponent(username)}`);
+export async function getPlayerProfile(platform: Platform, username: string, signal: AbortSignal) {
+  const { data } = await api.get<PlayerProfile>(`/player/${platform}/${encodeURIComponent(username)}`, { signal });
   return data;
 }
 
-// ────────────────────────────────────────────
-// First Moves
-// ────────────────────────────────────────────
-export const getFirstMoveStats = async (
-  platform: Platform,
-  username: string,
-  timeClass: TimeFilter = "blitz",
-  sinceMs?: number,
-  untilMs?: number,
-  maxGames = 300,
-) => {
-  const params: Record<string, unknown> = { time_class: timeClass, max_games: maxGames };
-  if (sinceMs) params.since_ms = sinceMs;
-  if (untilMs) params.until_ms = untilMs;
-  const { data } = await api.get(`/stats/first-moves/${platform}/${encodeURIComponent(username)}`, { params, timeout: 90_000 });
-  return data as { white: FirstMoveEntry[]; black: FirstMoveEntry[]; total_games: number };
-};
+interface Statistics {
+  "first-moves": { white: FirstMoveEntry[]; black: FirstMoveEntry[]; total_games: number };
+  "opening-tree": OpeningTreeNode[];
+  "opening-best-worst": BestWorstOpenings;
+  "time-pressure": TimePressureStats;
+}
 
-// ────────────────────────────────────────────
-// Opening Tree
-// ────────────────────────────────────────────
-export const getOpeningTree = async (
-  platform: Platform,
-  username: string,
-  timeClass: TimeFilter = "blitz",
-  sinceMs?: number,
-  untilMs?: number,
-  side?: "white" | "black",
-  maxGames = 300,
-) => {
-  const params: Record<string, unknown> = { time_class: timeClass, max_games: maxGames };
-  if (sinceMs) params.since_ms = sinceMs;
-  if (untilMs) params.until_ms = untilMs;
-  if (side) params.side = side;
-  const { data } = await api.get(`/stats/opening-tree/${platform}/${encodeURIComponent(username)}`, { params, timeout: 90_000 });
-  return data as OpeningTreeNode[];
-};
+interface StatisticsRequest {
+  platform: Platform;
+  username: string;
+  timeClass: TimeFilter;
+  maxGames: number;
+  sinceMs?: number;
+  untilMs?: number;
+}
 
-export const getBestWorstOpenings = async (
-  platform: Platform,
-  username: string,
-  timeClass: TimeFilter = "blitz",
-  sinceMs?: number,
-  untilMs?: number,
-  maxGames = 300,
-) => {
-  const params: Record<string, unknown> = { time_class: timeClass, max_games: maxGames };
-  if (sinceMs) params.since_ms = sinceMs;
-  if (untilMs) params.until_ms = untilMs;
-  const { data } = await api.get(`/stats/opening-best-worst/${platform}/${encodeURIComponent(username)}`, { params, timeout: 90_000 });
-  return data as BestWorstOpenings;
-};
-
-// ────────────────────────────────────────────
-// Time Pressure
-// ────────────────────────────────────────────
-export const getTimePressure = async (
-  platform: Platform,
-  username: string,
-  timeClass: TimeFilter = "blitz",
-  sinceMs?: number,
-  untilMs?: number,
-  maxGames = 300,
-): Promise<TimePressureStats> => {
-  const params: Record<string, unknown> = { time_class: timeClass, max_games: maxGames };
-  if (sinceMs) params.since_ms = sinceMs;
-  if (untilMs) params.until_ms = untilMs;
-  const { data } = await api.get(`/stats/time-pressure/${platform}/${encodeURIComponent(username)}`, { params, timeout: 90_000 });
-  return data as TimePressureStats;
-};
+export async function getStatistics<K extends keyof Statistics>(
+  section: K, request: StatisticsRequest, signal: AbortSignal, side?: "white" | "black",
+): Promise<Statistics[K]> {
+  const { platform, username, timeClass, maxGames, sinceMs, untilMs } = request;
+  const { data } = await api.get<Statistics[K]>(`/stats/${section}/${platform}/${encodeURIComponent(username)}`, {
+    params: {
+      time_class: timeClass, max_games: maxGames, since_ms: sinceMs, until_ms: untilMs, side,
+      // Zero selects each game's time control instead of a fixed 30-second threshold.
+      pressure_threshold: section === "time-pressure" ? 0 : undefined,
+    },
+    signal,
+    timeout: 90_000,
+  });
+  return data;
+}
 
 // ────────────────────────────────────────────
 // 전적 조회

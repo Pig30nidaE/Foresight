@@ -36,7 +36,7 @@ function Ledger({ username, platform, control, focusId, playedAt }: PlayerProps)
   const failed = profile.error ? profile : history.error ? history : target;
   const error = failed?.error;
   const status = axios.isAxiosError(error) ? error.response?.status : null;
-  const cooldown = useProviderCooldown(error, failed?.errorUpdatedAt ?? 0);
+  const cooldown = useProviderCooldown([profile, history, target]);
   const message = status === 404 ? t("dh.userNotFound") : cooldown ?? t("gh.error");
   return <div className={styles.records}>
     <RecordHeader platform={platform} username={username} profile={profile.data} control={control}
