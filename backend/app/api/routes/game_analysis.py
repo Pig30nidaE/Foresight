@@ -7,6 +7,7 @@ import json
 import logging
 import threading
 import time
+import zlib
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 from functools import partial
@@ -116,9 +117,14 @@ _analysis_stream_cache: OrderedDict[CacheKey, _StreamCacheEntry] = OrderedDict()
 
 
 class _StreamCacheEntry:
-    def __init__(self, events: list[dict]) -> None:
-        self.events = events
+    def __init__(self, payloads: list[str]) -> None:
+        # JSON escapes literal newlines. Keep only the wire data, not the object
+        # tree for every engine line or any requester-specific persistence state.
+        self.compressed = zlib.compress("\n".join(payloads).encode(), level=1)
         self.ts = time.monotonic()
+
+    def payloads(self) -> list[str]:
+        return zlib.decompress(self.compressed).decode().split("\n")
 
     def fresh(self) -> bool:
         return time.monotonic() - self.ts < _CACHE_TTL_SEC
@@ -178,32 +184,32 @@ def _result_event(kind: str, result: BothPlayersAnalysisResult) -> dict:
 
 
 def _run_analysis(
-    emit: Callable[[dict], None],
+    publish: Callable[[dict, str], None],
     request: GameAnalysisRequest,
     cache_key: CacheKey,
     cancel_event: threading.Event,
 ) -> None:
-    final_events: list[dict] = []
+    final_payloads: list[str] = []
     phase = "preview"
 
+    def emit(event: dict, *, keep: bool = False) -> None:
+        payload = json.dumps(event, ensure_ascii=False)
+        if keep:
+            final_payloads.append(payload)
+        if event["type"] == "complete":
+            _cache_set(cache_key, _StreamCacheEntry(final_payloads))
+        publish(event, payload)
+
     def on_init(data: dict) -> None:
-        event = {"type": "init", **data}
-        final_events.append(event)
-        emit(event)
+        emit({"type": "init", **data}, keep=True)
 
     def on_phase(value: str, depth: int) -> None:
         nonlocal phase
         phase = value
-        event = {"type": "phase", "phase": phase, "depth": depth}
-        if phase == "refining":
-            final_events.append(event)
-        emit(event)
+        emit({"type": "phase", "phase": phase, "depth": depth}, keep=phase == "refining")
 
     def on_move(data: dict) -> None:
-        event = {"type": "move", "data": data}
-        if phase == "refining":
-            final_events.append(event)
-        emit(event)
+        emit({"type": "move", "data": data}, keep=phase == "refining")
 
     try:
         result = analyze_game_streaming(
@@ -214,10 +220,7 @@ def _run_analysis(
         )
         if result is None:
             return
-        complete = _result_event("complete", result)
-        final_events.append(complete)
-        _cache_set(cache_key, _StreamCacheEntry(final_events))
-        emit(complete)
+        emit(_result_event("complete", result), keep=True)
     except ValueError as exc:
         emit({"type": "error", "message": str(exc)})
     except Exception:
@@ -248,9 +251,11 @@ async def analyze_game_stream(
     # with different linked players. Never cache an award or a persistence error.
     final_moves: list[dict] | None = None
 
-    async def render(event: dict) -> str:
+    async def render(event: dict | None, payload: str) -> str:
         nonlocal final_moves
         if source is not None:
+            if event is None:
+                event = json.loads(payload)
             if event["type"] == "phase" and event["phase"] == "refining":
                 final_moves = []
             elif event["type"] == "move" and final_moves is not None:
@@ -265,25 +270,25 @@ async def analyze_game_stream(
                     # The database exception may contain private game data in SQL parameters.
                     logger.error("Could not save completed review (%s)", type(exc).__name__)
                     return _sse({"type": "error", "message": "Could not save the review. Please retry."})
-        return _sse(event)
+        return f"data: {payload}\n\n"
 
     async def event_generator():
         yield _sse({"type": "queued"})
         cached = _cache_get(ck)
         if cached is not None:
-            for event in cached.events:
+            for payload in await asyncio.to_thread(cached.payloads):
                 if await http_request.is_disconnected():
                     return
-                yield await render(event)
+                yield await render(None, payload)
             return
 
         loop = asyncio.get_running_loop()
-        events: asyncio.Queue[dict | None] = asyncio.Queue()
+        events: asyncio.Queue[tuple[dict | None, str] | None] = asyncio.Queue()
         cancel_event = threading.Event()
         worker_started = False
 
-        def emit(event: dict) -> None:
-            loop.call_soon_threadsafe(events.put_nowait, event)
+        def publish(event: dict, payload: str) -> None:
+            loop.call_soon_threadsafe(events.put_nowait, (event if source else None, payload))
 
         async def run():
             nonlocal worker_started
@@ -292,11 +297,11 @@ async def analyze_game_stream(
                     # A matching review may have finished while this request was queued.
                     cached_after_wait = _cache_get(ck)
                     if cached_after_wait is not None:
-                        for event in cached_after_wait.events:
-                            events.put_nowait(event)
+                        for payload in await asyncio.to_thread(cached_after_wait.payloads):
+                            events.put_nowait((None, payload))
                         return
                     worker_started = True
-                    await loop.run_in_executor(None, partial(_run_analysis, emit, game_req, ck, cancel_event))
+                    await loop.run_in_executor(None, partial(_run_analysis, publish, game_req, ck, cancel_event))
             finally:
                 events.put_nowait(None)
 
@@ -312,7 +317,7 @@ async def analyze_game_stream(
                     continue
                 if event is None:
                     break
-                yield await render(event)
+                yield await render(*event)
         finally:
             cancel_event.set()
             # Drop queued work immediately. An active search holds its execution

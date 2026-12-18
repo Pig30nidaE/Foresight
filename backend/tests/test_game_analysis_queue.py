@@ -273,8 +273,9 @@ def test_idle_pool_expires_and_closes_incompatible_or_returned_engines():
 async def test_cancellation_stops_worker_before_releasing_slot(monkeypatch):
     completed = []
 
-    def worker(emit, request, cache_key, cancel):
-        emit({"type": "init", "total_moves": 1})
+    def worker(publish, request, cache_key, cancel):
+        event = {"type": "init", "total_moves": 1}
+        publish(event, json.dumps(event))
         completed.append(cancel.wait(2))
 
     monkeypatch.setattr(game_analysis, "_run_analysis", worker)
@@ -301,6 +302,27 @@ async def test_waiting_review_can_be_cancelled(monkeypatch):
         assert (await anext(iterator)).startswith(": keepalive")
         await iterator.aclose()
     assert called == [] and not game_analysis._user_analysis_locks
+
+
+@pytest.mark.anyio
+async def test_queued_review_reuses_completed_frames_without_splitting_player_names(monkeypatch):
+    request = game_analysis.GameAnalysisRequest(pgn=PGN, game_id="g1", stockfish_depth=12)
+    calls = []
+    monkeypatch.setattr(game_analysis, "_run_analysis", lambda *args: calls.append(True))
+    events = [
+        {"type": "init", "white": "백\n백", "black": "흑\u2028흑"},
+        {"type": "phase", "phase": "refining", "depth": 12},
+        {"type": "complete", "game_id": "g1"},
+    ]
+    async with game_analysis._analysis_execution_slot("another-user"):
+        response = await game_analysis.analyze_game_stream(_make_request(), request, DummyUser("u1"))
+        iterator = response.body_iterator
+        assert json.loads((await anext(iterator))[6:]) == {"type": "queued"}
+        assert (await anext(iterator)).startswith(": keepalive")
+        entry = game_analysis._StreamCacheEntry([json.dumps(event, ensure_ascii=False) for event in events])
+        game_analysis._cache_set(game_analysis._cache_key("g1", PGN, 12), entry)
+    assert [json.loads(chunk[6:]) async for chunk in iterator if chunk.startswith("data: ")] == events
+    assert not calls
 
 
 @pytest.mark.anyio
