@@ -16,7 +16,7 @@ ENV PYTHONPATH=/app \
     STOCKFISH_PATH=/usr/games/stockfish
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libmagic1 libstdc++6 \
+    && apt-get install -y --no-install-recommends libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=stockfish-builder /usr/games/ /usr/games/
 

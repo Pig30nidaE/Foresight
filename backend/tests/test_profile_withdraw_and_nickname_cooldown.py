@@ -1,4 +1,3 @@
-import sys
 import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -7,13 +6,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import HTTPException
 
-_magic = MagicMock()
-_magic.from_buffer = MagicMock(return_value="image/png")
-sys.modules.setdefault("magic", _magic)
-
-from app.features.profile.services import profile_service  # noqa: E402
-from app.db.models.forum import AccountDeletionSurvey  # noqa: E402
-from app.models.forum_schemas import AccountWithdrawRequest, ProfileUpdateRequest  # noqa: E402
+from app.db.models.forum import AccountDeletionSurvey
+from app.features.profile.services import profile_service
+from app.models.forum_schemas import AccountWithdrawRequest, ProfileUpdateRequest
 
 
 @pytest.mark.anyio

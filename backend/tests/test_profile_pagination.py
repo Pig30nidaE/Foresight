@@ -2,7 +2,6 @@
 Profile list pagination: /me/posts, /me/comments, /users/{id}
 Ensures total count + page slicing contract for deploy verification.
 """
-import sys
 import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -14,15 +13,10 @@ from httpx import ASGITransport, AsyncClient
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
-# Avoid native python-magic load during forum import (Windows / CI).
-_magic = MagicMock()
-_magic.from_buffer = MagicMock(return_value="image/png")
-sys.modules.setdefault("magic", _magic)
-
-from app.api.routes import profile as profile_router  # noqa: E402
-from app.api.deps import get_current_user_completed, get_optional_current_user  # noqa: E402
-from app.core.limiter import limiter  # noqa: E402
-from app.db.session import get_async_session  # noqa: E402
+from app.api.deps import get_current_user_completed, get_optional_current_user
+from app.api.routes import profile as profile_router
+from app.core.limiter import limiter
+from app.db.session import get_async_session
 
 
 def _rows(*items):

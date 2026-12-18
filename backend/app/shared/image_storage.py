@@ -5,8 +5,10 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
-from azure.storage.blob.aio import BlobServiceClient
+from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
+from azure.storage.blob import BlobServiceClient, ContentSettings
 from fastapi import HTTPException, status
+from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
 
@@ -98,15 +100,11 @@ async def upload_image_bytes(
         if not local_uploads_enabled:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=(
-                    "Image storage is not configured for deployment. "
-                    "Set LOCAL_UPLOADS_ENABLED=true with a persistent upload volume, "
-                    "or configure Supabase/Azure object storage."
-                ),
+                detail="Image storage unavailable",
             )
         local_dir = _configured_uploads_dir() / safe_prefix
         local_dir.mkdir(parents=True, exist_ok=True)
-        (local_dir / object_name).write_bytes(data)
+        await run_in_threadpool((local_dir / object_name).write_bytes, data)
         base = (settings.LOCAL_UPLOADS_PUBLIC_BASE_URL or public_base_url or "").strip().rstrip("/")
         if base:
             return f"{base}/uploads/{blob_name}"
@@ -114,14 +112,24 @@ async def upload_image_bytes(
 
     container = (settings.AZURE_STORAGE_CONTAINER or "forum-uploads").strip()
 
-    bsc = BlobServiceClient.from_connection_string(conn)
-    container_client = bsc.get_container_client(container)
-    try:
-        await container_client.create_container()
-    except Exception:
-        pass
-    blob = container_client.get_blob_client(blob_name)
-    await blob.upload_blob(data, content_type=content_type, overwrite=True)
+    return await run_in_threadpool(_upload_azure, conn, container, blob_name, data, content_type)
+
+
+def _upload_azure(conn: str, container: str, blob_name: str, data: bytes, content_type: str) -> str:
+    with BlobServiceClient.from_connection_string(conn) as bsc:
+        container_client = bsc.get_container_client(container)
+        blob = container_client.get_blob_client(blob_name)
+        metadata = ContentSettings(content_type=content_type)
+        try:
+            blob.upload_blob(data, content_settings=metadata, overwrite=True)
+        except ResourceNotFoundError as exc:
+            if exc.error_code != "ContainerNotFound":
+                raise
+            try:
+                container_client.create_container()
+            except ResourceExistsError:
+                pass  # Concurrent first upload created the container.
+            blob.upload_blob(data, content_settings=metadata, overwrite=True)
 
     base = (settings.AZURE_STORAGE_PUBLIC_BASE_URL or "").strip().rstrip("/")
     if base:

@@ -9,9 +9,8 @@ from PIL import Image, ImageChops, ImageEnhance, ImageFilter
 
 import chess
 
-Image.MAX_IMAGE_PIXELS = 20_000_000
+from app.shared.image_validation import open_upload_image
 
-_predictor = None
 _CHESSIMG2POS_AVAILABLE = True
 
 try:
@@ -48,7 +47,8 @@ def _to_full_fen(piece_placement: str) -> str:
 
 def _preprocess_board_image(image_bytes: bytes) -> bytes:
     """Preprocess image to improve chessimg2pos accuracy (crop square, enhance)."""
-    img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    with open_upload_image(image_bytes, ("JPEG", "PNG", "WEBP")) as source:
+        img = source.convert("RGB")
 
     # 1. auto-crop monochrome background (like OS screenshot shadow/border)
     bg = Image.new(img.mode, img.size, img.getpixel((0, 0)))
@@ -97,8 +97,8 @@ def recognize_board_from_image(image_bytes: bytes) -> BoardRecognitionResult:
 
     fd, tmp_path = tempfile.mkstemp(suffix=".png")
     try:
-        os.write(fd, processed_bytes)
-        os.close(fd)
+        with os.fdopen(fd, "wb") as file:
+            file.write(processed_bytes)
 
         raw_result = _raw_predict_fen(tmp_path)
 

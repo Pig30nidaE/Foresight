@@ -550,32 +550,24 @@ async def recognize_board(
     import asyncio
 
     from app.features.community.domain.board_recognition import is_recognition_available, recognize_board_from_image
-    from app.shared.image_validation import detect_allowed_image_mime, read_upload_bytes_with_limit
+    from app.shared.image_validation import read_upload_bytes_with_limit
 
     _ = (request, me)
 
-    if not is_recognition_available():
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Board recognition is not available (chessimg2pos not installed)",
-        )
-
     try:
+        if not is_recognition_available():
+            raise HTTPException(status_code=503, detail="Board recognition is unavailable")
         data = await read_upload_bytes_with_limit(file, max_bytes=10 * 1024 * 1024)
-        detect_allowed_image_mime(
-            data,
-            frozenset({"image/jpeg", "image/png", "image/webp"}),
-        )
-
-        try:
-            result = await asyncio.to_thread(recognize_board_from_image, data)
-        except Exception as exc:
-            logger.exception("Board recognition failed")
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Board recognition failed. Please upload a clearer board image.",
-            ) from exc
-
-        return result
     finally:
         await file.close()
+
+    try:
+        return await asyncio.to_thread(recognize_board_from_image, data)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Board recognition failed")
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Board recognition failed. Please upload a clearer board image.",
+        ) from exc
