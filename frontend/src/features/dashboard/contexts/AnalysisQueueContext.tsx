@@ -8,6 +8,7 @@ import { streamGameAnalysis } from "@/shared/lib/api";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
 import { clearTransfers, settingsKey } from "@/shared/lib/accountStorage";
 import type { AnalyzedMove, AnalysisSSEEvent, BothPlayersAnalysis, Platform, ReviewPhase } from "@/shared/types";
+import { CACHE_LIMIT, readCompletedReviews, reviewId, writeCompletedReviews } from "./completedReviews";
 
 export type QueueItemStatus = "queued" | "analyzing" | "complete" | "error";
 
@@ -28,17 +29,11 @@ export interface QueueItem {
   error: string | null;
 }
 
-type CompletedReview = Pick<QueueItem, "id" | "platform" | "gameId" | "pgn" | "depth" | "label" | "dashboardHref" | "result">;
 const CACHE_PREFIX = "foresight.review.v21";
-const CACHE_LIMIT = 8;
 const REVIEW_QUERIES: Record<string, true> = {
   "my-profile": true, "analyzed-games": true, "reviewed-games": true, "saved-game": true,
   "analysis-report": true, "brilliant-cards": true, "visitor-profile": true, "lab-drills": true,
 };
-
-function reviewId(platform: Platform, gameId: string, depth: number): string {
-  return JSON.stringify([platform, gameId, depth]);
-}
 
 type ResultEvent = Extract<AnalysisSSEEvent, { type: "preview_complete" | "complete" }>;
 
@@ -70,29 +65,12 @@ function buildResult(moves: Map<number, AnalyzedMove>, event: ResultEvent, total
 
 class AnalysisQueueStore {
   private items: QueueItem[] = [];
-  private completed = new Map<string, QueueItem>();
+  private completed: Map<string, QueueItem>;
   private listeners = new Set<() => void>();
   private active: { id: string; controller: AbortController } | null = null;
 
   constructor(private readonly storageKey: string, private readonly client: QueryClient) {
-    if (typeof window === "undefined") return;
-    this.loadCompleted();
-  }
-
-  private loadCompleted() {
-    try {
-      const raw = window.localStorage.getItem(this.storageKey);
-      const entries: CompletedReview[] = raw ? JSON.parse(raw) : [];
-      this.completed.clear();
-      for (const entry of entries) {
-        if (!entry.result || entry.result.phase !== "refining" || entry.result.depth !== entry.depth) continue;
-        if (entry.id !== reviewId(entry.platform, entry.gameId, entry.depth)) continue;
-        const totalMoves = entry.result.white_analysis.total_moves + entry.result.black_analysis.total_moves;
-        this.completed.set(entry.id, { ...entry, status: "complete", phase: "refining", totalMoves, progress: totalMoves, error: null });
-      }
-    } catch {
-      // A malformed or unavailable browser cache must not block analysis.
-    }
+    this.completed = typeof window === "undefined" ? new Map() : readCompletedReviews(storageKey);
   }
 
   // Cache eviction is not deletion. Signal explicit removals separately, even
@@ -101,7 +79,7 @@ class AnalysisQueueStore {
 
   private syncCompleted = (event: StorageEvent) => {
     if (event.key !== this.storageKey && event.key !== null) return;
-    this.loadCompleted();
+    this.completed = readCompletedReviews(this.storageKey);
     // getItem() also reads from completed; publish a new snapshot for consumers.
     this.items = this.items.slice();
     this.emit();
@@ -153,17 +131,7 @@ class AnalysisQueueStore {
       if (oldest === undefined) break;
       this.completed.delete(oldest);
     }
-    this.persistCompleted();
-  }
-
-  private persistCompleted() {
-    try {
-      const entries: CompletedReview[] = Array.from(this.completed.values(), ({ id, platform, gameId, pgn, depth, label, dashboardHref, result }) =>
-        ({ id, platform, gameId, pgn, depth, label, dashboardHref, result }));
-      window.localStorage.setItem(this.storageKey, JSON.stringify(entries));
-    } catch {
-      // Keep the completed review in memory if the browser quota is exhausted.
-    }
+    writeCompletedReviews(this.storageKey, this.completed.values());
   }
 
   private async saveHistory(item: QueueItem) {
@@ -203,7 +171,7 @@ class AnalysisQueueStore {
   forgetReview(platform: Platform | null, gameId: string, depth: number) {
     const id = platform && reviewId(platform, gameId, depth);
     if (id) {
-      if (this.completed.delete(id)) this.persistCompleted();
+      if (this.completed.delete(id)) writeCompletedReviews(this.storageKey, this.completed.values());
       this.remove(id);
     }
     this.removals?.postMessage(id);
