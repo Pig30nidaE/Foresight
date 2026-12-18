@@ -9,6 +9,7 @@ import axios, { type InternalAxiosRequestConfig } from "axios";
 import type { AnalysisSSEEvent, Platform } from "@/shared/types";
 import { resolveApiBaseUrl } from "@/shared/lib/apiBaseUrl";
 import { getBackendJwt, refreshBackendJwt } from "@/shared/lib/backendJwt";
+import { readReviewEvents } from "@/shared/lib/reviewStream";
 
 /** 서버가 내려준 베이스 URL (클라이언트에서 Providers가 설정) */
 let runtimeApiBaseUrl: string | null = null;
@@ -77,54 +78,24 @@ export async function* streamGameAnalysis(
   reviewProof?: string | null,
 ): AsyncGenerator<AnalysisSSEEvent> {
   const token = await getBackendJwt();
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
+  signal?.throwIfAborted();
+  if (!token) throw new Error("Sign-in required");
 
-  const res = await fetch(`${effectiveApiBaseUrl()}/game-analysis/game/stream`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      pgn,
-      game_id: gameId,
-      stockfish_depth: stockfishDepth,
-      platform,
-      review_proof: reviewProof,
-    }),
-    signal,
+  const url = `${effectiveApiBaseUrl()}/game-analysis/game/stream`;
+  const body = JSON.stringify({ pgn, game_id: gameId, stockfish_depth: stockfishDepth, platform, review_proof: reviewProof });
+  const send = (jwt: string) => fetch(url, {
+    method: "POST", body, signal,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${jwt}` },
   });
 
-  if (!res.ok) {
-    const text = await res.text().catch(() => "Unknown error");
-    yield { type: "error" as const, message: text };
-    return;
-  }
-
-  if (!res.body) throw new Error("Missing review response");
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const chunks = buffer.split("\n\n");
-      buffer = chunks.pop()!;
-
-      for (const chunk of chunks) {
-        const line = chunk.trim();
-        if (!line || line.startsWith(":")) continue;
-        if (line.startsWith("data: ")) {
-          yield JSON.parse(line.slice(6)) as AnalysisSSEEvent;
-        }
-      }
+  let response = await send(token);
+  // Retry only an authentication rejection, never a stream that has started.
+  if (response.status === 401 && !signal?.aborted) {
+    const fresh = await refreshBackendJwt(token);
+    if (fresh) {
+      await response.body?.cancel();
+      response = await send(fresh);
     }
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
   }
+  yield* readReviewEvents(response);
 }

@@ -16,13 +16,10 @@ import anyio
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import StreamingResponse
 
 from app.api.deps import get_current_user
 from app.core.config import settings
-from app.db.models.forum import User
-from app.db.session import get_async_session
 from app.features.profile.services.review_proof import verify_review_game
 from app.features.profile.services.review_service import persist_review
 from app.ml.game_analyzer import (
@@ -232,21 +229,11 @@ def _sse(event: dict) -> str:
     return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
 
-async def _review_user(
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_async_session),
-) -> User:
-    # Auth refreshes the user in a transaction. Don't tie up a pool connection
-    # throughout the engine search or while waiting for another review.
-    await db.commit()
-    return current_user
-
-
 @router.post("/game/stream")
 async def analyze_game_stream(
     http_request: Request,
     game_req: GameAnalysisRequest = Body(...),
-    current_user=Depends(_review_user),
+    current_user=Depends(get_current_user),
 ):
     """Stream a free preview followed by refined analysis, with per-phase progress."""
     requester_key = _resolve_requester_key(http_request, current_user)
