@@ -1,3 +1,4 @@
+import asyncio
 from datetime import date, timedelta
 import pytest
 
@@ -29,6 +30,69 @@ async def test_cache_only_miss_does_not_contact_explorer_or_remote_storage(monke
     monkeypatch.setattr(opening_tier_service.httpx.AsyncClient, "send", forbid_network)
     with pytest.raises(RuntimeError, match="warming"):
         await OpeningTierService().get_opening_tiers(1400, "blitz", "white")
+
+
+@pytest.mark.asyncio
+async def test_waiters_share_a_failed_scan_but_later_requests_can_retry(monkeypatch):
+    svc = OpeningTierService()
+    calls = []
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def collect(rating, speed, **kwargs):
+        calls.append((rating, speed))
+        started.set()
+        await finish.wait()
+        if len(calls) == 1:
+            raise RuntimeError("Explorer unavailable")
+        return {
+            "A46": _OpeningNode("A46", "Indian Game", "white", 60, 20, 20, 3),
+            "B20": _OpeningNode("B20", "Sicilian Defense", "black", 60, 20, 20, 2),
+        }
+
+    monkeypatch.setattr(svc, "_fetch_openings", collect)
+    def read(side, rating=1400):
+        return asyncio.create_task(svc.get_opening_tiers(rating, "blitz", side, allow_fetch_if_missing=True))
+
+    first = read("white")
+    await started.wait()
+    waiting = read("black")
+    other = read("white", 1800)
+    await asyncio.sleep(0)
+    finish.set()
+    results = await asyncio.gather(first, waiting, other, return_exceptions=True)
+    assert all(isinstance(result, RuntimeError) for result in results[:2])
+    assert results[2][0][0]["eco"] == "A46"
+    white, black = await asyncio.gather(read("white"), read("black"))
+    assert (white[0][0]["eco"], black[0][0]["eco"]) == ("A46", "B20")
+    assert calls == [(1400, "blitz"), (1800, "blitz"), (1400, "blitz")]
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_collector_does_not_poison_the_waiter_or_publish_partial_data(monkeypatch):
+    svc = OpeningTierService()
+    started = asyncio.Event()
+
+    async def collect(rating, speed, **kwargs):
+        if not started.is_set():
+            started.set()
+            await asyncio.Future()
+        return {"A46": _OpeningNode("A46", "Indian Game", "white", 60, 20, 20, 3)}
+
+    monkeypatch.setattr(svc, "_fetch_openings", collect)
+    async def read():
+        return await svc.get_opening_tiers(1400, "rapid", "white", allow_fetch_if_missing=True)
+
+    first = asyncio.create_task(read())
+    await started.wait()
+    waiting = asyncio.create_task(read())
+    with pytest.raises(RuntimeError, match="warming"):
+        await svc.get_opening_tiers(1400, "rapid", "white")
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    rows, *_ = await asyncio.wait_for(waiting, timeout=1)
+    assert rows[0]["eco"] == "A46"
+    assert (await OpeningTierService().get_opening_tiers(1400, "rapid", "white"))[0] == rows
 
 
 @pytest.mark.asyncio

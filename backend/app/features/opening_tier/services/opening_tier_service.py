@@ -23,6 +23,7 @@ import logging
 import math
 import re
 import statistics
+import time
 from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -406,6 +407,7 @@ class OpeningTierService:
         self._cache_stamp = ""
         self._local_checked = False
         self._fetch_lock = asyncio.Lock()
+        self._failed_at: dict[tuple[int, str], float] = {}
         self._opening_fetch_memo: dict[str, dict] = {}
         self._disable_date_filter_for_fallback = False
 
@@ -524,11 +526,23 @@ class OpeningTierService:
         if allow_fetch_if_missing:
             window = _compute_date_range()
             if self._window != window or key not in self._tier_cache:
+                requested_at = time.monotonic()
+                pair = (rating, speed)
                 async with self._fetch_lock:
+                    # A scan produces both colors. Share a failed scan with its
+                    # waiters too, but allow a new request to retry immediately.
+                    if self._failed_at.get(pair, -1) >= requested_at:
+                        raise RuntimeError("Opening collection failed")
                     if not self._tier_cache and self._restore_cache(await self._load_cache_payload_from_supabase()):
                         self._save_local_cache()
+                    window = _compute_date_range()
                     if self._window != window or key not in self._tier_cache:
-                        await self._collect_tiers(rating, speed, window)
+                        try:
+                            await self._collect_tiers(rating, speed, window)
+                        except RuntimeError:
+                            self._failed_at[pair] = time.monotonic()
+                            raise
+                        self._failed_at.pop(pair, None)
         if key not in self._tier_cache:
             raise RuntimeError("warming")
         since, until = self._window
