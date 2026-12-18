@@ -203,33 +203,77 @@ function Arena() {
   const completeAnalysis = useCallback((event: Event) => {
     setMatch(current => current && reveal(current, event));
   }, []);
-  useEffect(() => {
-    function catchUp() {
-      if (document.hidden) setMatch(current => current && receive(current, EMPTY_EVENTS, false));
-    }
-    document.addEventListener("visibilitychange", catchUp);
-    return () => document.removeEventListener("visibilitychange", catchUp);
-  }, []);
 
   useEffect(() => {
     if (!matchId || showSetup) void refreshConfig();
   }, [matchId, showSetup, refreshConfig]);
   useEffect(() => {
     if (!matchId) return;
-    let active = true;
+    const controller = new AbortController();
     let source: EventSource | undefined;
     let frame = 0;
+    let cursor = 0;
+    let ended = false;
     let pending: Event[] = [];
+
     function flush() {
       frame = 0;
-      if (!active || !pending.length) return;
       const batch = pending;
       pending = [];
       const following = receipts.current !== null && !document.hidden;
       setMatch(current => current?.id === matchId ? receive(current, batch, following) : current);
     }
-    getMatch(matchId).then(({ data }) => {
-      if (!active) return;
+
+    function connect() {
+      if (!matchId || document.hidden || ended || source) return;
+      const stream = new EventSource(matchStreamUrl(matchId, cursor));
+      source = stream;
+      stream.onopen = () => { if (source === stream) setConnectionState(null); };
+      stream.onerror = () => {
+        if (source !== stream) return;
+        const status = stream.readyState === EventSource.CLOSED
+          ? "실시간 연결이 종료됐습니다. 다시 불러와 주세요."
+          : "연결이 끊겼습니다. 자동으로 다시 연결합니다.";
+        setConnectionState({ id: matchId, status });
+      };
+      stream.onmessage = (message) => {
+        if (source !== stream) return;
+        let event: Event;
+        try { event = JSON.parse(message.data) as Event; } catch { return; }
+        if (event.seq <= cursor) return;
+        cursor = event.seq;
+        if (event.type === "move" && !document.hidden) receipts.current?.set(event, performance.now());
+        pending.push(event);
+        if (event.type === "finished") {
+          ended = true;
+          stream.close();
+          source = undefined;
+          cancelAnimationFrame(frame);
+          flush();
+          setConnectionState(null);
+        } else if (!frame) {
+          frame = requestAnimationFrame(flush);
+        }
+      };
+    }
+
+    function visibilityChanged() {
+      if (!document.hidden) {
+        connect();
+        return;
+      }
+      // The server keeps the replay log. Commit the current frame before
+      // sleeping so the next stream can resume strictly after our cursor.
+      source?.close();
+      source = undefined;
+      cancelAnimationFrame(frame);
+      flush();
+    }
+
+    getMatch(matchId, controller.signal).then(({ data }) => {
+      if (controller.signal.aborted) return;
+      setLoadErrorState(null);
+      setConnectionState(null);
       const events = [...data.events].sort((a, b) => a.seq - b.seq);
       const played = events.filter((event) => event.type === "move");
       const openingInProgress = data.opening_draw?.line && data.status === "running"
@@ -238,31 +282,20 @@ function Arena() {
         ? receive({ ...data, events: [], played, buffer: [], moving: null, motion: null }, events, true)
         : { ...data, events, played, buffer: [], moving: null,
           motion: !data.opening_draw?.line && data.status === "running" && !played.length ? "intro" : null });
-      let cursor = events.at(-1)?.seq ?? 0;
-      if (events.at(-1)?.type === "finished") { setConnectionState({ id: matchId, status: "종료됨" }); return; }
-      source = new EventSource(matchStreamUrl(matchId, cursor));
-      source.onopen = () => { if (active) setConnectionState(null); };
-      source.onerror = () => { if (active) setConnectionState({ id: matchId, status: "연결이 끊겼습니다. 자동으로 다시 연결합니다." }); };
-      source.onmessage = (message) => {
-        let event: Event;
-        try { event = JSON.parse(message.data) as Event; } catch { return; }
-        if (!active || event.seq <= cursor) return;
-        cursor = event.seq;
-        if (event.type === "move" && !document.hidden) receipts.current?.set(event, performance.now());
-        pending.push(event);
-        if (event.type === "finished") {
-          source?.close(); cancelAnimationFrame(frame); flush(); setConnectionState(null);
-        } else if (!frame) {
-          frame = requestAnimationFrame(flush);
-        }
-      };
+      if (events.at(-1)?.type === "finished") return;
+      cursor = events.at(-1)?.seq ?? 0;
+      document.addEventListener("visibilitychange", visibilityChanged);
+      connect();
     }).catch((error) => {
-      if (active) {
-        setLoadErrorState({ id: matchId, message: errorMessage(error) });
-        setConnectionState({ id: matchId, status: "연결 실패" });
-      }
+      if (!controller.signal.aborted) setLoadErrorState({ id: matchId, message: errorMessage(error) });
     });
-    return () => { active = false; source?.close(); cancelAnimationFrame(frame); };
+    return () => {
+      controller.abort();
+      document.removeEventListener("visibilitychange", visibilityChanged);
+      source?.close();
+      source = undefined;
+      cancelAnimationFrame(frame);
+    };
   }, [matchId]);
 
   async function create(event: React.FormEvent) {
@@ -327,15 +360,27 @@ function Arena() {
   const replay = useMemo(() => startFen && openingMoves && played
     ? replayGame(startFen, openingMoves, played, openingLabels, draw, openingPly) : null,
     [startFen, openingMoves, played, openingLabels, draw, openingPly]);
+  const runningClock = turnActive && selected === null && !!game?.settings?.time_control;
   useEffect(() => {
-    if (!turnActive) return;
-    const immediate = window.setTimeout(() => setNow(Date.now()), 0);
-    const timer = window.setInterval(() => setNow(Date.now()), 250);
+    if (!runningClock) return;
+    let timer: number | undefined;
+    function tick() {
+      setNow(Date.now());
+    }
+    function syncClock() {
+      window.clearInterval(timer);
+      if (document.hidden) return;
+      tick();
+      timer = window.setInterval(tick, 250);
+    }
+    const immediate = window.setTimeout(syncClock, 0);
+    document.addEventListener("visibilitychange", syncClock);
     return () => {
+      document.removeEventListener("visibilitychange", syncClock);
       window.clearTimeout(immediate);
       window.clearInterval(timer);
     };
-  }, [turnActive]);
+  }, [runningClock]);
   const lastIndex = replay?.moves.length ?? 0;
   const visibleIndex = Math.min(selected ?? lastIndex, lastIndex);
   const moving = game?.moving;
