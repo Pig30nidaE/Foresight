@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Check, Eye, Folder, Send } from "lucide-react";
 import PositionThumbnail from "@/shared/components/ui/PositionThumbnail";
 import { apiErrorDetail } from "@/shared/lib/apiErrorDetail";
@@ -53,7 +53,6 @@ export default function PostComposer({ board, initial, draftId, shared, onClose 
   const [thumbnail, setThumbnail] = useState(initial.thumbnail_image_url ?? null);
   const [attachment, setAttachment] = useState<Attachment>(() => ({ fen_initial: initial.fen_initial, pgn_text: initial.pgn_text, board_annotations: initial.board_annotations ?? null }));
   const [boardOpen, setBoardOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [uploads, setUploads] = useState(0);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -61,6 +60,11 @@ export default function PostComposer({ board, initial, draftId, shared, onClose 
   const [dialog, setDialog] = useState<Dialog | undefined>(draftId && params.get("share") === "1" ? "share" : undefined);
   const [savedId, setSavedId] = useState(draftId);
   const [shareToken, setShareToken] = useState(shared);
+  const submission = useMutation({
+    mutationFn: write,
+    onError: (err) => setError(apiErrorDetail(err)),
+  });
+  const busy = submission.isPending || (submission.isSuccess && submission.variables === "publish");
   const disabled = busy || uploads > 0 || account.status === "loading";
   const hasBoard = Boolean(attachment.fen_initial || attachment.pgn_text);
   const positions = useMemo(() => positionLine(attachment.fen_initial, attachment.pgn_text), [attachment]);
@@ -85,57 +89,58 @@ export default function PostComposer({ board, initial, draftId, shared, onClose 
     setBoardOpen(false);
   }
 
-  async function submit(action: Dialog | "revoke") {
+  function submit(action: Dialog | "revoke") {
     if (disabled) return;
     setError("");
     setMessage("");
-    setBusy(true);
-    try {
-      if (action === "revoke" && savedId) {
-        await shareArticleDraft(await account.requireToken(), savedId, false);
-        setShareToken(null);
-        setMessage(ko ? "링크 공유를 중지했습니다." : "Link disabled.");
-        return;
-      }
-      if (!title.trim() || (action === "publish" && !body.trim())) throw new Error(t("forum.error.titleBodyRequired"));
-      if (title.length > FORUM_TITLE_LIMIT) throw new Error(t("forum.error.titleTooLong"));
-      if (body.length > FORUM_BODY_LIMIT) throw new Error(ko ? "본문은 50,000자까지 입력할 수 있습니다." : "The body can contain up to 50,000 characters.");
-      if (!variationLine(positions[paper.variation_ply]?.fen, paper.variation)) throw new Error(ko ? "대안 수순을 확인하세요." : "Check the alternative line.");
-      const payload = { ...draft, title: title.trim() };
-      if (action === "save" || action === "share") {
-        const token = await account.requireToken();
-        const saved = await saveArticleDraft(token, payload, savedId);
-        setSavedId(saved.id);
-        setShareToken(saved.share_token);
-        void client.invalidateQueries({ queryKey: ["community", "saved"] });
-        if (action === "share") {
-          const result = await shareArticleDraft(token, saved.id, true);
-          setShareToken(result.share_token);
-          setMessage(ko ? "링크가 만들어졌습니다." : "Link created.");
-        } else {
-          setDialog(undefined);
-          setMessage(ko ? "내 연구에 저장했습니다." : "Saved to My studies.");
-        }
-        return;
-      }
-      if (editing) {
-        await updateForumPost(initial.id, await account.requireToken(), {
-          ...payload, ...(board && (kind === "free" || kind === "question") && { kind }),
-        });
-        await client.invalidateQueries({ queryKey: ["community", "post"] });
-        cancel();
-      } else {
-        // A signed-in manuscript must never be silently published as a guest.
-        const token = account.authenticated || savedId ? await account.requireToken() : null;
-        const created = board ? await createBoardPost(token, { ...payload, kind }) : await createForumPost(token, { ...payload, draft_id: savedId });
-        router.replace(forumPostHref({ ...created, board_category: board ? kind : null }));
-      }
-      refreshPublishedPosts(client, board);
-    } catch (err) {
-      setError(apiErrorDetail(err));
-    } finally {
-      setBusy(false);
+    // Only the still-open editor may redirect after the server commits.
+    submission.mutate(action, { onSuccess: (href) => {
+      if (href) router.replace(href);
+      else if (action === "publish") cancel();
+    } });
+  }
+
+  async function write(action: Dialog | "revoke") {
+    if (action === "revoke" && savedId) {
+      await shareArticleDraft(await account.requireToken(), savedId, false);
+      setShareToken(null);
+      setMessage(ko ? "링크 공유를 중지했습니다." : "Link disabled.");
+      return;
     }
+    if (!title.trim() || (action === "publish" && !body.trim())) throw new Error(t("forum.error.titleBodyRequired"));
+    if (title.length > FORUM_TITLE_LIMIT) throw new Error(t("forum.error.titleTooLong"));
+    if (body.length > FORUM_BODY_LIMIT) throw new Error(ko ? "본문은 50,000자까지 입력할 수 있습니다." : "The body can contain up to 50,000 characters.");
+    if (!variationLine(positions[paper.variation_ply]?.fen, paper.variation)) throw new Error(ko ? "대안 수순을 확인하세요." : "Check the alternative line.");
+    const payload = { ...draft, title: title.trim() };
+    if (action === "save" || action === "share") {
+      const token = await account.requireToken();
+      const saved = await saveArticleDraft(token, payload, savedId);
+      setSavedId(saved.id);
+      setShareToken(saved.share_token);
+      void client.invalidateQueries({ queryKey: ["community", "saved"] });
+      if (action === "share") {
+        const result = await shareArticleDraft(token, saved.id, true);
+        setShareToken(result.share_token);
+        setMessage(ko ? "링크가 만들어졌습니다." : "Link created.");
+      } else {
+        setDialog(undefined);
+        setMessage(ko ? "내 연구에 저장했습니다." : "Saved to My studies.");
+      }
+      return;
+    }
+    if (editing) {
+      await updateForumPost(initial.id, await account.requireToken(), {
+        ...payload, ...(board && (kind === "free" || kind === "question") && { kind }),
+      });
+      await client.invalidateQueries({ queryKey: ["community", "post"] });
+      refreshPublishedPosts(client, board);
+      return;
+    }
+    // A signed-in manuscript must never be silently published as a guest.
+    const token = account.authenticated || savedId ? await account.requireToken() : null;
+    const created = board ? await createBoardPost(token, { ...payload, kind }) : await createForumPost(token, { ...payload, draft_id: savedId });
+    refreshPublishedPosts(client, board);
+    return forumPostHref({ ...created, board_category: board ? kind : null });
   }
 
   const overlay = boardOpen && <AttachmentEditor initial={attachment} onClose={() => setBoardOpen(false)} onSave={storeAttachment} />;
@@ -205,7 +210,7 @@ export default function PostComposer({ board, initial, draftId, shared, onClose 
         <button type="button" disabled={busy} aria-pressed={dialog === "share"} onClick={() => openDialog("share")}>{ko ? "링크 공유" : "Share link"}</button>
         <button type="button" disabled={busy} aria-pressed={dialog === "publish"} onClick={() => openDialog("publish")}>{ko ? "포럼 발행" : "Publish"}</button>
       </div>}
-      <label>{t("forum.titleLabel")}<input maxLength={FORUM_TITLE_LIMIT} value={title} onChange={e => setTitle(e.target.value)} /></label>
+      <label>{t("forum.titleLabel")}<input disabled={busy} maxLength={FORUM_TITLE_LIMIT} value={title} onChange={e => setTitle(e.target.value)} /></label>
       {dialog === "save" ? <p>{ko ? "비공개 원고" : "Private manuscript"}</p> : dialog === "publish" ? <p>{ko ? "글과 주석이 모두에게 공개됩니다." : "The article and its annotations will be public."}</p> : <>
         <p>{ko ? "링크가 있는 사람만 읽을 수 있습니다." : "Only people with the link can read this draft."}</p>
         {shareUrl && <><input readOnly aria-label="URL" value={shareUrl} onFocus={e => e.target.select()} />

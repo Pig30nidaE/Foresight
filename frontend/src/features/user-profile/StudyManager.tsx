@@ -24,18 +24,20 @@ export default function StudyManager({ userId, study, onClose }: { userId: strin
       }
       return title.trim() === study.title ? study : renameMyStudy(token, study.id, title.trim());
     },
-    onSuccess: (saved) => {
-      void client.invalidateQueries({ queryKey: ["private-studies", userId] });
+    onSuccess: () => { void client.invalidateQueries({ queryKey: ["private-studies", userId] }); },
+  });
+  function apply(action: "save" | "delete") {
+    update.mutate(action, { onSuccess: (saved) => {
       onClose();
       if (saved && publish) router.push(studyForumHref(saved));
-    },
-  });
+    } });
+  }
   const edit = ko ? "원고 편집" : "Edit study";
   const remove = ko ? "연구 삭제" : "Delete study";
   const submit = publish ? (ko ? "포럼 원고 열기" : "Prepare publication") : t("mypage.save");
   return (
     <ProfileDialog title={ko ? "연구 관리" : "Manage study"} onClose={onClose}>
-      <form onSubmit={(event) => { event.preventDefault(); update.mutate("save"); }}>
+      <form inert={update.isPending} aria-busy={update.isPending} onSubmit={(event) => { event.preventDefault(); apply("save"); }}>
         <label className="block text-sm font-medium text-chess-muted">
           {ko ? "연구 제목" : "Title"}
           <input className={`${ui.field} mt-2`} value={title} required maxLength={200} onChange={(event) => setTitle(event.target.value)} />
@@ -52,7 +54,7 @@ export default function StudyManager({ userId, study, onClose }: { userId: strin
         <footer className="mt-6 flex items-center gap-2">
           <Link href={`/lab/analysis?study=${encodeURIComponent(study.id)}`} className={ui.icon} aria-label={edit} title={edit}><Pencil size={18} /></Link>
           <button type="button" className={ui.icon} title={remove} aria-label={remove} disabled={update.isPending} onClick={() => {
-            if (window.confirm(ko ? "이 연구를 삭제할까요?" : "Delete this study?")) update.mutate("delete");
+            if (window.confirm(ko ? "이 연구를 삭제할까요?" : "Delete this study?")) apply("delete");
           }}><Trash2 size={18} /></button>
           <button className={`${ui.action} ml-auto px-3`} type="submit" aria-label={submit} title={submit} disabled={!title.trim() || update.isPending}>
             {publish && submit}<Check size={20} />

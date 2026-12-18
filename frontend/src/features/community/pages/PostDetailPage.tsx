@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { notFound, useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, Bookmark, Flag, Heart, List, MessageSquare, PenLine, Share2, Trash2 } from "lucide-react";
@@ -34,7 +34,6 @@ export default function PostDetailPage() {
   const account = useCommunityAccount();
   const { language, t } = useTranslation();
   const ko = language === "ko";
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [share, setShare] = useState(false);
@@ -46,6 +45,15 @@ export default function PostDetailPage() {
     queryFn: async () => getForumPostDetail(postId, account.authenticated ? await account.requireToken() : undefined),
     gcTime: 0, refetchOnWindowFocus: false, retry: false,
   });
+  const change = useMutation({
+    mutationFn: async ({ action, deleted }: { action: (token: string) => Promise<void>; deleted: boolean }) => {
+      await action(await account.requireToken());
+      if (deleted) refreshPublishedPosts(client, board, true);
+      else await refresh();
+    },
+    onError: (err) => setError(apiErrorDetail(err)),
+  });
+  const busy = change.isPending || (change.isSuccess && change.variables.deleted);
   const post = detail.data;
   const redirect = !board && post?.board_category ? forumPostHref(post) : null;
   useEffect(() => { if (redirect) router.replace(redirect); }, [redirect, router]);
@@ -64,20 +72,13 @@ export default function PostDetailPage() {
   if (params.get("edit") === "1" && post.can_edit) return <PostComposer board={board} initial={post} onClose={() => router.replace(href)} />;
 
   async function refresh() {
-    await detail.refetch();
+    await client.invalidateQueries({ queryKey: ["community", "post", postId, account.identity] });
     void client.invalidateQueries({ queryKey: ["community", board ? "board" : "forum"] });
   }
-  async function mutate(action: (token: string) => Promise<void>, deleted = false) {
+  function mutate(action: (token: string) => Promise<void>, deleted = false) {
     if (busy) return;
-    setBusy(true); setError("");
-    try {
-      await action(await account.requireToken());
-      if (deleted) {
-        refreshPublishedPosts(client, board, true);
-        router.replace(base);
-      } else await refresh();
-    } catch (err) { setError(apiErrorDetail(err)); }
-    finally { setBusy(false); }
+    setError("");
+    change.mutate({ action, deleted }, { onSuccess: () => { if (deleted) router.replace(base); } });
   }
   const likeLabel = t(post.liked_by_me ? "forum.aria.unlikeCount" : "forum.aria.likeCount").replace("{n}", String(post.like_count));
   const actions = <div className={styles.actions}>

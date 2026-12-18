@@ -45,7 +45,7 @@ export default function BoardComposer({ draft, paper, kind, setKind, setTitle, s
       if (!draft.title || kind === "notice" || kind === "patch") setTitle(t(`board.autoTitle.${next}`).replace("{date}", date));
     }
   }
-  return <form className={styles.composeBoard} onSubmit={e => { e.preventDefault(); onSubmit(); }}>
+  return <form className={styles.composeBoard} inert={busy} aria-busy={busy} onSubmit={e => { e.preventDefault(); onSubmit(); }}>
     <header>
       <h1>{editing ? t("forum.edit") : t("board.write.open")}</h1>
       <div className={styles.barGroup}>
