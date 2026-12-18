@@ -8,7 +8,9 @@ import { useTranslation } from "@/shared/lib/i18n";
 import { ErrorMessage, ProfileDialog, profileToken } from "./controls";
 import ui from "./profile.module.css";
 
-export default function StudyManager({ userId, study, onClose }: { userId: string; study: Study; onClose: () => void }) {
+export default function StudyManager({ userId, study: initial, onClose }: { userId: string; study: Study; onClose: () => void }) {
+  // A background list refresh must not advance the version under an open form.
+  const [study] = useState(initial);
   const router = useRouter();
   const client = useQueryClient();
   const { t, language } = useTranslation();
@@ -19,12 +21,12 @@ export default function StudyManager({ userId, study, onClose }: { userId: strin
     mutationFn: async (action: "save" | "delete") => {
       const token = await profileToken();
       if (action === "delete") {
-        await deleteMyStudy(token, study.id);
+        await deleteMyStudy(token, study);
         return null;
       }
-      return title.trim() === study.title ? study : renameMyStudy(token, study.id, title.trim());
+      return title.trim() === study.title ? study : renameMyStudy(token, study, title.trim());
     },
-    onSuccess: () => { void client.invalidateQueries({ queryKey: ["private-studies", userId] }); },
+    onSettled: () => { void client.invalidateQueries({ queryKey: ["private-studies", userId] }); },
   });
   function apply(action: "save" | "delete") {
     update.mutate(action, { onSuccess: (saved) => {

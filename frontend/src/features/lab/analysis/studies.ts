@@ -12,6 +12,7 @@ export type Study = {
   updated_at: string;
 };
 
+export type StudyRevision = Pick<Study, "id" | "updated_at">;
 type StudyInput = { title: string; pgn: string; path: number[] };
 const endpoint = "/engine/studies";
 const headers = (token: string) => ({ Authorization: `Bearer ${token}` });
@@ -28,21 +29,24 @@ export async function getMyStudy(token: string, id: string) {
   return data;
 }
 
-export async function saveMyStudy(token: string, payload: StudyInput, id?: string) {
+export async function saveMyStudy(token: string, payload: StudyInput, study?: StudyRevision) {
   const { data } = await api.request<Study>({
-    url: id ? `${endpoint}/${encodeURIComponent(id)}` : endpoint,
-    method: id ? "PUT" : "POST", data: payload, headers: headers(token),
+    url: study ? `${endpoint}/${encodeURIComponent(study.id)}` : endpoint,
+    method: study ? "PUT" : "POST", data: payload, headers: headers(token),
+    params: { updated_at: study?.updated_at },
   });
   return data;
 }
 
-export async function renameMyStudy(token: string, id: string, title: string) {
-  const { data } = await api.patch<Study>(`${endpoint}/${encodeURIComponent(id)}`, { title }, { headers: headers(token) });
+export async function renameMyStudy(token: string, { id, updated_at }: StudyRevision, title: string) {
+  const { data } = await api.patch<Study>(`${endpoint}/${encodeURIComponent(id)}`, { title }, {
+    headers: headers(token), params: { updated_at },
+  });
   return data;
 }
 
-export async function deleteMyStudy(token: string, id: string) {
-  await api.delete(`${endpoint}/${encodeURIComponent(id)}`, { headers: headers(token) });
+export async function deleteMyStudy(token: string, { id, updated_at }: StudyRevision) {
+  await api.delete(`${endpoint}/${encodeURIComponent(id)}`, { headers: headers(token), params: { updated_at } });
 }
 
 export function studyForumHref(study: Study) {

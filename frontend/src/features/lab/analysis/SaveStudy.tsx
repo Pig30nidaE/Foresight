@@ -1,5 +1,6 @@
 "use client";
 
+import { isAxiosError } from "axios";
 import { useRouter } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSession } from "next-auth/react";
@@ -24,11 +25,12 @@ export default function SaveStudy({ game, title, onClose }: { game: Analysis; ti
     mutationFn: async () => {
       const token = await getBackendJwt();
       if (!token) throw Error("Sign-in required");
-      await saveMyStudy(token, { title: name.trim(), pgn, path: pathToCursor(game) }, game.studyId);
+      await saveMyStudy(token, { title: name.trim(), pgn, path: pathToCursor(game) }, game.study);
     },
     onSuccess: () => { void client.invalidateQueries({ queryKey: ["private-studies"] }); },
   });
   const pending = update.isPending || update.isSuccess;
+  const stale = isAxiosError(update.error) && update.error.response?.status === 409;
 
   function save(event: FormEvent) {
     event.preventDefault();
@@ -45,7 +47,9 @@ export default function SaveStudy({ game, title, onClose }: { game: Analysis; ti
         <span>{ko ? `변화도 ${variations}개 · 주석 ${annotations}개` : `Variations: ${variations} · Annotations: ${annotations}`}</span>
         <span>{ko ? "비공개" : "Private"}</span>
       </div>
-      {update.isError && <p className={styles.error} role="alert">{ko ? "저장하지 못했습니다. 로그인과 기보를 확인해 주세요." : "Save failed. Check your sign-in and notation."}</p>}
+      {update.isError && <p className={styles.error} role="alert">{stale
+        ? ko ? "다른 곳에서 수정한 연구입니다. 현재 보드의 변경은 저장되지 않았습니다." : "This study changed elsewhere. Your board edits were not saved."
+        : ko ? "저장하지 못했습니다. 로그인과 기보를 확인해 주세요." : "Save failed. Check your sign-in and notation."}</p>}
       <div className={styles.actions}>
         <Transfer action="forum" game={game} title={name} className={styles.manuscript}>
           <Glyph name="pen" />{ko ? "원고 편집" : "Edit article"}

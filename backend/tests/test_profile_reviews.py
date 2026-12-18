@@ -19,13 +19,14 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api.deps import get_current_user, get_optional_current_user, get_token_payload, upsert_user_from_claims
-from app.api.routes import forum, game_analysis, profile
+from app.api.routes import forum, game_analysis, profile, studies
 from app.core.config import settings
 from app.core.limiter import limiter
 from app.db.base import Base
 from app.db.models.forum import (
     AccountDeletionSurvey, BrilliantCard, Comment, Post, PostLike, SavedAnalyzedGame, SavedArticle, User,
 )
+from app.db.models.study import Study
 from app.db.session import get_async_session
 from app.features.community.services import forum_read_service, saved_articles
 from app.features.profile.services import profile_service, review_service
@@ -171,7 +172,7 @@ async def client(isolated_postgres, monkeypatch):
     monkeypatch.setattr(game_analysis, "analyze_game_streaming", _engine)
     monkeypatch.setattr(game_analysis, "_analysis_stream_cache", game_analysis.OrderedDict())
     tables = [model.__table__ for model in (
-        User, BrilliantCard, SavedAnalyzedGame, Post, SavedArticle, PostLike, Comment, AccountDeletionSurvey,
+        User, BrilliantCard, SavedAnalyzedGame, Post, SavedArticle, PostLike, Comment, AccountDeletionSurvey, Study,
     )]
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all, tables=tables)
@@ -190,6 +191,7 @@ async def client(isolated_postgres, monkeypatch):
     app.state.limiter = limiter
     app.include_router(profile.router)
     app.include_router(forum.router, prefix="/forum")
+    app.include_router(studies.router)
     app.dependency_overrides[get_optional_current_user] = current_user
     app.include_router(game_analysis.router)
     app.dependency_overrides[get_async_session] = session
@@ -449,6 +451,29 @@ async def test_study_filter_paging_and_author_position(client):
     board.push_san("f3")
     assert result["total"] == 1 and item["thumbnail_fen"] == board.fen()
     assert (await http.get("/me/posts?forum_only=true&q=bishop&page=2")).json() == {"items": [], "total": 1}
+
+
+@pytest.mark.anyio
+async def test_stale_study_edit_cannot_replace_annotations_rename_or_delete(client):
+    api, _ = client
+    api.headers["x-account"] = "first"
+    source = {"title": "Branch", "pgn": "1. e4 e5 *", "path": [0, 0]}
+    original = (await api.post("/studies", json=source)).json()
+    url = f"/studies/{original['id']}"
+    version = {"updated_at": original["updated_at"]}
+    edit = {**source, "pgn": "1. e4 e5 (1... c5 {Sicilian}) *", "path": [0, 1]}
+    saved = await api.put(url, json=edit, params=version)
+    assert saved.status_code == 200
+    assert (await api.put(url, json=source, params=version)).status_code == 409
+    assert (await api.patch(url, json={"title": "Stale name"}, params=version)).status_code == 409
+    assert (await api.delete(url, params=version)).status_code == 409
+    assert (await api.delete(url, headers={"x-account": "second"}, params=version)).status_code == 404
+    current = (await api.get(url)).json()
+    assert current["pgn"] == edit["pgn"] and current["path"] == [0, 1] and current["title"] == "Branch"
+    renamed = await api.patch(url, json={"title": "New name"}, params={"updated_at": saved.json()["updated_at"]})
+    assert renamed.json()["title"] == "New name"
+    assert (await api.delete(url, params={"updated_at": renamed.json()["updated_at"]})).status_code == 204
+    assert (await api.get(url)).status_code == 404
 
 
 @pytest.mark.anyio

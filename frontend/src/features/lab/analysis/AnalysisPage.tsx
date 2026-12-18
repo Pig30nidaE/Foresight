@@ -40,7 +40,10 @@ async function loadPrivate(params: URLSearchParams, owner: string | null): Promi
     if (!token) throw Error("Sign-in required");
     if (study) {
       const saved = await getMyStudy(token, study);
-      return { ...fromPgn(saved.pgn, readPly(params) ?? saved.ply, saved.path), title: saved.title, studyId: study };
+      return {
+        ...fromPgn(saved.pgn, readPly(params) ?? saved.ply, saved.path),
+        title: saved.title, study: { id: study, updated_at: saved.updated_at },
+      };
     }
     const saved = await getMyAnalyzedGame(token, review!);
     if (!saved.pgn) throw Error("No PGN for this game");

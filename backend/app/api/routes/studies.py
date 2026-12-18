@@ -154,30 +154,41 @@ async def create_study(request: Request, payload: StudyInput, me: Owner, db: Ses
 
 @router.put("/{study_id}", response_model=StudySummary)
 @limiter.limit("20/minute")
-async def update_study(request: Request, study_id: UUID, payload: StudyInput, me: Owner, db: Session):
-    return await _update(db, me, study_id, await asyncio.to_thread(_study_values, payload))
+async def update_study(
+    request: Request, study_id: UUID, payload: StudyInput, me: Owner, db: Session, updated_at: datetime | None = None,
+):
+    return await _update(db, me, study_id, await asyncio.to_thread(_study_values, payload), updated_at)
 
 
 @router.patch("/{study_id}", response_model=StudySummary)
 @limiter.limit("20/minute")
-async def rename_study(request: Request, study_id: UUID, payload: StudyTitle, me: Owner, db: Session):
-    return await _update(db, me, study_id, {"title": payload.title})
+async def rename_study(
+    request: Request, study_id: UUID, payload: StudyTitle, me: Owner, db: Session, updated_at: datetime | None = None,
+):
+    return await _update(db, me, study_id, {"title": payload.title}, updated_at)
 
 
-async def _update(db: AsyncSession, me: User, study_id: UUID, values: dict) -> Study:
-    record = await db.scalar(update(Study).where(Study.user_id == me.id, Study.id == study_id)
-                             .values(**values).returning(Study))
+async def _write(db: AsyncSession, me: User, study_id: UUID, expected: datetime | None, statement):
+    owner = (Study.user_id == me.id, Study.id == study_id)
+    if expected is not None:
+        statement = statement.where(Study.updated_at == expected)
+    record = await db.scalar(statement.where(*owner))
     if record is None:
+        if expected is not None and await db.scalar(select(Study.id).where(*owner)):
+            raise HTTPException(409, "Study has changed. Open the latest version.")
         raise HTTPException(404, "Study not found")
+    return record
+
+
+async def _update(db: AsyncSession, me: User, study_id: UUID, values: dict, expected: datetime | None) -> Study:
+    record = await _write(db, me, study_id, expected, update(Study).values(**values).returning(Study))
     await db.commit()
     return record
 
 
 @router.delete("/{study_id}", status_code=204)
 @limiter.limit("60/minute")
-async def delete_study(request: Request, study_id: UUID, me: Owner, db: Session):
-    deleted = await db.scalar(delete(Study).where(Study.user_id == me.id, Study.id == study_id).returning(Study.id))
-    if deleted is None:
-        raise HTTPException(404, "Study not found")
+async def delete_study(request: Request, study_id: UUID, me: Owner, db: Session, updated_at: datetime | None = None):
+    await _write(db, me, study_id, updated_at, delete(Study).returning(Study.id))
     await db.commit()
     return Response(status_code=204)

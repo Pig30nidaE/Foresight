@@ -1,4 +1,5 @@
 import { Chess, DEFAULT_POSITION, type Move, type Square } from "chess.js";
+import type { StudyRevision } from "./studies";
 
 export const MAX_PGN = 200_000;
 const MAX_PLY = 600;
@@ -20,7 +21,7 @@ export type Analysis = {
   line: Position[];
   ply: number;
   headers: Record<string, string>;
-  studyId?: string;
+  study?: StudyRevision;
   title?: string;
 };
 
