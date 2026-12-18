@@ -1,56 +1,53 @@
 "use client";
 
+import { useRef, type ReactNode } from "react";
+import { X } from "lucide-react";
+import { useSettings } from "@/shared/components/settings/SettingsContext";
 import { SIGNUP_TERMS_SECTIONS } from "@/shared/content/signupTerms";
+import styles from "./terms.module.css";
 
-type Props = {
-  open: boolean;
-  onClose: () => void;
-};
-
-export function TermsModal({ open, onClose }: Props) {
-  if (!open) return null;
+export function TermsModal({ className, children }: { className: string; children: ReactNode }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const { language } = useSettings();
+  const korean = language === "ko";
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="signup-terms-title"
-    >
-      <div className="max-h-[85vh] w-full max-w-lg overflow-hidden rounded-xl border border-chess-border bg-chess-surface shadow-lg">
-        <div className="flex items-center justify-between border-b border-chess-border px-4 py-3">
-          <h2 id="signup-terms-title" className="text-lg font-semibold text-chess-primary">
-            이용약관·개인정보·커뮤니티 규칙
+    <>
+      <button className={className} type="button" onClick={() => dialog.current?.showModal()} aria-haspopup="dialog">
+        {children}
+      </button>
+      <dialog ref={dialog} className={styles.dialog} aria-labelledby="signup-terms-title" lang={language}>
+        <header>
+          <h2 id="signup-terms-title">
+            {korean ? "이용약관·개인정보·커뮤니티 규칙" : "Terms, privacy and community rules (Korean)"}
           </h2>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md px-2 py-1 text-sm text-chess-muted hover:bg-chess-bg hover:text-chess-primary"
-          >
-            닫기
+          <button type="button" onClick={() => dialog.current?.close()} aria-label={korean ? "닫기" : "Close"}>
+            <X size={19} aria-hidden />
           </button>
-        </div>
-        <div className="max-h-[60vh] overflow-y-auto px-4 py-3 text-sm text-chess-primary">
-          {SIGNUP_TERMS_SECTIONS.map((s) => (
-            <section key={s.title} className="mb-5 last:mb-0">
-              <h3 className="font-semibold text-chess-accent">{s.title}</h3>
-              <p className="mt-2 whitespace-pre-line text-chess-muted">{s.body}</p>
+        </header>
+        <div className={styles.copy} tabIndex={0} lang="ko">
+          {SIGNUP_TERMS_SECTIONS.map(({ id, title, body }) => (
+            <section key={id}>
+              <h3>{title}</h3>
+              <p>{body}</p>
             </section>
           ))}
-          <a className="text-sm text-chess-accent underline underline-offset-4" href="/docs/privacy" target="_blank" rel="noopener noreferrer">
-            개인정보처리방침 전문 보기 (새 탭)
-          </a>
+          <nav lang={language} aria-label={korean ? "정책 문서" : "Policies"}>
+            <a href="/policy?tab=terms" target="_blank" rel="noopener noreferrer">
+              {korean ? "이용약관 (새 탭)" : "Terms of use (new tab)"}
+            </a>
+            <a href="/policy?tab=privacy" target="_blank" rel="noopener noreferrer">
+              {korean ? "개인정보처리방침 (새 탭)" : "Privacy policy (new tab)"}
+            </a>
+            <a href="/docs/privacy" target="_blank" rel="noopener noreferrer">
+              {korean ? "개인정보처리방침 전문 보기 (새 탭)" : "Full privacy policy (new tab)"}
+            </a>
+          </nav>
         </div>
-        <div className="border-t border-chess-border px-4 py-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-full rounded-md bg-chess-accent py-2 text-sm font-semibold text-white"
-          >
-            확인했습니다
-          </button>
-        </div>
-      </div>
-    </div>
+        <footer>
+          <button type="button" onClick={() => dialog.current?.close()}>{korean ? "확인했습니다" : "Done"}</button>
+        </footer>
+      </dialog>
+    </>
   );
 }
