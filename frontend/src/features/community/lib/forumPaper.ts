@@ -27,6 +27,10 @@ export function paperLimitError(paper: Paper, ko: boolean, position: (ply: numbe
     if (++count > PAPER_LIMITS.notes) {
       return ko ? "주석은 400개까지 입력할 수 있습니다." : "Use up to 400 move notes.";
     }
+    if (paper.notes[key].includes("\0")) {
+      const move = position(Number(key));
+      return ko ? `${move} 주석에서 널 문자(U+0000)를 제거하세요.` : `${move}: remove the null character (U+0000) from this note.`;
+    }
     if (exceeds(paper.notes[key], PAPER_LIMITS.note)) {
       const move = position(Number(key));
       return ko ? `${move} 주석은 1,000자까지 입력할 수 있습니다.` : `${move}: shorten this note to 1,000 characters.`;

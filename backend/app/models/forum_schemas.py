@@ -2,10 +2,20 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from app.models.profile_reviews import ChesscomUsername, CountryCode, LichessUsername, ProfileCustomization
 from app.models.schemas import GameResult, Platform
+
+
+def _stored_text(value: str) -> str:
+    # PostgreSQL rejects U+0000 in both text and nested JSONB strings.
+    if "\x00" in value:
+        raise ValueError("Text cannot contain a null character")
+    return value
+
+
+StoredText = Annotated[str, AfterValidator(_stored_text)]
 
 
 class AuthorOut(BaseModel):
@@ -26,17 +36,17 @@ PaperTopic = Literal["tactics", "strategy", "opening", "endgame"]
 class PaperSummary(BaseModel):
     kind: PaperKind = "research"
     topic: PaperTopic | None = None
-    abstract: str = Field("", max_length=2000)
-    opening: str = Field("", max_length=150)
+    abstract: StoredText = Field("", max_length=2000)
+    opening: StoredText = Field("", max_length=150)
     ply: int | None = Field(None, ge=0, le=10000)
 
 
 class Paper(PaperSummary):
     discussion: str = Field("", max_length=36, pattern=r"^[a-zA-Z0-9_-]*$")
-    notes: dict[Annotated[str, Field(pattern=r"^\d{1,5}$")], Annotated[str, Field(max_length=1000)]] = Field(
+    notes: dict[Annotated[str, Field(pattern=r"^\d{1,5}$")], Annotated[StoredText, Field(max_length=1000)]] = Field(
         default_factory=dict, max_length=400,
     )
-    variation: str = Field("", max_length=2000)
+    variation: StoredText = Field("", max_length=2000)
     variation_ply: int = Field(0, ge=0, le=10000)
 
 
@@ -103,20 +113,25 @@ class PostDetail(BaseModel):
 
 
 class PostAttachment(BaseModel):
-    pgn_text: str | None = Field(None, max_length=200_000)
-    fen_initial: str | None = Field(None, max_length=120)
+    pgn_text: StoredText | None = Field(None, max_length=200_000)
+    fen_initial: StoredText | None = Field(None, max_length=120)
     board_annotations: dict[str, Any] | None = None
-    thumbnail_image_url: str | None = Field(None, max_length=2048)
+    thumbnail_image_url: StoredText | None = Field(None, max_length=2048)
     paper: Paper | None = None
+
+    @field_validator("pgn_text", "fen_initial", "thumbnail_image_url")
+    @classmethod
+    def normalize_attachment(cls, value: str | None) -> str | None:
+        return (value or "").strip() or None
 
 
 class ArticleDraft(PostAttachment):
-    title: str = Field(..., min_length=1, max_length=200)
-    body: str = Field("", max_length=50_000)
+    title: StoredText = Field(..., min_length=1, max_length=200, pattern=r"\S")
+    body: StoredText = Field("", max_length=50_000)
 
 
 class PostCreate(ArticleDraft):
-    body: str = Field(..., min_length=1, max_length=50_000)
+    body: StoredText = Field(..., min_length=1, max_length=50_000, pattern=r"\S")
     draft_id: uuid.UUID | None = None
     draft_updated_at: datetime | None = None
 
@@ -127,8 +142,8 @@ class BoardPostCreate(PostCreate):
 
 class PostUpdate(PostAttachment):
     post_updated_at: datetime | None = None
-    title: str | None = Field(None, min_length=1, max_length=200)
-    body: str | None = Field(None, min_length=1, max_length=50_000)
+    title: StoredText | None = Field(None, min_length=1, max_length=200, pattern=r"\S")
+    body: StoredText | None = Field(None, min_length=1, max_length=50_000, pattern=r"\S")
     kind: Literal["free", "question"] | None = None
     accepted_comment_id: uuid.UUID | None = None
 
@@ -153,12 +168,12 @@ class SavedArticleList(BaseModel):
 
 
 class CommentCreate(BaseModel):
-    body: str = Field(..., min_length=1, max_length=10_000, pattern=r"\S")
+    body: StoredText = Field(..., min_length=1, max_length=10_000, pattern=r"\S")
     parent_comment_id: uuid.UUID | None = None
 
 
 class CommentUpdate(BaseModel):
-    body: str = Field(..., min_length=1, max_length=10_000, pattern=r"\S")
+    body: StoredText = Field(..., min_length=1, max_length=10_000, pattern=r"\S")
     revision: str | None = Field(None, max_length=64)
 
 
@@ -168,7 +183,7 @@ class UploadResponse(BaseModel):
 
 
 class SignupRequest(BaseModel):
-    display_name: str = Field(..., min_length=2, max_length=50)
+    display_name: StoredText = Field(..., min_length=2, max_length=50)
     agree_terms: bool
 
 
@@ -207,10 +222,10 @@ class ProfileUpdateRequest(BaseModel):
     lichess_username: LichessUsername | None = None
     collection_public: bool | None = None
     customization: ProfileCustomization | None = None
-    display_name: str | None = Field(None, min_length=2, max_length=50)
+    display_name: StoredText | None = Field(None, min_length=2, max_length=50)
     profile_public: bool | None = None
     # Set to uploaded image URL (e.g. from POST /forum/upload). Omit for no change.
-    avatar_url: str | None = Field(None, max_length=2048)
+    avatar_url: StoredText | None = Field(None, max_length=2048)
     # Use site default image (frontend); clears DB URL and stops OAuth overwrite.
     use_site_default_avatar: bool | None = None
     # Restore avatar from OAuth claims in the current JWT.
@@ -226,21 +241,21 @@ class AccountWithdrawRequest(BaseModel):
         "moving_to_other_service",
         "other",
     ]
-    additional_feedback: str | None = Field(None, max_length=2000)
+    additional_feedback: StoredText | None = Field(None, max_length=2000)
 
 
 class SavedAnalyzedGameCreateRequest(BaseModel):
-    game_id: str = Field(..., min_length=1, max_length=120)
-    label: str = Field(..., min_length=1, max_length=300)
+    game_id: StoredText = Field(..., min_length=1, max_length=120)
+    label: StoredText = Field(..., min_length=1, max_length=300)
     depth: int = Field(..., ge=1, le=99)
-    dashboard_href: str | None = Field(None, max_length=1024)
+    dashboard_href: StoredText | None = Field(None, max_length=1024)
 
 
 class ReviewIndexRequest(BaseModel):
     platform: Platform
-    username: str = Field(min_length=1, max_length=100)
+    username: StoredText = Field(min_length=1, max_length=100)
     # One provider page and an optional pinned historical game.
-    game_ids: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(min_length=1, max_length=101)
+    game_ids: list[Annotated[StoredText, Field(min_length=1, max_length=120)]] = Field(min_length=1, max_length=101)
 
 
 class ReviewIndexItem(BaseModel):
@@ -340,10 +355,10 @@ class UserPublicProfileResponse(BaseModel):
 class ReportCreate(BaseModel):
     post_id: uuid.UUID | None = None
     comment_id: uuid.UUID | None = None
-    reason: str = Field(..., min_length=5, max_length=500)
+    reason: StoredText = Field(..., min_length=5, max_length=500)
 
 
 class ModerationRequest(BaseModel):
-    reason: str = Field(..., min_length=3, max_length=500)
+    reason: StoredText = Field(..., min_length=3, max_length=500)
 
 

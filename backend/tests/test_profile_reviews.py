@@ -498,6 +498,35 @@ async def test_removed_answers_and_threads_disappear_from_public_activity(client
 
 
 @pytest.mark.anyio
+async def test_unstorable_text_does_not_consume_drafts_or_change_published_content(client):
+    http, sessions = client
+    http.headers["x-account"] = "first"
+    drafts = "/forum/saved/drafts"
+    article = {"title": "한글", "body": "본문", "pgn_text": '1. e4 {%lab-note "first\\u0000last"} *'}
+    saved = (await http.post(drafts, json=article)).json()
+    for patch in ({"title": " "}, {"body": " \n"}, {"pgn_text": "1. e4 {\0} *"},
+                  {"paper": {"notes": {"1": "first\0last"}}}, {"paper": {"opening": "a\0b"}}):
+        result = await http.post("/forum/posts", json={**article, **patch, "draft_id": saved["id"]})
+        assert result.status_code == 422
+    assert (await http.post(drafts, json={"title": "Draft", "body": "x\0y"})).status_code == 422
+    draft = (await http.get(f"{drafts}/{saved['id']}")).json()["draft"]
+    assert draft["pgn_text"] == article["pgn_text"]
+    created = (await http.post("/forum/posts", json=article)).json()
+    path = f"/forum/posts/{created['id']}"
+    assert (await http.patch(path, json={"body": "first\0last"})).status_code == 422
+    assert (await http.post(f"{path}/comments", json={"body": "x\0y"})).status_code == 422
+    assert (await http.patch(path, json={"board_annotations": {"emojis": {"e4": "a\0"}}})).status_code == 400
+    assert (await http.patch(path, json={"pgn_text": " \n ", "fen_initial": " "})).status_code == 200
+    detail = (await http.get(path)).json()
+    assert detail["pgn_text"] is None and detail["fen_initial"] is None
+    assert detail["body"] == article["body"] and not detail["comments"]
+    assert (await http.patch("/me/profile", json={"display_name": "x\0y"})).status_code == 422
+    async with sessions() as db:
+        assert await db.scalar(select(func.count()).select_from(Post)) == 1
+        assert await db.scalar(select(func.count()).select_from(SavedArticle)) == 1
+
+
+@pytest.mark.anyio
 async def test_counts_and_search_exclude_moderated_articles(client):
     http, sessions = client
     http.headers["x-account"] = "first"

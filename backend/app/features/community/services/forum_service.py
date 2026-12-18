@@ -97,12 +97,12 @@ async def create_post(*, db: AsyncSession, me: User | None, body: PostCreate) ->
         public_id=pub,
         title=body.title.strip(),
         body=body.body,
-        pgn_text=body.pgn_text.strip() if body.pgn_text else None,
-        fen_initial=body.fen_initial.strip() if body.fen_initial else None,
+        pgn_text=body.pgn_text,
+        fen_initial=body.fen_initial,
         board_annotations=ann,
         board_category=category,
         paper=body.paper.model_dump() if body.paper else None,
-        thumbnail_image_url=body.thumbnail_image_url.strip() if body.thumbnail_image_url else None,
+        thumbnail_image_url=body.thumbnail_image_url,
     )
     db.add(post)
     await db.commit()
@@ -149,9 +149,9 @@ async def update_post(*, db: AsyncSession, me: User, post_id: str, body: PostUpd
     if body.body is not None:
         post.body = body.body
     if "pgn_text" in patch:
-        post.pgn_text = body.pgn_text.strip() if body.pgn_text else None  # type: ignore[union-attr]
+        post.pgn_text = body.pgn_text
     if "fen_initial" in patch:
-        post.fen_initial = body.fen_initial.strip() if body.fen_initial else None  # type: ignore[union-attr]
+        post.fen_initial = body.fen_initial
     if "board_annotations" in patch:
         try:
             if body.board_annotations is None:
@@ -161,7 +161,7 @@ async def update_post(*, db: AsyncSession, me: User, post_id: str, body: PostUpd
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     if "thumbnail_image_url" in patch:
-        post.thumbnail_image_url = body.thumbnail_image_url.strip() if body.thumbnail_image_url else None
+        post.thumbnail_image_url = body.thumbnail_image_url
 
     try:
         validate_pgn_optional(post.pgn_text)

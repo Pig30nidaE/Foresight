@@ -46,7 +46,7 @@ def _validate_emoji_map(src: Any) -> dict[str, str]:
     for k, v in src.items():
         if not isinstance(k, str) or not _SQUARE.match(k):
             raise ValueError(f"Invalid square key: {k!r}")
-        if not isinstance(v, str) or len(v) > _MAX_EMOJI_LEN or not v.strip():
+        if not isinstance(v, str) or len(v) > _MAX_EMOJI_LEN or "\x00" in v or not v.strip():
             raise ValueError("Invalid emoji value")
         out[k] = v
     return out
