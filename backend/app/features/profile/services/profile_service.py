@@ -415,6 +415,9 @@ async def save_analyzed_game_handler(
     if platform not in (Platform.chessdotcom.value, Platform.lichess.value):
         platform = ""
 
+    # Serialize the compatibility read/update with engine-backed review writes.
+    # Otherwise a bookmark can overwrite review metadata after the review upsert.
+    await db.execute(select(User.id).where(User.id == me.id).with_for_update())
     await review_service.purge_expired_games(db)
 
     existing = (
@@ -512,7 +515,7 @@ async def get_my_analyzed_games_handler(
             await db.execute(
                 select(SavedAnalyzedGame)
                 .where(*where_clause)
-                .order_by(SavedAnalyzedGame.analyzed_at.desc())
+                .order_by(SavedAnalyzedGame.analyzed_at.desc(), SavedAnalyzedGame.id.desc())
                 .offset(offset)
                 .limit(page_size)
             )
