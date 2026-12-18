@@ -24,11 +24,12 @@ import {
   type BoardAnnotations,
 } from "@/features/community/lib/forumBoardAnnotations";
 import { recognizeBoardImage } from "@/features/community/api";
+import { useModalDialog } from "@/shared/hooks/useModalDialog";
+import { useBodyScrollLock } from "@/shared/lib/useBodyScrollLock";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
 import { useTranslation } from "@/shared/lib/i18n";
 
 type ForumBoardEditOverlayProps = {
-  open: boolean;
   onClose: () => void;
   onDone: () => void;
   error?: string;
@@ -107,7 +108,6 @@ function FenInput({ fen, readOnly, busy, inputClassName, onApply, children }: {
 }
 
 export default function ForumBoardEditOverlay({
-  open,
   onClose,
   onDone,
   error,
@@ -140,6 +140,8 @@ export default function ForumBoardEditOverlay({
   const recognizeInputRef = useRef<HTMLInputElement>(null);
   const recognition = useRef<AbortController | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const dialog = useModalDialog();
+  useBodyScrollLock(true);
 
   const replacePosition = (fen: string) => {
     onBoardFenChange(fen);
@@ -195,27 +197,7 @@ export default function ForumBoardEditOverlay({
     [recordStartFen, moveUcis]
   );
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-
-  useEffect(() => {
-    if (!open) return;
-    const opener = document.activeElement;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    closeButtonRef.current?.focus();
-    return () => {
-      recognition.current?.abort();
-      document.body.style.overflow = prev;
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
-    };
-  }, [open]);
+  useEffect(() => () => recognition.current?.abort(), []);
 
   const handleDeleteBoard = () => {
     onDeleteBoard();
@@ -341,37 +323,13 @@ export default function ForumBoardEditOverlay({
     );
   };
 
-  if (!open || typeof document === "undefined") return null;
-
   return createPortal(
-    <div
-      className="fixed inset-0 z-[300] flex items-end justify-center p-3 sm:items-center sm:p-6"
-      role="dialog"
-      aria-modal="true"
+    <dialog
+      ref={dialog}
+      className="fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none items-end justify-center border-0 bg-transparent p-3 text-inherit backdrop:bg-transparent open:flex sm:items-center sm:p-6"
       aria-labelledby={ariaTitleId}
-      onKeyDown={(e) => {
-        if (e.key !== "Tab") return;
-        const targets = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(
-          'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]',
-        )).filter((el) => el.tabIndex >= 0 && !el.closest("[inert]") && el.getClientRects().length);
-        const first = targets[0];
-        const last = targets.at(-1);
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last?.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first?.focus();
-        }
-      }}
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
     >
-      <button
-        type="button"
-        tabIndex={-1}
-        className="absolute inset-0 bg-black/60 transition-opacity dark:bg-black/70"
-        onClick={onClose}
-        aria-label={t("forum.overlay.closeBackdrop")}
-      />
       <div className="relative z-10 flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-chess-border bg-chess-surface font-sans antialiased">
         <div className="flex items-center justify-between gap-2 border-b border-chess-border/80 px-3 py-2">
           <h3 id={ariaTitleId} className="text-sm font-semibold text-chess-primary">
@@ -388,7 +346,7 @@ export default function ForumBoardEditOverlay({
           </button>
         </div>
         {recognizing && <span role="status" className="sr-only">{t("forum.boardRecognition.analyzing")}</span>}
-        <div className="overflow-y-auto overscroll-contain p-3" inert={recognizing} aria-busy={recognizing}>
+        <div className="overflow-y-auto overscroll-contain p-3" data-modal-scroll="true" inert={recognizing} aria-busy={recognizing}>
           {importTools}
           <div className="space-y-1.5">
             <FenInput
@@ -604,7 +562,14 @@ export default function ForumBoardEditOverlay({
           </button>
         </div>
       </div>
-    </div>,
+      <button
+        type="button"
+        tabIndex={-1}
+        className="absolute inset-0 bg-black/60 transition-opacity dark:bg-black/70"
+        onClick={onClose}
+        aria-label={t("forum.overlay.closeBackdrop")}
+      />
+    </dialog>,
     document.body
   );
 }

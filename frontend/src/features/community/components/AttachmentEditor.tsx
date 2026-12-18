@@ -88,7 +88,7 @@ export default function AttachmentEditor({ initial, onClose, onSave }: { initial
     if (moves.length && (!pgn || !final)) { setError(t("forum.error.pgnBuildFailed")); return; }
     onSave({ pgn_text: pgn, fen_initial: pgn || record ? start : fen, board_annotations: boardAnnotationsToPayload(annotations) });
   }
-  return <ForumBoardEditOverlay open onClose={onClose} onDone={save} boardFen={fen} recordStartFen={start} onBoardFenChange={setFen}
+  return <ForumBoardEditOverlay onClose={onClose} onDone={save} boardFen={fen} recordStartFen={start} onBoardFenChange={setFen}
     onDeleteBoard={() => onSave(noPosition)} busy={false} inputClassName="w-full rounded border border-chess-border p-2 text-chess-primary"
     annotations={annotations} onAnnotationsChange={setAnnotations} recordMoves={record} onRecordMovesChange={setRecord}
     moveUcis={moves} onMoveUcisChange={setMoves} onRecordStartFenChange={setStart}
