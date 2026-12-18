@@ -4,7 +4,6 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Search, X } from "lucide-react";
 import { useTranslation } from "@/shared/lib/i18n";
 import { getMyAnalyzedGames } from "./api";
-import type { SavedAnalyzedGameItem } from "./types";
 import { ErrorMessage, Loading, Pager, profileToken, shortDate } from "./controls";
 import GameDialog, { GameResult, Side } from "./GameDialog";
 import ui from "./profile.module.css";
@@ -20,11 +19,16 @@ export default function Games({ userId }: { userId: string }) {
   const [query, setQuery] = useState("");
   const [depth, setDepth] = useState<number>();
   const [filters, setFilters] = useState(false);
-  const [selected, setSelected] = useState<SavedAnalyzedGameItem | null>(null);
+  const [selectedId, setSelected] = useState<string | null>(null);
   const games = useQuery({
     queryKey: ["analyzed-games", userId, page, query, depth],
     queryFn: async () => getMyAnalyzedGames(await profileToken(), page, pageSize, query, depth),
   });
+  const selected = selectedId ? games.data?.items.find(game => game.id === selectedId) : null;
+  if (selectedId && games.data && !selected) setSelected(null);
+  if (games.data && page > 1 && !games.data.items.length) {
+    setPage(Math.max(1, Math.ceil(games.data.total / pageSize)));
+  }
   const filtered = !!query || !!depth;
   return (
     <section className="pt-6">
@@ -34,7 +38,8 @@ export default function Games({ userId }: { userId: string }) {
           <button type="button" className={ui.icon} aria-expanded={filters} aria-label={t("mypage.analyzedGameSearch")} onClick={() => setFilters(!filters)}>
             {filters ? <X size={18} /> : <Search size={18} />}
           </button>
-          {games.data && <span>{ko ? `${filtered ? "검색 결과" : "전체"} ${games.data.total}판` : `${games.data.total} ${filtered ? "results" : "games"}`}</span>}
+          {games.data && <span>{ko ? `${filtered ? "검색 결과" : "전체"} ${games.data.total}판`
+            : `${games.data.total} ${filtered ? "result" : "game"}${games.data.total === 1 ? "" : "s"}`}</span>}
         </div>
       </header>
       {(filters || filtered) && (
@@ -65,7 +70,7 @@ export default function Games({ userId }: { userId: string }) {
             </div>
           )}
           {games.data.items.map((game) => (
-            <button type="button" key={game.id} className={styles.row} onClick={() => setSelected(game)} aria-haspopup="dialog" title={`${game.label} · D${game.depth}`}>
+            <button type="button" key={game.id} className={styles.row} onClick={() => setSelected(game.id)} aria-haspopup="dialog" title={`${game.label} · D${game.depth}`}>
               <time dateTime={game.played_at ?? game.analyzed_at}>{shortDate(game.played_at ?? game.analyzed_at)}</time>
               <strong><Side color={game.color} /><span>{game.opponent ?? game.label}</span></strong>
               <span>{game.opening ?? `D${game.depth}`}</span><span>{game.time_control ?? "—"}</span>

@@ -76,10 +76,14 @@ class AnalysisQueueStore {
 
   constructor(private readonly storageKey: string, private readonly client: QueryClient) {
     if (typeof window === "undefined") return;
+    this.loadCompleted();
+  }
+
+  private loadCompleted() {
     try {
-      const raw = window.localStorage.getItem(storageKey);
-      if (!raw) return;
-      const entries = JSON.parse(raw) as CompletedReview[];
+      const raw = window.localStorage.getItem(this.storageKey);
+      const entries: CompletedReview[] = raw ? JSON.parse(raw) : [];
+      this.completed.clear();
       for (const entry of entries) {
         if (!entry.result || entry.result.phase !== "refining" || entry.result.depth !== entry.depth) continue;
         if (entry.id !== reviewId(entry.platform, entry.gameId, entry.depth)) continue;
@@ -91,11 +95,43 @@ class AnalysisQueueStore {
     }
   }
 
+  // Cache eviction is not deletion. Signal explicit removals separately, even
+  // for legacy bookmarks or games outside the eight cached results.
+  private removals: BroadcastChannel | null = null;
+
+  private syncCompleted = (event: StorageEvent) => {
+    if (event.key !== this.storageKey && event.key !== null) return;
+    this.loadCompleted();
+    // getItem() also reads from completed; publish a new snapshot for consumers.
+    this.items = this.items.slice();
+    this.emit();
+  };
+
   private emit() { for (const listener of this.listeners) listener(); }
 
   subscribe = (listener: () => void) => {
+    if (!this.listeners.size) {
+      window.addEventListener("storage", this.syncCompleted);
+      if (typeof BroadcastChannel !== "undefined") {
+        this.removals = new BroadcastChannel(`${this.storageKey}.removed`);
+        this.removals.onmessage = ({ data }: MessageEvent<string | null>) => {
+          if (data) {
+            this.completed.delete(data);
+            this.remove(data);
+          }
+          this.refreshProfile();
+        };
+      }
+    }
     this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
+    return () => {
+      this.listeners.delete(listener);
+      if (!this.listeners.size) {
+        window.removeEventListener("storage", this.syncCompleted);
+        this.removals?.close();
+        this.removals = null;
+      }
+    };
   };
 
   getSnapshot = () => this.items;
@@ -117,6 +153,10 @@ class AnalysisQueueStore {
       if (oldest === undefined) break;
       this.completed.delete(oldest);
     }
+    this.persistCompleted();
+  }
+
+  private persistCompleted() {
     try {
       const entries: CompletedReview[] = Array.from(this.completed.values(), ({ id, platform, gameId, pgn, depth, label, dashboardHref, result }) =>
         ({ id, platform, gameId, pgn, depth, label, dashboardHref, result }));
@@ -158,6 +198,15 @@ class AnalysisQueueStore {
     if (this.active?.id === id) this.active.controller.abort();
     this.items = this.items.filter((item) => item.id !== id);
     this.emit();
+  }
+
+  forgetReview(platform: Platform | null, gameId: string, depth: number) {
+    const id = platform && reviewId(platform, gameId, depth);
+    if (id) {
+      if (this.completed.delete(id)) this.persistCompleted();
+      this.remove(id);
+    }
+    this.removals?.postMessage(id);
   }
 
   clearCompleted() {
@@ -281,6 +330,7 @@ interface AnalysisQueueContextValue {
   items: QueueItem[];
   enqueue: AnalysisQueueStore["enqueue"];
   remove: (id: string) => void;
+  forgetReview: AnalysisQueueStore["forgetReview"];
   clearCompleted: () => void;
   getItem: (platform: Platform, gameId: string, depth: number, pgn?: string | null) => QueueItem | undefined;
 }
@@ -294,7 +344,8 @@ export function AnalysisQueueProvider({ children, userKey }: { children: ReactNo
   const remove = useCallback((id: string) => store?.remove(id), [store]);
   const clearCompleted = useCallback(() => store?.clearCompleted(), [store]);
   const getItem: AnalysisQueueContextValue["getItem"] = (...args) => store?.getItem(...args);
-  return <AnalysisQueueContext.Provider value={{ items, enqueue, remove, clearCompleted, getItem }}>{children}</AnalysisQueueContext.Provider>;
+  const forgetReview = useCallback<AnalysisQueueContextValue["forgetReview"]>((...args) => store?.forgetReview(...args), [store]);
+  return <AnalysisQueueContext.Provider value={{ items, enqueue, remove, forgetReview, clearCompleted, getItem }}>{children}</AnalysisQueueContext.Provider>;
 }
 
 export function useAnalysisQueue() {

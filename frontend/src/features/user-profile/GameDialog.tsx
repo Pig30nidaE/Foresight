@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, ExternalLink, Trash2 } from "lucide-react";
 import { fromPgn, moveLabel } from "@/features/lab/analysis/game";
+import { useAnalysisQueue } from "@/features/dashboard/contexts/AnalysisQueueContext";
 import PositionThumbnail from "@/shared/components/ui/PositionThumbnail";
 import { formatPostDateTime } from "@/shared/lib/formatLocaleDate";
 import { buildGameAnalysisHrefFromDashboard } from "@/shared/lib/gameAnalysisHref";
@@ -55,6 +56,7 @@ export default function GameDialog({ userId, game, onClose, onDeleted }: {
   const { t, language } = useTranslation();
   const ko = language === "ko";
   const client = useQueryClient();
+  const { forgetReview } = useAnalysisQueue();
   const detail = useQuery({
     queryKey: ["saved-game", userId, game.id],
     queryFn: async () => getMyAnalyzedGame(await profileToken(), game.id),
@@ -64,6 +66,7 @@ export default function GameDialog({ userId, game, onClose, onDeleted }: {
   const remove = useMutation({
     mutationFn: async () => deleteMyAnalyzedGame(await profileToken(), game.id),
     onSuccess: () => {
+      forgetReview(game.platform, game.game_id, game.depth);
       onDeleted();
       void client.invalidateQueries({ queryKey: ["analyzed-games", userId] });
       void client.invalidateQueries({ queryKey: ["analysis-report", userId] });

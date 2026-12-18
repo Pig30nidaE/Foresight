@@ -15,6 +15,8 @@ import { gameRows, type TimeFilter } from "./records";
 import type { GameSummaryItem } from "./types";
 
 const batch = 100;
+// /me/analyzed-games accepts up to 50, independently of provider history.
+const reviewBatch = 50;
 const options = { staleTime: 300_000, gcTime: 1_800_000, refetchOnWindowFocus: false, retry: false };
 
 export function useProviderCooldown(error: unknown, updatedAt: number) {
@@ -98,17 +100,17 @@ export function useReviewedGames(platform: Platform, username: string) {
     ...options,
     queryKey: ["reviewed-games", user, platform, username.toLowerCase()],
     enabled: status === "authenticated" && !!user,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const token = await getBackendJwt();
       const reviews = new Map<string, SavedAnalyzedGameItem>();
       if (!token) return reviews;
       for (let page = 1; ; page++) {
-        const result = await getMyAnalyzedGames(token, page, batch, username);
+        const result = await getMyAnalyzedGames(token, page, reviewBatch, username, undefined, signal);
         for (const item of result.items) {
           if (item.platform && item.platform !== platform) continue;
           if (!reviews.has(item.game_id)) reviews.set(item.game_id, item);
         }
-        if (page * batch >= result.total) return reviews;
+        if (page * reviewBatch >= result.total) return reviews;
       }
     },
   }).data;

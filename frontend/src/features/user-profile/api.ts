@@ -1,3 +1,4 @@
+import { isAxiosError } from "axios";
 import api from "@/shared/lib/api";
 import type { Platform } from "@/shared/types";
 import type {
@@ -89,8 +90,10 @@ export const getMyAnalyzedGames = async (
   pageSize: number,
   q?: string,
   depth?: number,
+  signal?: AbortSignal,
 ): Promise<PaginatedProfileList<SavedAnalyzedGameItem>> => {
   const { data } = await api.get<PaginatedProfileList<SavedAnalyzedGameItem>>("/me/analyzed-games", {
+    signal,
     params: {
       page,
       page_size: pageSize,
@@ -148,9 +151,22 @@ export const getPublicBrilliantCards = async (
 };
 
 export const deleteMyAnalyzedGame = async (token: string, savedGameId: string): Promise<void> => {
-  await api.delete(`/me/analyzed-games/${savedGameId}`, {
-    headers: authHeaders(token),
-  });
+  try {
+    await api.delete(`/me/analyzed-games/${encodeURIComponent(savedGameId)}`, { headers: authHeaders(token) });
+  } catch (error) {
+    if (!isAxiosError(error)) throw error;
+    if (error.response?.status === 404) return; // Already removed in another tab.
+    if (error.code !== "ERR_NETWORK" && error.code !== "ECONNABORTED") throw error;
+    // The transaction can commit before the response connection is lost.
+    // Check the owner-scoped resource once; never repeat a destructive request.
+    try {
+      await getMyAnalyzedGame(token, savedGameId);
+    } catch (check) {
+      if (isAxiosError(check) && check.response?.status === 404) return;
+      throw check;
+    }
+    throw error;
+  }
 };
 
 export const updateMyProfile = async (
