@@ -8,7 +8,9 @@ each bucket. Positions overlap; these are not counts of distinct games.
 import json
 import logging
 import random
+import re
 from collections.abc import Iterator
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
@@ -33,10 +35,30 @@ def _load_pool(path: Path, _version: tuple[int, int] | None) -> list[dict]:
     with path.open(encoding="utf-8") as source:
         snapshot = json.load(source)
     ranked = snapshot["openings"]
-    if len(ranked) != 30:
+    if not isinstance(ranked, list) or len(ranked) != 30:
         raise ValueError("expected 30 recorded openings")
+    since, until = snapshot["since"], snapshot["until"]
+    if date.fromisoformat(since) > date.fromisoformat(until):
+        raise ValueError("reversed opening period")
+    # Validate each published position once per file version, without loading
+    # the ECO continuations for the other 29 choices at draw time.
+    seen = set()
     for rank, opening in enumerate(ranked, 1):
-        opening.update(rank=rank, since=snapshot["since"], until=snapshot["until"])
+        moves = opening["moves"]
+        if (not isinstance(moves, list) or not 1 <= len(moves) <= 14
+                or type(opening["games"]) is not int or opening["games"] <= 0
+                or not isinstance(opening["name"], str) or not opening["name"].strip()
+                or not re.fullmatch(r"[A-E][0-9]{2}", opening["eco"])):
+            raise ValueError(f"invalid opening at rank {rank}")
+        board = chess.Board()
+        for move in moves:
+            if not isinstance(move, str) or not board.push_uci(move):
+                raise ValueError(f"invalid move at rank {rank}")
+        position = board.epd()
+        if position in seen or board.is_game_over():
+            raise ValueError(f"duplicate or finished position at rank {rank}")
+        seen.add(position)
+        opening.update(rank=rank, since=since, until=until)
     return ranked
 
 

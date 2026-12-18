@@ -94,6 +94,39 @@ def test_invalid_publication_keeps_last_good_pool(catalog):
     assert opening_pool.popular_top30()[0]["games"] == previous[0]["games"] + 1
 
 
+@pytest.mark.parametrize("change", [
+    {"name": " "}, {"eco": "???"}, {"games": True}, {"games": -1}, {"moves": "e2e4"},
+    {"moves": ["e2e5"]}, {"moves": ["0000"]}, {"moves": ["f2f3", "e7e5", "g2g4", "d8h4"]},
+    {"moves": ["e2e4", "e7e5"]}, {},
+])
+def test_malformed_thirtieth_rank_does_not_displace_a_valid_publication(catalog, change):
+    path = opening_pool.PUBLISHED_PATH
+    path.parent.mkdir()
+    snapshot = json.loads(opening_pool._SNAPSHOT.read_text())
+    snapshot["openings"][0]["games"] += 1000
+    path.write_text(json.dumps(snapshot))
+    previous = opening_pool.popular_top30()
+    assert previous[0]["games"] == snapshot["openings"][0]["games"]
+
+    last = snapshot["openings"][-1]
+    if change:
+        last.update(change)
+    else:
+        del last["name"]
+    path.write_text(json.dumps(snapshot))
+    assert opening_pool.popular_top30() == previous
+
+
+def test_an_invalid_publication_period_does_not_reach_the_draw(catalog):
+    path = opening_pool.PUBLISHED_PATH
+    path.parent.mkdir()
+    snapshot = json.loads(opening_pool._SNAPSHOT.read_text())
+    snapshot.update(since="2026-04-01", until="2026-03-31")
+    path.write_text(json.dumps(snapshot))
+    _, draw = opening_pool.draw_opening()
+    assert (draw["since"], draw["until"]) == ("2026-03-01", "2026-03-31")
+
+
 def test_invalid_publication_on_start_uses_bundled_pool(catalog):
     path = opening_pool.PUBLISHED_PATH
     path.parent.mkdir()
