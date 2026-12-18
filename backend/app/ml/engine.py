@@ -4,30 +4,22 @@ Stockfish UCI 엔진 래퍼
 python-chess chess.engine 모듈 사용 (동기 API)
 asyncio.run_in_executor 로 비동기 호출
 
-각 수에 대해 반환:
-  - 수 전/후 센티폰 평가 (두는 플레이어 관점)
-  - 센티폰 손실
-  - 승률(0~100) 전/후 (Chess.com 방식 환산)
-  - 승률 손실 (분류 기준)
+착수자 관점의 센티폰 손실과 승률 손실을 집계기에 전달합니다.
 """
 from __future__ import annotations
 
 import io
 import math
 import logging
+import threading
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Optional
 
 import chess
 import chess.pgn
 import chess.engine
 
-from app.ml.stockfish import find_stockfish
-
 logger = logging.getLogger(__name__)
-
-# ── Stockfish 경로 자동 탐색 ──────────────────────────────
-STOCKFISH_PATH = find_stockfish()
 
 # 메이트 점수 대체값 (센티폰)
 MATE_SCORE = 10_000
@@ -38,18 +30,10 @@ DEFAULT_TIME_PER_MOVE: float = 0.1
 
 # ── 데이터 모델 ──────────────────────────────────────────────
 
-@dataclass
+@dataclass(slots=True)
 class MoveEval:
-    halfmove: int               # 전체 반수 인덱스 (0-based)
-    move_number: int            # 수 번호 (1-based)
-    color: str                  # "white" | "black"
-    san: str                    # 표준 체스 표기
-    cp_before: Optional[int]    # 수 전 센티폰 (두는 색 관점)
-    cp_after: Optional[int]     # 수 후 센티폰 (두는 색 관점)
-    cp_loss: int                # max(0, cp_before - cp_after)
-    win_pct_before: float       # 수 전 승률 0~100
-    win_pct_after: float        # 수 후 승률 0~100
-    win_pct_loss: float         # 승률 손실 (분류 기준, ≥ 0)
+    cp_loss: int
+    win_pct_loss: float
 
 
 # ── 유틸리티 ─────────────────────────────────────────────────
@@ -73,17 +57,13 @@ def _get_score_pov(info: dict, color: chess.Color) -> Optional[int]:
 # ── 핵심 분석 함수 ────────────────────────────────────────────
 
 def analyze_game_sync(
+    engine: chess.engine.SimpleEngine,
     pgn_str: str,
     username: str,
+    cancel: threading.Event,
     time_per_move: float = DEFAULT_TIME_PER_MOVE,
-) -> List[MoveEval]:
-    """
-    단일 PGN 게임을 Stockfish로 분석하여 수별 평가 목록 반환.
-
-    동기 함수이므로 FastAPI 에서는 반드시:
-        loop.run_in_executor(None, analyze_game_sync, pgn, username)
-    형태로 호출해야 한다.
-    """
+) -> list[MoveEval]:
+    """Evaluate a single PGN, checking cancellation between bounded UCI calls."""
     game = chess.pgn.read_game(io.StringIO(pgn_str))
     if game is None:
         return []
@@ -104,65 +84,27 @@ def analyze_game_sync(
             logger.debug(f"Player '{username}' not found in game ({white_player} vs {black_player})")
             return []
 
-    results: List[MoveEval] = []
+    results: list[MoveEval] = []
 
-    try:
-        with chess.engine.SimpleEngine.popen_uci(STOCKFISH_PATH) as engine:
-            board = game.board()
-            node = game
-            halfmove = 0
-
-            while node.variations:
-                next_node = node.variations[0]
-                move = next_node.move
-                moving_color = board.turn
-
-                if moving_color == target_color:
-                    # ─ 수 전 평가 ─
-                    san = board.san(move)           # push 전에 SAN 생성
-                    info_before = engine.analyse(
-                        board,
-                        chess.engine.Limit(time=time_per_move),
-                    )
-                    cp_before = _get_score_pov(info_before, moving_color)
-
-                    # ─ 수 실행 ─
-                    board.push(move)
-
-                    # ─ 수 후 평가 (두었던 색 관점으로 통일) ─
-                    info_after = engine.analyse(
-                        board,
-                        chess.engine.Limit(time=time_per_move),
-                    )
-                    cp_after = _get_score_pov(info_after, moving_color)
-
-                    cp_loss = max(0, (cp_before or 0) - (cp_after or 0))
-                    wpl_before = _cp_to_win_pct(cp_before)
-                    wpl_after  = _cp_to_win_pct(cp_after)
-
-                    results.append(MoveEval(
-                        halfmove=halfmove,
-                        move_number=halfmove // 2 + 1,
-                        color="white" if moving_color == chess.WHITE else "black",
-                        san=san,
-                        cp_before=cp_before,
-                        cp_after=cp_after,
-                        cp_loss=cp_loss,
-                        win_pct_before=round(wpl_before, 2),
-                        win_pct_after=round(wpl_after, 2),
-                        win_pct_loss=round(max(0.0, wpl_before - wpl_after), 2),
-                    ))
-                else:
-                    board.push(move)
-
-                node = next_node
-                halfmove += 1
-
-    except FileNotFoundError:
-        logger.error(f"Stockfish 바이너리를 찾을 수 없습니다: {STOCKFISH_PATH}")
-        return []
-    except Exception as exc:
-        logger.warning(f"Stockfish 분석 중 오류 발생: {exc}")
-        return []
-
+    board = game.board()
+    limit = chess.engine.Limit(time=time_per_move)
+    for move in game.mainline_moves():
+        if cancel.is_set():
+            return []
+        if board.turn != target_color:
+            board.push(move)
+            continue
+        before = engine.analyse(board, limit, game=game)
+        if cancel.is_set():
+            return []
+        board.push(move)
+        after = engine.analyse(board, limit, game=game)
+        cp_before = _get_score_pov(before, target_color)
+        cp_after = _get_score_pov(after, target_color)
+        wpl_before = _cp_to_win_pct(cp_before)
+        wpl_after = _cp_to_win_pct(cp_after)
+        results.append(MoveEval(
+            cp_loss=max(0, (cp_before or 0) - (cp_after or 0)),
+            win_pct_loss=round(max(0.0, wpl_before - wpl_after), 2),
+        ))
     return results

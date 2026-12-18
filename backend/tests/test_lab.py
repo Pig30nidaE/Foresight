@@ -50,6 +50,60 @@ def test_disconnect_releases_the_user_slot_while_waiting_for_shared_engine_capac
     asyncio.run(run())
 
 
+def test_disconnect_while_running_batch_stops_search_before_releasing_capacity(monkeypatch):
+    from app.api.routes import engine
+    from app.models.schemas import Platform
+
+    stopped = threading.Event()
+
+    async def games(*args):
+        return [SimpleNamespace(pgn='1. e4 *', time_class='rapid')]
+
+    def search(*, cancel, **kwargs):
+        if cancel.wait(2):
+            stopped.set()
+
+    async def disconnect():
+        return {"type": "http.disconnect"}
+
+    async def run():
+        monkeypatch.setattr(engine, "load_games", games)
+        monkeypatch.setattr(engine, "analyze_games_sync", search)
+        capacity = asyncio.Semaphore(1)
+        monkeypatch.setattr(game_analysis, "_analysis_sem", capacity)
+        request = Request({"type": "http", "client": ("192.0.2.86", 12345)}, receive=disconnect)
+        with pytest.raises(HTTPException) as caught:
+            await engine.get_move_quality(request, Platform.lichess, 'Abe', 'rapid', 2, 0.05)
+        assert caught.value.status_code == 499 and stopped.is_set()
+        assert not capacity.locked()
+        assert game_analysis._resolve_requester_key(request, None) not in game_analysis._user_analysis_locks
+
+    asyncio.run(run())
+
+
+def test_disconnected_batch_does_not_start_a_second_search_or_game(monkeypatch):
+    from app.ml.move_classifier import analyze_games_sync
+
+    cancel = threading.Event()
+
+    class OneSearch:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def analyse(self, *args, **kwargs):
+            assert not cancel.is_set()
+            cancel.set()
+            return {}
+
+    monkeypatch.setattr(chess.engine.SimpleEngine, 'popen_uci', lambda _: OneSearch())
+    game = SimpleNamespace(pgn='[White "Abe"]\n\n1. e4 e5 *', time_class='bullet')
+    stats = analyze_games_sync([game, game], 'Abe', cancel=cancel)
+    assert cancel.is_set() and stats.total_moves == stats.games_analyzed == 0
+
+
 def test_study_thumbnail_follows_the_selected_variation_not_the_mainline():
     pgn = '1. e4 e5 ( 1... c5 {Sicilian} 2. Nf3 ( 2. Nc3 Nc6 ) ) 2. Nf3 *'
     saved = _study_values(StudyInput(title='Study', path=[0, 1, 1], pgn=pgn))
