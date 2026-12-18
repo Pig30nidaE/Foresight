@@ -1,6 +1,7 @@
 import { Chess, type Move } from "chess.js";
 import type { ReportDrill } from "@/features/user-profile/types";
 import { drillId } from "@/features/user-profile/drillId";
+import type { Drills } from "./history";
 import type { Progress, TimedRun } from "../PracticeProgress";
 import { lessons } from "../lessons/course";
 import { moveLabel, readLine, text, trap, type Copy } from "../practice";
@@ -94,7 +95,7 @@ function fromDrill(drill: ReportDrill): Puzzle | null {
   };
 }
 
-export function byId(id: string, drills: ReportDrill[], progress: Pick<Progress, "custom">): Puzzle | null {
+export function byId(id: string, drills: Drills, progress: Pick<Progress, "custom">): Puzzle | null {
   if (id === legalMate.id) return legalMate;
   const seed = library.get(id);
   if (seed) return fromSeed(seed);
@@ -106,7 +107,7 @@ export function byId(id: string, drills: ReportDrill[], progress: Pick<Progress,
     return { id, line: step.line, lead: step.last ? [step.last] : [], title: step.name, note: step.note, goal: step.goal,
       assignment, lesson: assignment, phase: labels.lesson, topic: lesson.title };
   }
-  const drill = drills.find(item => drillId(item) === id);
+  const drill = drills.get(id);
   if (drill) return fromDrill(drill);
   const custom = progress.custom[id];
   return id.startsWith("custom:") && custom ? fromInput(custom.fen, custom.solution) : null;
@@ -126,16 +127,4 @@ export function shuffledDeck(theme: string | null, level: number) {
 
 export function startTimed(): TimedRun {
   return { ids: shuffledDeck(null, 0), cursor: 0, score: 0, deadline: Date.now() + 180_000 };
-}
-
-export function missed(progress: Progress, drills: ReportDrill[]) {
-  const seen = new Set<string>();
-  const ids: string[] = [];
-  for (const { id, result } of progress.attempts) {
-    if (seen.has(id)) continue;
-    seen.add(id);
-    if (result === "solved") continue;
-    if (!id.startsWith("mine:") || drills.some(drill => drillId(drill) === id)) ids.push(id);
-  }
-  return ids;
 }

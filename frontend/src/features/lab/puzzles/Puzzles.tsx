@@ -11,7 +11,8 @@ import type { ReportDrill } from "@/features/user-profile/types";
 import { PracticeProgress, usePractice } from "../PracticeProgress";
 import { LabIcon } from "../LabIcon";
 import { drillId } from "@/features/user-profile/drillId";
-import { byId, daily, fromInput, labels, missed, shuffledDeck, type Mode, type Puzzle } from "./catalog";
+import { byId, daily, fromInput, labels, shuffledDeck, type Mode, type Puzzle } from "./catalog";
+import { missed, noDrills, type Drills } from "./history";
 import PuzzleHome from "./PuzzleHome";
 import { PuzzleHistory, PuzzleInput } from "./PuzzleTools";
 import { PuzzleRound, TimeAttack } from "./PuzzleRound";
@@ -27,7 +28,7 @@ function Notice({ message, action, href, retry }: { message: string; action?: st
   </section>;
 }
 
-function Session({ mode, drills, input }: { mode: Mode; drills: ReportDrill[]; input: Puzzle | null }) {
+function Session({ mode, drills, input }: { mode: Mode; drills: Drills; input: Puzzle | null }) {
   const params = useSearchParams();
   const { progress } = usePractice();
   const { language } = useSettings();
@@ -37,9 +38,9 @@ function Session({ mode, drills, input }: { mode: Mode; drills: ReportDrill[]; i
     switch (mode) {
       case "mine": {
         const id = params.get("id");
-        return id === null ? drills.map(drillId) : drills.some(d => drillId(d) === id) ? [id] : [];
+        return id === null ? Array.from(drills.keys()) : drills.has(id) ? [id] : [];
       }
-      case "review": return missed(progress, drills);
+      case "review": return missed(progress.attempts, drills);
       case "daily": return [daily(new Date()).id];
       case "custom": return input ? [input.id] : [];
       case "lesson": return [`lesson:${params.get("id")}`];
@@ -64,21 +65,32 @@ function Session({ mode, drills, input }: { mode: Mode; drills: ReportDrill[]; i
   return <PuzzleRound key={puzzle.id} puzzle={puzzle} mode={mode} count={ids.length} index={index} onNext={index + 1 < ids.length ? advance : undefined} />;
 }
 
-const noDrills: ReportDrill[] = [];
+function indexDrills(drills: ReportDrill[]): Drills {
+  const index = new Map<string, ReportDrill>();
+  for (const drill of drills) index.set(drillId(drill), drill);
+  return index;
+}
 
 function PracticeRoutes() {
   const params = useSearchParams();
   const { language } = useSettings();
-  const { scope, signedIn } = usePractice();
+  const { scope, signedIn, progress } = usePractice();
   const ko = language === "ko";
   const selected = params.get("mode");
   const hasInput = params.has("fen") || params.has("solution");
   const mode: Mode | null = hasInput ? "custom" : selected && Object.hasOwn(labels, selected) ? selected as Mode : null;
   const source = params.get("platform");
   const platform = mode === "mine" && (source === "chess.com" || source === "lichess") ? source : undefined;
+  const id = params.get("id");
+  const needsDrills = signedIn && (
+    !mode || mode === "mine" ||
+    (mode === "history" && id ? id.startsWith("mine:") :
+      (mode === "review" || mode === "history") && progress.attempts.some(attempt => attempt.id.startsWith("mine:")))
+  );
   const query = useQuery({
     queryKey: ["lab-drills", scope, platform],
-    enabled: signedIn && (!mode || mode === "mine" || mode === "review" || mode === "history"),
+    enabled: needsDrills,
+    select: indexDrills,
     gcTime: 0, retry: false, refetchOnWindowFocus: false,
     queryFn: async ({ signal }) => {
       const token = await getBackendJwt();
@@ -96,13 +108,13 @@ function PracticeRoutes() {
     return <Notice message={ko ? "로그인하면 연결한 계정의 경기에서 놓친 수를 연습할 수 있습니다." : "Sign in to practice missed moves from your linked games."}
       action={ko ? "로그인" : "Sign in"} href={`/auth/signin?callbackUrl=${encodeURIComponent(callbackUrl)}`} />;
   }
-  if (signedIn && ["mine", "review", "history"].includes(mode) && query.isPending) {
+  if (needsDrills && query.isPending) {
     return <p className={styles.notice} role="status">{ko ? "연습 국면을 불러오는 중…" : "Loading practice positions…"}</p>;
   }
   if (mode === "mine") {
     if (query.isError) return <Notice message={ko ? "내 경기에서 연습 국면을 불러오지 못했습니다." : "Could not load practice positions from your games."}
       action={ko ? "다시 시도" : "Retry"} retry={() => void query.refetch()} />;
-    if (!drills.length) return <Notice message={ko ? "최근 30일 동안 연결한 계정으로 복기한 경기에서 놓친 수가 없습니다." : "No missed moves in your linked game reviews from the past 30 days."}
+    if (!drills.size) return <Notice message={ko ? "최근 30일 동안 연결한 계정으로 복기한 경기에서 놓친 수가 없습니다." : "No missed moves in your linked game reviews from the past 30 days."}
       action={ko ? "내 리포트 보기" : "View my report"} href="/mypage?tab=report" />;
   }
   if (mode === "history" && !params.has("id")) return <PuzzleHistory drills={drills} />;

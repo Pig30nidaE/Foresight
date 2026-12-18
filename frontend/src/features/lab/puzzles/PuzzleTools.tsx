@@ -1,13 +1,13 @@
-import { useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useSettings } from "@/shared/components/settings/SettingsContext";
-import type { ReportDrill } from "@/features/user-profile/types";
+import { missed, type Drills } from "./history";
 import { Diagram } from "../Diagram";
 import { LabIcon } from "../LabIcon";
 import { usePractice } from "../PracticeProgress";
 import { text } from "../practice";
-import { byId, fromInput, labels, legalMate, missed } from "./catalog";
+import { byId, fromInput, labels, legalMate } from "./catalog";
 import common from "../practice.module.css";
 import styles from "./puzzles.module.css";
 
@@ -49,14 +49,17 @@ const results = {
   solved: text("정답", "Solved"), assisted: text("힌트 사용", "With hint"), miss: text("오답", "Missed"), revealed: text("풀이 확인", "Revealed"),
 };
 
-export function PuzzleHistory({ drills }: { drills: ReportDrill[] }) {
+export function PuzzleHistory({ drills }: { drills: Drills }) {
   const { progress } = usePractice();
   const { language } = useSettings();
   const ko = language === "ko";
   const [page, setPage] = useState(0);
   const pageSize = 10;
   const attempts = progress.attempts.slice(page * pageSize, (page + 1) * pageSize);
-  const missedCount = missed(progress, drills).length;
+  const missedCount = useMemo(() => missed(progress.attempts, drills).length, [progress.attempts, drills]);
+  const dateFormat = useMemo(() => new Intl.DateTimeFormat(ko ? "ko-KR" : "en-US", {
+    dateStyle: "medium", timeStyle: "short",
+  }), [ko]);
   return <section className={styles.tools}>
     <header className={styles.heading}><h1>{labels.history[language]}</h1><PuzzleBack /></header>
     <div className={styles.toolbar}>
@@ -71,7 +74,7 @@ export function PuzzleHistory({ drills }: { drills: ReportDrill[] }) {
         const content = <>
           {puzzle && <span><Diagram fen={puzzle.line[0].before} black={puzzle.line[0].color === "b"} /></span>}
           <div><strong>{puzzle ? puzzle.title[language] : ko ? "더 이상 사용할 수 없는 국면" : "Position unavailable"}</strong>
-            <time dateTime={date.toISOString()}>{date.toLocaleString(ko ? "ko-KR" : "en-US", { dateStyle: "medium", timeStyle: "short" })}</time>
+            <time dateTime={date.toISOString()}>{dateFormat.format(date)}</time>
           </div>
           <b data-result={result}>{results[result][language]}</b>
         </>;

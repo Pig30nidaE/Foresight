@@ -11,6 +11,7 @@ import { usePractice, type Attempt, type Progress, type TimedRun } from "../Prac
 import { numberLabel } from "../practice";
 import { useExercise, type ExerciseProgress } from "../useExercise";
 import { byId, labels, legalMate, startTimed, type Mode, type Puzzle } from "./catalog";
+import { noDrills } from "./history";
 import { PuzzleBack } from "./PuzzleTools";
 import styles from "./round.module.css";
 import common from "../practice.module.css";
@@ -29,7 +30,7 @@ function record(progress: Progress, puzzle: Puzzle, result: Attempt["result"], t
   }
   if (timed) {
     const score = timed.score + Number(result === "solved");
-    next.timed = { ...timed, cursor: timed.cursor + 1, score };
+    next.timed = { ...timed, cursor: timed.cursor + 1, score, lastResult: result };
     next.best = Math.max(score, progress.best);
   }
   const id = puzzle.assignment;
@@ -109,11 +110,12 @@ export function PuzzleRound({ puzzle, mode, count, index, onNext, timed }: Round
   const exercise = useExercise(puzzle.line, finish);
   const { current, fen, played, solved, revealed, mistake, hint, active, waiting, expected } = exercise;
   const finished = solved || revealed;
-  const mate = finished && played.at(-1)?.san.endsWith("#");
+  const last = played.at(-1);
+  const mate = finished && last?.san.endsWith("#") ? last : null;
   const black = puzzle.line[0].color === "b";
   const turn = fen.split(" ")[1] === "b" ? (ko ? "흑 차례" : "Black to move") : (ko ? "백 차례" : "White to move");
   const status = mate && (exercise.reviewPly ?? played.length) === played.length
-    ? (black ? (ko ? "흑 승리" : "Black wins") : (ko ? "백 승리" : "White wins")) : turn;
+    ? (mate.color === "b" ? (ko ? "흑 승리" : "Black wins") : (ko ? "백 승리" : "White wins")) : turn;
   const mainTitle = mate ? (ko ? "체크메이트" : "Checkmate") : puzzle.title[language];
   const hintLabel = hint ? (ko ? "힌트 닫기" : "Close hint") : (ko ? "힌트 보기" : "Show hint");
   const showLabel = ko ? "풀이 보기" : "Show solution";
@@ -166,7 +168,7 @@ export function PuzzleRound({ puzzle, mode, count, index, onNext, timed }: Round
 const TimedPuzzle = memo(function TimedPuzzle({ run }: { run: TimedRun }) {
   const { progress } = usePractice();
   const id = run.ids[run.cursor];
-  const puzzle = useMemo(() => byId(id, [], progress)!, [id, progress]);
+  const puzzle = useMemo(() => byId(id, noDrills, progress)!, [id, progress]);
   return <PuzzleRound key={id} puzzle={puzzle} mode="timed" count={run.ids.length} index={run.cursor} timed={run} />;
 });
 
@@ -194,11 +196,10 @@ export function TimeAttack() {
     setNow(Date.now());
     save(state => ({ ...state, timed }));
   }
-  const previous = progress.attempts[0]?.result;
   return <>
     <header className={styles.clock}>
       <strong>{labels.timed[language]}</strong>
-      {!done && run.cursor > 0 && <span role="status">{previous === "solved" ? (ko ? "정답!" : "Correct!") : (ko ? "오답" : "Missed")}</span>}
+      {!done && run.lastResult && <span role="status">{run.lastResult === "solved" ? (ko ? "정답!" : "Correct!") : (ko ? "오답" : "Missed")}</span>}
       <span>{ko ? "정답" : "Score"} {run.score} / {run.cursor}</span>
       <b role="timer">{Math.floor(remaining / 60)}:{numberLabel(remaining % 60)}</b>
     </header>

@@ -10,7 +10,7 @@ export type Attempt = {
   at: number;
   result: "solved" | "assisted" | "miss" | "revealed";
 };
-export type TimedRun = { deadline: number; ids: string[]; cursor: number; score: number };
+export type TimedRun = { deadline: number; ids: string[]; cursor: number; score: number; lastResult?: Attempt["result"] };
 export type LessonProgress = { step: number; done: number[] };
 export type Progress = {
   lastLesson: number;
