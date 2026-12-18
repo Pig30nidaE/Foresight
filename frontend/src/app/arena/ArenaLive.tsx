@@ -20,6 +20,7 @@ import { getMatch, matchStreamUrl, createMatch } from "@/features/arena/data/api
 import { ArenaLink as Link, useArenaHref } from "./ArenaShell";
 import ModelIcon from "@/shared/components/arena/ModelIcon";
 import { useArenaConfig, useArenaMatches } from "@/features/arena/data/queries";
+import { matchOptions } from "@/features/arena/data/selectors";
 import styles from "./arena.module.css";
 
 const EMPTY_EVENTS: Event[] = [];
@@ -479,8 +480,8 @@ function Arena() {
   const refusalCategory = typeof stopDetails?.category === "string" ? stopDetails.category : null;
   const refusalExplanation = typeof stopDetails?.explanation === "string" ? stopDetails.explanation : null;
   const liveModels = config?.models || [];
-  const activeGames = activeMatches.data?.matches;
-  const recentGames = recentMatches.data?.matches;
+  const options = useMemo(() => matchOptions(activeMatches.data?.matches, recentMatches.data?.matches),
+    [activeMatches.data, recentMatches.data]);
 
   function matchOption(item: Pick<Match, "id" | "status" | "white" | "black"> & { reason?: string }) {
     const end = item.id === game?.id ? finished?.data : undefined;
@@ -504,10 +505,9 @@ function Arena() {
           <label htmlFor="arena-match">대국 선택</label>
           <select id="arena-match" value={matchId || ""} onChange={(event) => router.push(href(event.target.value ? `/live?match=${encodeURIComponent(event.target.value)}` : "/live?setup=1"))}>
             <option value="">대국을 선택하세요</option>
-            {matchId && !activeGames?.some((item) => item.id === matchId) && !recentGames?.some((item) => item.id === matchId) &&
+            {matchId && !options.some(item => item.id === matchId) &&
               (game ? matchOption(game) : <option value={matchId}>{matchId}</option>)}
-            {activeGames?.map(matchOption)}
-            {recentGames?.filter((item) => !activeGames?.some((active) => active.id === item.id)).map(matchOption)}
+            {options.map(matchOption)}
           </select>
           {(activeMatches.isError || recentMatches.isError) && <button type="button" onClick={() => { activeMatches.refetch(); recentMatches.refetch(); }}>대국 목록 다시 불러오기</button>}
         </div>

@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 import api from "@/shared/lib/api";
 import type { ArenaConfig, ArenaModel, MatchPage, RulesDocument, SchedulePage, Study } from "./types";
+import { activeMatchPages } from "./selectors";
 
 function studyEnded(study?: Study) {
   return study?.matches.every(m => m.status !== "running" && m.status !== "queued");
@@ -30,13 +31,9 @@ export function useArenaMatches({ limit = 40, offset = 0, active = false }: { li
   return useQuery({ queryKey: ["arena", "matches", limit, offset, active], queryFn: async ({ signal }) => {
     // The server orders running games first. Only Live's selector needs every page.
     if (active !== "all") return (await api.get<MatchPage>("/arena/matches", { params: { limit, offset, active }, signal })).data;
-    const matches: MatchPage["matches"] = [];
-    let page: MatchPage;
-    do {
-      page = (await api.get<MatchPage>("/arena/matches", { params: { limit: 100, offset: matches.length, active: true }, signal })).data;
-      matches.push(...page.matches);
-    } while (page.has_more && page.matches.length);
-    return { matches, has_more: false };
+    return activeMatchPages(async start => (await api.get<MatchPage>("/arena/matches", {
+      params: { limit: 100, offset: start, active: true }, signal,
+    })).data);
   }, refetchInterval: 5_000, staleTime: 3_000 });
 }
 export function useArenaConfig({ poll = false }: { poll?: boolean } = {}) {

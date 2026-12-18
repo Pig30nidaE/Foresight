@@ -1,4 +1,29 @@
-import type { MatchSummary } from "./types";
+import type { MatchPage, MatchSummary } from "./types";
+
+export async function activeMatchPages(read: (offset: number) => Promise<MatchPage>): Promise<MatchPage> {
+  let page = await read(0);
+  if (!page.has_more) return page;
+
+  // A new match can push the last rows of one page onto the next. Advance
+  // by rows read, not unique IDs, and don't chase a repeating page forever.
+  const matches = new Map<string, MatchSummary>();
+  let offset = 0;
+  while (true) {
+    const before = matches.size;
+    for (const match of page.matches) matches.set(match.id, match);
+    if (!page.has_more || matches.size === before) break;
+    offset += page.matches.length;
+    page = await read(offset);
+  }
+  return { matches: [...matches.values()], has_more: false };
+}
+
+export function matchOptions(active: MatchSummary[] = [], recent: MatchSummary[] = []) {
+  if (!active.length) return recent;
+  if (!recent.length) return active;
+  const ids = new Set(active.map(match => match.id));
+  return active.concat(recent.filter(match => !ids.has(match.id)));
+}
 
 export type RecordRow = { model: string; category: string; games: number; wins: number; draws: number; losses: number };
 export function modelRecords(matches: MatchSummary[]): RecordRow[] {
