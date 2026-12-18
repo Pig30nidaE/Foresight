@@ -1,6 +1,6 @@
 import errno
 import logging
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -14,6 +14,7 @@ from slowapi.errors import RateLimitExceeded
 
 from app.core.config import settings
 from app.core.limiter import limiter
+from app.db.session import engine as db_engine
 from app.shared.services.lichess import LichessRateLimitedError
 from app.shared.services.incomplete_signup_cleanup import start_incomplete_signup_cleanup_task, stop_incomplete_signup_cleanup_task
 from app.api.routes import player, games, analysis, stats, engine, opening_tier, forum, game_analysis, profile
@@ -34,14 +35,16 @@ async def lifespan(_app: FastAPI):
     """Load local positions; Explorer collection requires an operator request or schedule."""
     count = await opening_db.load_opening_db()
     logger.info("[Startup] Opening DB 준비 완료 — %d개 ECO 코드", count)
-    _app.state.incomplete_signup_cleanup_task = await start_incomplete_signup_cleanup_task()
-    game_analysis.start_review_engines()
-    try:
-        async with opening_jobs.lifespan():
-            yield
-    finally:
-        game_analysis.stop_review_engines()
-        stop_incomplete_signup_cleanup_task(_app.state.incomplete_signup_cleanup_task)
+    async with AsyncExitStack() as resources:
+        if db_engine is not None:
+            resources.push_async_callback(db_engine.dispose)
+        task = await start_incomplete_signup_cleanup_task()
+        _app.state.incomplete_signup_cleanup_task = task
+        resources.push_async_callback(stop_incomplete_signup_cleanup_task, task)
+        game_analysis.start_review_engines()
+        resources.callback(game_analysis.stop_review_engines)
+        await resources.enter_async_context(opening_jobs.lifespan())
+        yield
 
 
 app = FastAPI(
