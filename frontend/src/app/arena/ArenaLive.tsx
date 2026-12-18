@@ -147,7 +147,7 @@ function Arena() {
   const href = useArenaHref();
   const search = useSearchParams();
   const matchId = search.get("match");
-  const activeMatches = useArenaMatches({ active: true });
+  const activeMatches = useArenaMatches({ active: "all" });
   const recentMatches = useArenaMatches({ limit: 30 });
   const openedLive = useRef(false);
   useEffect(() => {
