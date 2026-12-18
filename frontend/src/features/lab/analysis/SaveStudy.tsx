@@ -9,7 +9,7 @@ import { useSettings } from "@/shared/components/settings/SettingsContext";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
 import { exportPgn, pathToCursor, type Analysis } from "./game";
 import { saveMyStudy } from "./studies";
-import { Transfer } from "./Transfer";
+import { studySizeHint, Transfer } from "./Transfer";
 import Dialog from "./Dialog";
 import Glyph from "./Glyph";
 import styles from "./dialog.module.css";
@@ -20,7 +20,7 @@ export default function SaveStudy({ game, title, onClose }: { game: Analysis; ti
   const { status } = useSession();
   const ko = useSettings().language === "ko";
   const [name, setName] = useState(title.slice(0, 200));
-  const { pgn, annotations, variations } = useMemo(() => exportPgn(game), [game]);
+  const { pgn, annotations, variations, tooLarge } = useMemo(() => exportPgn(game), [game]);
   const update = useMutation({
     mutationFn: async () => {
       const token = await getBackendJwt();
@@ -34,7 +34,7 @@ export default function SaveStudy({ game, title, onClose }: { game: Analysis; ti
 
   function save(event: FormEvent) {
     event.preventDefault();
-    if (!name.trim() || pending || status !== "authenticated") return;
+    if (tooLarge || !name.trim() || pending || status !== "authenticated") return;
     update.mutate(undefined, { onSuccess: () => router.push("/mypage?tab=studies") });
   }
 
@@ -47,16 +47,17 @@ export default function SaveStudy({ game, title, onClose }: { game: Analysis; ti
         <span>{ko ? `변화도 ${variations}개 · 주석 ${annotations}개` : `Variations: ${variations} · Annotations: ${annotations}`}</span>
         <span>{ko ? "비공개" : "Private"}</span>
       </div>
+      {tooLarge && <p className={styles.error} role="alert">{studySizeHint(ko)}</p>}
       {update.isError && <p className={styles.error} role="alert">{stale
         ? ko ? "다른 곳에서 수정한 연구입니다. 현재 보드의 변경은 저장되지 않았습니다." : "This study changed elsewhere. Your board edits were not saved."
         : ko ? "저장하지 못했습니다. 로그인과 기보를 확인해 주세요." : "Save failed. Check your sign-in and notation."}</p>}
       <div className={styles.actions}>
-        <Transfer action="forum" game={game} title={name} className={styles.manuscript}>
+        <Transfer action="forum" game={game} title={name} disabled={tooLarge} className={styles.manuscript}>
           <Glyph name="pen" />{ko ? "원고 편집" : "Edit article"}
         </Transfer>
-        {status === "unauthenticated" ? <Transfer game={game} title={name} action="signin" className={styles.save}>
+        {status === "unauthenticated" ? <Transfer game={game} title={name} disabled={tooLarge} action="signin" className={styles.save}>
           {ko ? "로그인 후 저장" : "Sign in to save"}
-        </Transfer> : <button type="submit" disabled={!name.trim() || pending || status === "loading"} className={styles.save}>
+        </Transfer> : <button type="submit" disabled={tooLarge || !name.trim() || pending || status === "loading"} className={styles.save}>
           <Glyph name="check" />{pending ? (ko ? "저장 중…" : "Saving…") : (ko ? "저장" : "Save")}
         </button>}
       </div>

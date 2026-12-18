@@ -271,6 +271,8 @@ export function exportPgn({ line, headers }: Analysis) {
   const moves: string[] = [];
   let annotations = 0;
   let variations = 0;
+  let movesWritten = 0;
+  let deepestBranch = 0;
   function annotate(node: Position) {
     moves.push(...node.nags);
     annotations += node.nags.length;
@@ -282,9 +284,10 @@ export function exportPgn({ line, headers }: Analysis) {
       annotations++;
     }
   }
-  function write(parent: Position, branch = 0, first = true) {
+  function write(parent: Position, branch = 0, first = true, depth = 0) {
     const node = parent.next[branch];
     if (!node) return;
+    movesWritten++;
     const move = node.move!;
     moves.push(first || move.color === "w" ? moveLabel(move) : move.san);
     annotate(node);
@@ -292,13 +295,18 @@ export function exportPgn({ line, headers }: Analysis) {
       for (let i = 1; i < parent.next.length; i++) {
         variations++;
         moves.push("(");
-        write(parent, i);
+        deepestBranch = Math.max(deepestBranch, depth + 1);
+        write(parent, i, true, depth + 1);
         moves.push(")");
       }
     }
-    write(node, 0, !branch && parent.next.length > 1);
+    write(node, 0, !branch && parent.next.length > 1, depth);
   }
   annotate(line[0]);
   write(line[0]);
-  return { pgn: pgnText({ ...headers, ...setup(line[0].fen) }, moves), annotations, variations };
+  // Edited trees and escaped notes may exceed the import limits. Keep the
+  // downloadable PGN, but do not hand off a board the next screen cannot open.
+  const pgn = pgnText({ ...headers, ...setup(line[0].fen) }, moves);
+  const tooLarge = pgn.length > MAX_PGN || movesWritten > MAX_MOVES || deepestBranch > MAX_BRANCH_DEPTH;
+  return { pgn, annotations, variations, tooLarge };
 }

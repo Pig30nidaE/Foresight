@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Chess } from "chess.js";
-import { TRAP, exportPgn, follow, fromFen, fromPgn, pathToCursor, play, positionPgn, removeMove, threefold, updateNote } from "./game.ts";
+import { MAX_PGN, TRAP, exportPgn, follow, fromFen, fromPgn, pathToCursor, play, positionPgn, removeMove, threefold, updateNote } from "./game.ts";
 
 test("nested sidelines retain their notes, selection and original main line", () => {
   const main = fromPgn('1.e4 e5 (1...c5 $1 {Sicilian} 2.Nf3 (2.Nc3 Nc6)) 2.Nf3 *');
@@ -75,6 +75,19 @@ test("notes containing closing braces, NUL and the encoding marker survive save 
     const restored = fromPgn(exportPgn(game).pgn, game.ply, pathToCursor(game));
     assert.equal(restored.line[1].comment, note);
   }
+});
+
+test("the serialized study limit includes headers and escaped notes, without truncating downloads", () => {
+  const game = fromPgn("1.e4 *");
+  const overhead = exportPgn(updateNote(game, "a")).pgn.length - 1;
+  const note = "a".repeat(MAX_PGN - overhead);
+  const exact = exportPgn(updateNote(game, note));
+  assert.equal(exact.tooLarge, false);
+  assert.equal(fromPgn(exact.pgn).line[1].comment, note);
+  const oversized = exportPgn(updateNote(game, note.slice(1) + "}"));
+  assert.equal(oversized.tooLarge, true);
+  assert.match(oversized.pgn, /\\u007d/);
+  assert.throws(() => fromPgn(oversized.pgn));
 });
 
 test("a saved variation path cannot extend past the end of the game", () => {

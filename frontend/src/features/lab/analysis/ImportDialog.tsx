@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useSettings } from "@/shared/components/settings/SettingsContext";
-import { transferStorageError } from "@/shared/lib/accountStorage";
 import PositionThumbnail from "@/shared/components/ui/PositionThumbnail";
 import { getForumPosts } from "@/features/community/api";
 import { exportPgn, fromFen, fromPgn, type Analysis } from "./game";
 import { usePgnInput } from "./usePgnInput";
+import { studyTransferError } from "./Transfer";
 import Dialog from "./Dialog";
 import Glyph from "./Glyph";
 import styles from "./dialog.module.css";
@@ -34,7 +34,7 @@ export default function ImportDialog({ game, onChange, onClose }: {
   const [tab, setTab] = useState<Source>("PGN");
   const { pgn, editPgn, chooseFile, reading, fileError } = usePgnInput(() => exportPgn(game).pgn, ko);
   const [fen, setFen] = useState(game.line[game.ply].fen);
-  const [openError, setOpenError] = useState("");
+  const [openError, setOpenError] = useState<{ source: Analysis | null; message: string }>();
   const [input, setInput] = useState("");
   const [q, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
@@ -69,7 +69,7 @@ export default function ImportDialog({ game, onChange, onClose }: {
     try {
       onChange(next);
     } catch (error) {
-      setOpenError(transferStorageError(error, ko));
+      setOpenError({ source: parsed, message: studyTransferError(error, ko) });
     }
   }
 
@@ -111,7 +111,7 @@ export default function ImportDialog({ game, onChange, onClose }: {
       : isPgn && fileError ? <p role="alert" className={styles.error}>{fileError}</p>
       : parsed ? <p className={styles.detail} role="status">{preview(parsed, ko, tab)}</p>
       : (!community || (!waiting && post)) && <p className={styles.error} role="alert">{ko ? "유효한 기보 또는 국면을 입력하세요." : "Enter a valid game or position."}</p>}
-    {openError && <p className={styles.error} role="alert">{openError}</p>}
+    {openError && openError.source === parsed && <p className={styles.error} role="alert">{openError.message}</p>}
     <div className={styles.actions}>
       <button type="button" onClick={onClose} title={cancel} aria-label={cancel}><Glyph name="cancel" /></button>
       <button type="button" className={styles.text} onClick={() => open(fromFen())}>{ko ? "새 기보" : "New game"}</button>
