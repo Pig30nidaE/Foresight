@@ -206,7 +206,7 @@ function Arena() {
   }, []);
 
   useEffect(() => {
-    if (!matchId || showSetup) void refreshConfig();
+    if (!matchId || showSetup) void refreshConfig({ cancelRefetch: false });
   }, [matchId, showSetup, refreshConfig]);
   useEffect(() => {
     if (!matchId) return;

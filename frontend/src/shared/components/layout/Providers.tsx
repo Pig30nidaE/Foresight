@@ -2,6 +2,7 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SessionProvider, useSession } from "next-auth/react";
+import { useSelectedLayoutSegment } from "next/navigation";
 import { useLayoutEffect, useRef, useState } from "react";
 import { SettingsProvider } from "../settings/SettingsContext";
 import { setApiRuntimeBaseUrl } from "@/shared/lib/api";
@@ -30,6 +31,8 @@ export default function Providers({
 
 function AccountScope({ children }: { children: React.ReactNode }) {
   const { data, status } = useSession();
+  const segment = useSelectedLayoutSegment();
+  const publicSite = segment === "arena" || segment === "docs";
   const userKey = status === "authenticated" ? sessionUserKey(data) : null;
   const previous = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -38,14 +41,16 @@ function AccountScope({ children }: { children: React.ReactNode }) {
     previous.current = userKey;
   }, [userKey]);
 
-  // Account switches can arrive from another tab, without our local sign-out handler.
+  // Keep the account cache and its queue together across local site navigation.
+  // Public queries and live streams must not restart when the session resolves.
   return (
     <SettingsProvider>
       <Queries key={userKey ?? "guest"}>
         <WithdrawalBoundary>
-          <AnalysisQueueProvider userKey={userKey}>{children}</AnalysisQueueProvider>
+          <AnalysisQueueProvider userKey={userKey}>{publicSite ? null : children}</AnalysisQueueProvider>
         </WithdrawalBoundary>
       </Queries>
+      {publicSite && <Queries>{children}</Queries>}
     </SettingsProvider>
   );
 }
