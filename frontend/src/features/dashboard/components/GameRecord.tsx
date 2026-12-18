@@ -75,14 +75,20 @@ export default function GameRecord({ row, username, accuracy, reviewed, focused 
   const lengthKey = moves && (moves < 15 ? "utils.veryShort" : moves < 25 ? "utils.short" : moves < 40 ? "utils.mid" : moves < 60 ? "utils.long" : "utils.veryLong");
 
   function review() {
-    const href = buildGameAnalysisHref({ gameId: id, platform, username, timeClass: control, depth: stockfishDepth, autoStart: true });
+    const playedAt = date?.getTime();
+    const href = buildGameAnalysisHref({ gameId: id, platform, username, timeClass: control, playedAt, depth: stockfishDepth, autoStart: true });
     if (status !== "authenticated") {
       void signIn(undefined, { redirectTo: href });
       return;
     }
     if (pgn && (!item || item.status === "error")) {
-      queue.enqueue(platform, id, pgn, stockfishDepth, gameName, dashboardHref(platform, username, control), game.review_proof);
+      queue.enqueue(platform, id, pgn, stockfishDepth, gameName, dashboardHref(platform, username, control, id, playedAt), game.review_proof);
     }
+    const records = new URL(window.location.href);
+    records.searchParams.set("focusGameId", id);
+    if (playedAt !== undefined) records.searchParams.set("playedAt", String(playedAt));
+    else records.searchParams.delete("playedAt");
+    window.history.replaceState(null, "", records);
     router.push(href);
   }
 

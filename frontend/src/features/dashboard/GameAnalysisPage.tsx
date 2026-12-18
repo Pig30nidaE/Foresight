@@ -6,9 +6,11 @@ import { Suspense, useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { signIn, useSession } from "next-auth/react";
 
-import { getRecentGamesList } from "@/features/dashboard/api";
+import { gameLookup } from "./api";
+import { parsePlayedAt } from "@/shared/lib/gameAnalysisHref";
 import GameAnalysisPanel from "@/features/dashboard/components/GameAnalysisPanel";
 import { useAnalysisQueue } from "./contexts/AnalysisQueueContext";
+import { dashboardHref as recordsHref } from "./records";
 import { sessionUserKey } from "@/shared/lib/sessionUserKey";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
 import { getMyAnalyzedGame } from "@/features/user-profile/api";
@@ -72,16 +74,13 @@ function GameAnalysisPageContent({ saved }: { saved?: SavedAnalyzedGameDetail })
   const autoStart = !!saved || params.get("autostart") === "1";
   const reviewKey = JSON.stringify([platform, gameId, depth]);
   const autoStarted = useRef<string | null>(null);
-  const dashboardHref = username
-    ? `/dashboard?platform=${encodeURIComponent(platform)}&username=${encodeURIComponent(username)}&timeClass=${encodeURIComponent(timeClass)}`
-    : "/dashboard";
+  const playedAt = parsePlayedAt(search.get("playedAt"));
+  const dashboardHref = username ? recordsHref(platform, username, timeClass, gameId, playedAt) : "/dashboard";
 
   const returnHref = saved ? "/mypage?tab=games" : dashboardHref;
   const existingReview = queue.getItem(platform, gameId, depth, saved?.pgn);
   const { data: recentGame, isLoading, isError, refetch } = useQuery({
-    queryKey: ["game-analysis-page", platform, username, timeClass, gameId],
-    queryFn: async () => (await getRecentGamesList(platform, username, timeClass, 180))
-      .find(game => game.game_id === gameId) ?? null,
+    ...gameLookup(platform, username, timeClass, gameId, playedAt),
     retry: false,
     enabled: Boolean(!saved && username && gameId && !existingReview),
     staleTime: 5 * 60 * 1000,

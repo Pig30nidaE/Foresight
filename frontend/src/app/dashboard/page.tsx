@@ -6,6 +6,7 @@ import dynamic from "next/dynamic";
 import axios from "axios";
 import { ChevronDown } from "lucide-react";
 import { useTranslation } from "@/shared/lib/i18n";
+import { parsePlayedAt } from "@/shared/lib/gameAnalysisHref";
 import type { Platform } from "@/shared/types";
 import GameHistorySection from "@/features/dashboard/components/GameHistorySection";
 import RecordHeader from "@/features/dashboard/components/RecordHeader";
@@ -22,34 +23,36 @@ interface PlayerProps {
   platform: Platform;
   control: TimeFilter;
   focusId: string | null;
+  playedAt?: number;
 }
 
-function Ledger({ username, platform, control, focusId }: PlayerProps) {
+function Ledger({ username, platform, control, focusId, playedAt }: PlayerProps) {
   const { t, language } = useTranslation();
   const en = language === "en";
-  const { profile, history, rows, focusIndex, finding, refresh } = usePlayerRecords(platform, username, control, focusId);
+  const { profile, history, rows, focusIndex, finding, pinned, target, refresh } = usePlayerRecords(platform, username, control, focusId, playedAt);
   const [details, setDetails] = useState(false);
   const stats = useMemo(() => summary(rows), [rows]);
-  const busy = profile.isFetching || history.isFetching;
-  const error = profile.error ?? history.error;
+  const busy = profile.isFetching || history.isFetching || !!target?.isFetching;
+  const failed = profile.error ? profile : history.error ? history : target;
+  const error = failed?.error;
   const status = axios.isAxiosError(error) ? error.response?.status : null;
-  const cooldown = useProviderCooldown(error, profile.error ? profile.errorUpdatedAt : history.errorUpdatedAt);
+  const cooldown = useProviderCooldown(error, failed?.errorUpdatedAt ?? 0);
   const message = status === 404 ? t("dh.userNotFound") : cooldown ?? t("gh.error");
   return <div className={styles.records}>
     <RecordHeader platform={platform} username={username} profile={profile.data} control={control}
       busy={busy} limited={!!cooldown} updatedAt={error ? 0 : history.dataUpdatedAt} refresh={refresh} />
     {error && <div className={styles.notice} role="alert">
       {message}
-      {status !== 404 && <button disabled={busy || !!cooldown} onClick={() => history.isFetchNextPageError ? void history.fetchNextPage() : void refresh()}>
+      {status !== 404 && <button disabled={busy || !!cooldown} onClick={() => target?.error ? void target.refetch() : history.isFetchNextPageError ? void history.fetchNextPage() : void refresh()}>
         {t("gh.retry")}
       </button>}
     </div>}
     {!error && (!history.data || finding) && <p className={styles.notice} role="status">{t("dh.loading")}</p>}
-    {focusId && focusIndex < 0 && history.data && !finding && !error && <p className={styles.notice} role="status">{t("ga.page.gameNotFound")}</p>}
+    {focusId && focusIndex < 0 && !pinned && history.data && !finding && !error && <p className={styles.notice} role="status">{t("ga.page.gameNotFound")}</p>}
     {profile.data && history.data && !finding && <>
       <div className={styles.ledger}>
         <RecordStatistics profile={profile.data} control={control} rows={rows} stats={stats} updatedAt={history.dataUpdatedAt} />
-        <GameHistorySection key={focusIndex >= 0 ? focusId : null} profile={profile.data} control={control} rows={rows} stats={stats}
+        <GameHistorySection key={focusIndex >= 0 ? focusId : null} pinned={pinned} profile={profile.data} control={control} rows={rows} stats={stats}
           focusIndex={focusIndex} hasMore={history.hasNextPage && !cooldown} loadingMore={busy}
           loadMore={async () => (await history.fetchNextPage()).isSuccess} />
       </div>
@@ -75,7 +78,7 @@ function DashboardContent() {
     <PlayerSearch showTimeClass showBookmarks />
   </section>;
   return <Ledger key={`${platform}/${username}/${control}`} username={username} platform={platform} control={control}
-    focusId={params.get("focusGameId")} />;
+    focusId={params.get("focusGameId")} playedAt={parsePlayedAt(params.get("playedAt"))} />;
 }
 
 export default function DashboardPage() {

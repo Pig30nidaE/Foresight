@@ -21,12 +21,13 @@ interface HistoryProps {
   rows: RecordRow[];
   stats: RecordSummary;
   focusIndex: number;
+  pinned?: RecordRow;
   hasMore: boolean;
   loadingMore: boolean;
   loadMore: () => Promise<boolean>;
 }
 
-export default function GameHistorySection({ profile, control, rows, stats, focusIndex, hasMore, loadingMore, loadMore }: HistoryProps) {
+export default function GameHistorySection({ profile, control, rows, stats, focusIndex, pinned, hasMore, loadingMore, loadMore }: HistoryProps) {
   const { t, language } = useTranslation();
   const en = language === "en";
   const { username, platform } = profile;
@@ -63,6 +64,12 @@ export default function GameHistorySection({ profile, control, rows, stats, focu
   const coverage = en ? `Accuracy available for ${measured} of ${recent.length} games` : `${recent.length}경기 중 ${measured}경기 정확도 제공`;
   const rate = winRate(total);
 
+  function record(row: RecordRow) {
+    const { game } = row;
+    return <GameRecord key={game.game_id} row={row} focused={pinned === row || rows[focusIndex] === row} username={username}
+      accuracy={accuracyFor(row)} reviewed={!!(reviewed?.has(game.game_id) || queue.getItem(platform, game.game_id, stockfishDepth, game.pgn)?.result)} />;
+  }
+
   function goToPage(index: number) {
     setPage(index);
     heading.current?.scrollIntoView({ block: "nearest" });
@@ -95,6 +102,7 @@ export default function GameHistorySection({ profile, control, rows, stats, focu
         })}</ol>
       </div>
     </div>
+    {pinned && <ol>{record(pinned)}</ol>}
     <div ref={heading} className={styles.listHeader}>
       <h2>{en ? "Game history" : "대국 기록"}</h2>
       <div>
@@ -116,11 +124,7 @@ export default function GameHistorySection({ profile, control, rows, stats, focu
       </div>
     </div>
     {visible.length ? <ol>
-      {visible.map((row) => {
-        const { game } = row;
-        return <GameRecord key={game.game_id} row={row} focused={rows[focusIndex] === row} username={username}
-          accuracy={accuracyFor(row)} reviewed={!!(reviewed?.has(game.game_id) || queue.getItem(platform, game.game_id, stockfishDepth, game.pgn)?.result)} />;
-      })}
+      {visible.map(record)}
     </ol> : <p role="status" className={styles.emptyRow}>{empty}</p>}
     {(pageCount > 1 || hasMore) && <nav className={styles.pagination} aria-label={en ? "Game pages" : "대국 페이지"}>
       <span>{t("dh.gamesLoaded").replace("{n}", String(filtered.length))}</span>

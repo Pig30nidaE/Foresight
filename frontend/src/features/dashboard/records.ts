@@ -11,9 +11,11 @@ export function isTimeClass(value?: string | null): value is TimeClass {
   return controls.some((control) => control === value);
 }
 
-export function dashboardHref(platform: Platform, username: string, control: TimeFilter = "all") {
+export function dashboardHref(platform: Platform, username: string, control: TimeFilter = "all", focusGameId?: string, playedAt?: number) {
   const params = new URLSearchParams({ platform, username });
   if (control !== "all") params.set("timeClass", control);
+  if (focusGameId) params.set("focusGameId", focusGameId);
+  if (playedAt !== undefined && Number.isSafeInteger(playedAt)) params.set("playedAt", String(playedAt));
   return `/dashboard?${params}`;
 }
 

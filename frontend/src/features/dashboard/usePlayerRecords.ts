@@ -9,7 +9,7 @@ import type { SavedAnalyzedGameItem } from "@/features/user-profile/types";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
 import { useTranslation } from "@/shared/lib/i18n";
 import type { Platform } from "@/shared/types";
-import { getPlayerProfile, getRecentGamesList } from "./api";
+import { gameLookup, getPlayerProfile, getRecentGamesList } from "./api";
 import { sessionUserKey } from "@/shared/lib/sessionUserKey";
 import { gameRows, type TimeFilter } from "./records";
 import type { GameSummaryItem } from "./types";
@@ -35,7 +35,7 @@ export function useProviderCooldown(error: unknown, updatedAt: number) {
   return language === "en" ? `Too many requests. Try again after ${time}.` : `요청이 많습니다. ${time} 이후 다시 시도해 주세요.`;
 }
 
-export function usePlayerRecords(platform: Platform, username: string, control: TimeFilter, focusId: string | null) {
+export function usePlayerRecords(platform: Platform, username: string, control: TimeFilter, focusId: string | null, playedAt?: number) {
   const client = useQueryClient();
   const name = username.toLowerCase();
   const profile = useQuery({
@@ -51,10 +51,10 @@ export function usePlayerRecords(platform: Platform, username: string, control: 
     queryKey: key,
     enabled: !!profile.data,
     initialPageParam: undefined as number | undefined,
-    queryFn: ({ pageParam }) => {
+    queryFn: ({ pageParam, signal }) => {
       const refresh = force.current;
       force.current = false;
-      return getRecentGamesList(platform, canonical, control, batch, undefined, pageParam, refresh);
+      return getRecentGamesList(platform, canonical, control, batch, { untilMs: pageParam, refresh, signal });
     },
     getNextPageParam: (games) => {
       const last = games.at(-1)?.played_at;
@@ -68,10 +68,21 @@ export function usePlayerRecords(platform: Platform, username: string, control: 
   }, [canonical, history.data]);
   const focusIndex = focusId ? rows.findIndex(({ game }) => game.game_id === focusId) : -1;
   const { fetchNextPage, hasNextPage, isFetching, isError } = history;
-  const finding = !!focusId && focusIndex === -1 && hasNextPage && !isError && rows.length < 180;
+  const missing = !!focusId && focusIndex === -1 && !!history.data && !isError;
+  const searchNext = missing && playedAt === undefined && hasNextPage && rows.length === batch;
   useEffect(() => {
-    if (finding && !isFetching) void fetchNextPage({ cancelRefetch: false });
-  }, [finding, isFetching, fetchNextPage]);
+    if (searchNext && !isFetching) void fetchNextPage({ cancelRefetch: false });
+  }, [searchNext, isFetching, fetchNextPage]);
+
+  // A single historical game must not affect recent ratings or the pagination cursor.
+  const lookup = missing && playedAt !== undefined;
+  const target = useQuery({
+    ...options,
+    ...gameLookup(platform, canonical, control, focusId ?? "", playedAt),
+    enabled: lookup,
+  });
+  const pinned = lookup && target.data ? gameRows([target.data], canonical)[0] : undefined;
+  const finding = searchNext || (lookup && target.isPending);
 
   async function refresh() {
     if (profile.isFetching || history.isFetching) return;
@@ -90,7 +101,7 @@ export function usePlayerRecords(platform: Platform, username: string, control: 
     await reload;
   }
 
-  return { profile, history, rows, focusIndex, finding, refresh };
+  return { profile, history, rows, focusIndex, finding, pinned, target: lookup ? target : undefined, refresh };
 }
 
 export function useReviewedGames(platform: Platform, username: string) {

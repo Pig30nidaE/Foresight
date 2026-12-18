@@ -15,11 +15,17 @@ function parseTimeClass(value: string | null | undefined): TimeClass {
   return DEFAULT_TIME_CLASS;
 }
 
+export function parsePlayedAt(value: string | null) {
+  if (!value || !/^\d{1,13}$/.test(value)) return undefined;
+  return Number(value);
+}
+
 export interface BuildGameAnalysisHrefOptions {
   gameId: string;
   platform?: Platform;
   username?: string;
   timeClass?: TimeClass;
+  playedAt?: number;
   autoStart?: boolean;
   depth?: number;
 }
@@ -29,6 +35,7 @@ export function buildGameAnalysisHref({
   platform,
   username,
   timeClass,
+  playedAt,
   autoStart,
   depth,
 }: BuildGameAnalysisHrefOptions): string {
@@ -37,6 +44,7 @@ export function buildGameAnalysisHref({
   if (platform) params.set("platform", platform);
   if (username) params.set("username", username);
   if (timeClass) params.set("timeClass", timeClass);
+  if (playedAt !== undefined && Number.isSafeInteger(playedAt)) params.set("playedAt", String(playedAt));
   if (autoStart) params.set("autostart", "1");
   if (depth !== undefined && [12, 18, 24].includes(depth)) params.set("depth", String(depth));
   return `/game-analysis?${params.toString()}`;
@@ -46,6 +54,7 @@ export function buildGameAnalysisHrefFromDashboard(
   dashboardHref: string | null | undefined,
   gameId: string,
   depth?: number,
+  playedAt?: string | null,
 ): string {
   if (!dashboardHref) return buildGameAnalysisHref({ gameId, depth });
 
@@ -56,6 +65,7 @@ export function buildGameAnalysisHrefFromDashboard(
       platform: parsePlatform(parsed.searchParams.get("platform")),
       username: parsed.searchParams.get("username") ?? undefined,
       timeClass: parseTimeClass(parsed.searchParams.get("timeClass")),
+      playedAt: playedAt ? Date.parse(playedAt) : parsePlayedAt(parsed.searchParams.get("playedAt")),
       depth,
     });
   } catch {

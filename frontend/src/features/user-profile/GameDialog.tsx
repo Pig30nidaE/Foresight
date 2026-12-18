@@ -75,7 +75,7 @@ export default function GameDialog({ userId, game, onClose, onDeleted }: {
     },
   });
   const href = game.has_pgn ? `/game-analysis?saved=${encodeURIComponent(game.id)}`
-    : buildGameAnalysisHrefFromDashboard(game.dashboard_href, game.game_id, game.depth);
+    : buildGameAnalysisHrefFromDashboard(game.dashboard_href, game.game_id, game.depth, game.played_at);
   const opponentColor = game.color === "white" ? "black" : game.color === "black" ? "white" : null;
   return (
     <ProfileDialog title={game.opponent ?? game.label} width={432} onClose={onClose}>
