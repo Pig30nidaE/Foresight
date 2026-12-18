@@ -1,3 +1,6 @@
+import asyncio
+import weakref
+
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
@@ -13,6 +16,96 @@ def app():
     app = FastAPI()
     app.include_router(stats_router, prefix="/api/v1/stats")
     return app
+
+
+@pytest.mark.asyncio
+async def test_concurrent_tactical_requests_share_only_the_matching_analysis(app, monkeypatch):
+    calls = []
+    ready = asyncio.Event()
+    release = asyncio.Event()
+
+    async def load(platform, username, tc, limit, since, until):
+        calls.append(until)
+        if until is None:
+            ready.set()
+            await release.wait()
+        return []
+
+    monkeypatch.setattr(stats_route, "load_games", load)
+    monkeypatch.setattr(stats_route, "tactical_job_store", TacticalJobStore())
+    path = "/api/v1/stats/tactical-patterns/lichess/test"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        primary = asyncio.create_task(client.get(path))
+        await asyncio.wait_for(ready.wait(), 2)
+        duplicate = asyncio.create_task(client.get(path))
+        try:
+            distinct = await asyncio.wait_for(client.get(path, params={"until_ms": 0}), 2)
+            assert distinct.status_code == 200
+            assert (await client.get(f"{path}/progress")).json()["status"] == "running"
+        finally:
+            release.set()
+        first, second = await asyncio.wait_for(asyncio.gather(primary, duplicate), 2)
+        assert first.status_code == second.status_code == 200
+        assert first.json() == second.json()
+        assert calls == [None, 0]
+        assert (await client.get(f"{path}/progress")).json()["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_tactical_request_can_restart_immediately(app, monkeypatch):
+    ready = asyncio.Event()
+
+    async def load(*args):
+        if not ready.is_set():
+            ready.set()
+            await asyncio.Event().wait()
+        return []
+
+    monkeypatch.setattr(stats_route, "load_games", load)
+    monkeypatch.setattr(stats_route, "tactical_job_store", TacticalJobStore())
+    path = "/api/v1/stats/tactical-patterns/lichess/test"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        primary = asyncio.create_task(client.get(path))
+        await asyncio.wait_for(ready.wait(), 2)
+        primary.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await primary
+        failed = (await client.get(f"{path}/progress")).json()
+        assert failed["status"] == "failed"
+        assert (await asyncio.wait_for(client.get(path), 2)).status_code == 200
+        retry = (await client.get(f"{path}/progress")).json()
+        assert retry["status"] == "completed" and retry["job_id"] != failed["job_id"]
+
+
+def test_timed_out_worker_cannot_overwrite_its_replacement():
+    store = TacticalJobStore()
+    first = store.create_job("a", "user", "lichess", "blitz", 100)
+    store.fail_job(first, "timeout")
+    retry = store.create_job("a", "user", "lichess", "blitz", 100)
+    first.advance(90, "analyzing", "late", 90, 100)
+    store.complete_job(first, {"stale": True}, 100)
+    assert first.status == "failed" and first.error == "timeout"
+    assert store.active("a") is retry
+    store.complete_job(retry, {"ok": True}, 50)
+    assert store.last_progress("a")["total_games"] == 50
+
+
+def test_bounded_progress_history_releases_results_but_not_active_requests():
+    class Result:
+        pass
+
+    store = TacticalJobStore(history_size=2)
+    running = store.create_job("running", "user", "lichess", "blitz", 100)
+    refs = weakref.WeakSet()
+    for key in ["a", "b", "c", "b"]:
+        result = Result()
+        refs.add(result)
+        store.complete_job(store.create_job(key, key, "lichess", "blitz", 100), result, 100)
+    del result
+    assert not refs
+    assert store.active("running") is running
+    assert store.last_progress("a") is None
+    assert store.last_progress("b")["status"] == store.last_progress("c")["status"] == "completed"
 
 
 @pytest.mark.anyio
