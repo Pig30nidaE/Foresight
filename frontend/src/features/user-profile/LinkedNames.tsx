@@ -27,11 +27,11 @@ function Registration({ profile, platform, onClose }: { profile: MeProfile; plat
   return (
     <form onSubmit={(e) => {
       e.preventDefault();
-      save.mutate({ [field]: username.trim() }, { onSuccess: onClose });
+      if (!save.isPending) save.mutate({ [field]: username.trim() }, { onSuccess: onClose });
     }}>
       <label className="font-bold" htmlFor="chess-username">{name} {ko ? "사용자명" : "username"}</label>
       <input id="chess-username" className={`${ui.field} mt-2`} autoCapitalize="none" autoComplete="off" spellCheck={false} required
-        value={username} pattern={pattern} maxLength={max} title={rule} aria-describedby="username-rule"
+        value={username} disabled={save.isPending} pattern={pattern} maxLength={max} title={rule} aria-describedby="username-rule"
         onChange={(event) => setUsername(event.target.value.trim())} />
       <p id="username-rule" className="mt-2 text-xs text-chess-muted">{rule} · A–Z, a–z, 0–9, _, -</p>
       <p className="my-4 text-sm text-chess-muted">{ko ? "공개 대국에서 내 수를 구분하는 분석용 이름입니다. 계정 소유권을 인증하거나 로그인 정보를 연결하지 않습니다." : "This name identifies your moves in public games for analysis. It doesn’t verify ownership or connect your sign-in credentials."}</p>
