@@ -268,9 +268,9 @@ def test_reconnect_is_read_only_and_restart_never_replays_paid_turn(monkeypatch)
                     ])
                     await conn.execute(store.events.insert(), [
                         {"match_id": ids[2], "seq": 1, "type": "finished", "ply": 0,
-                         "data": {"result": "1-0", "secret": "not public"}},
+                         "data": {"result": "1-0", "reason": "superseded", "secret": "not public"}},
                         {"match_id": ids[2], "seq": 2, "type": "finished", "ply": 0,
-                         "data": {"result": "0-1", "secret": "not public"}},
+                         "data": {"result": "0-1", "reason": "checkmate", "secret": "not public"}},
                     ])
                 first = (await client.get("/matches?limit=2")).json()
                 second = (await client.get("/matches?limit=2&offset=2")).json()
@@ -280,7 +280,7 @@ def test_reconnect_is_read_only_and_restart_never_replays_paid_turn(monkeypatch)
                 completed = first["matches"][1]
                 assert completed == {
                     "id": str(ids[2]), "white": "white-model", "black": "black-model",
-                    "status": "completed", "created_at": timestamp.isoformat(), "result": "0-1",
+                    "status": "completed", "created_at": timestamp.isoformat(), "result": "0-1", "reason": "checkmate",
                     "mode": "paired", "time_control": time_control,
                 }
                 assert all(m["result"] is None for m in first["matches"][:1] + second["matches"])
