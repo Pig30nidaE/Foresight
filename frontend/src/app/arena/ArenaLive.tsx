@@ -212,6 +212,8 @@ function Arena() {
     if (!matchId) return;
     const controller = new AbortController();
     let source: EventSource | undefined;
+    let reconnect: number | undefined;
+    let failures = 0;
     let frame = 0;
     let cursor = 0;
     let ended = false;
@@ -229,13 +231,24 @@ function Arena() {
       if (!matchId || document.hidden || ended || source) return;
       const stream = new EventSource(matchStreamUrl(matchId, cursor));
       source = stream;
-      stream.onopen = () => { if (source === stream) setConnectionState(null); };
+      stream.onopen = () => {
+        if (source !== stream) return;
+        failures = 0;
+        setConnectionState(null);
+      };
       stream.onerror = () => {
         if (source !== stream) return;
-        const status = stream.readyState === EventSource.CLOSED
-          ? "실시간 연결이 종료됐습니다. 다시 불러와 주세요."
-          : "연결이 끊겼습니다. 자동으로 다시 연결합니다.";
-        setConnectionState({ id: matchId, status });
+        // Network interruptions reconnect natively. A failed HTTP handshake
+        // leaves a CLOSED source instead; resume from our committed cursor.
+        if (stream.readyState === EventSource.CLOSED) {
+          source = undefined;
+          if (failures >= 2) {
+            setConnectionState({ id: matchId, status: "실시간 연결이 종료됐습니다. 다시 불러와 주세요." });
+            return;
+          }
+          reconnect = window.setTimeout(connect, 3_000 * ++failures);
+        }
+        setConnectionState({ id: matchId, status: "연결이 끊겼습니다. 자동으로 다시 연결합니다." });
       };
       stream.onmessage = (message) => {
         if (source !== stream) return;
@@ -265,6 +278,7 @@ function Arena() {
       }
       // The server keeps the replay log. Commit the current frame before
       // sleeping so the next stream can resume strictly after our cursor.
+      window.clearTimeout(reconnect);
       source?.close();
       source = undefined;
       cancelAnimationFrame(frame);
@@ -283,7 +297,7 @@ function Arena() {
         ? receive({ ...data, events: [], played, buffer: [], moving: null, motion: null }, events, true)
         : { ...data, events, played, buffer: [], moving: null,
           motion: !data.opening_draw?.line && data.status === "running" && !played.length ? "intro" : null });
-      if (events.at(-1)?.type === "finished") return;
+      if (events.at(-1)?.type === "finished" || !["running", "queued"].includes(data.status)) return;
       cursor = events.at(-1)?.seq ?? 0;
       document.addEventListener("visibilitychange", visibilityChanged);
       connect();
@@ -293,6 +307,7 @@ function Arena() {
     return () => {
       controller.abort();
       document.removeEventListener("visibilitychange", visibilityChanged);
+      window.clearTimeout(reconnect);
       source?.close();
       source = undefined;
       cancelAnimationFrame(frame);
@@ -361,7 +376,7 @@ function Arena() {
   const replay = useMemo(() => startFen && openingMoves && played
     ? replayGame(startFen, openingMoves, played, openingLabels, draw, openingPly) : null,
     [startFen, openingMoves, played, openingLabels, draw, openingPly]);
-  const runningClock = turnActive && selected === null && !!game?.settings?.time_control;
+  const runningClock = turnActive && !connection && selected === null && !!game?.settings?.time_control;
   useEffect(() => {
     if (!runningClock) return;
     let timer: number | undefined;
@@ -472,8 +487,8 @@ function Arena() {
   const currentStatus = turn || openingPly ? "running" : activeMatches.data?.matches.find(item => item.id === game?.id)?.status ?? game?.status;
   const waiting = !finished && currentStatus === "queued";
   const boardStatus = finished?.data.reason === "resignation" ? `${finished.data.resigned_color === "white" ? "백" : "흑"} 항복 · GG` :
-    finished ? translated(finished.data.reason) : waiting ? "대기 중" : connection ||
-      (draw?.line && !turn && !played?.length ? `오프닝 자동 진행 · ${openingPly}/${openingLength}` : "");
+    finished ? translated(finished.data.reason) : connection || (waiting ? "대기 중" :
+      draw?.line && !turn && !played?.length ? `오프닝 자동 진행 · ${openingPly}/${openingLength}` : "");
   const rawStopDetails = finished?.data.reason === "provider_refusal" ? finished.data.stop_details : null;
   const stopDetails = rawStopDetails && typeof rawStopDetails === "object"
     ? rawStopDetails as { category?: unknown; explanation?: unknown } : null;
