@@ -2,8 +2,10 @@ from typing import Annotated
 from uuid import UUID
 import logging
 
+from anyio import CapacityLimiter
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import (
     get_current_admin,
@@ -13,6 +15,8 @@ from app.api.deps import (
     get_token_payload,
 )
 from app.features.profile.services import profile_service
+from app.features.community.domain.board_recognition import RecognitionUnavailable, recognize_board_from_image
+from app.shared.image_validation import read_upload_bytes_with_limit
 from app.features.community.services import forum_service
 from app.features.community.services import forum_read_service, saved_articles
 from app.core.limiter import limiter
@@ -539,6 +543,10 @@ async def upload_forum_image(
     )
 
 
+# Avoid duplicate cold loads and concurrent full-resolution decodes in one worker.
+_recognition_slot = CapacityLimiter(1)
+
+
 @router.post("/recognize-board")
 @limiter.limit("5/minute")
 async def recognize_board(
@@ -547,27 +555,17 @@ async def recognize_board(
     me: User = Depends(get_current_user_completed),
 ):
     """Upload a chess board image and get the FEN position back."""
-    import asyncio
-
-    from app.features.community.domain.board_recognition import is_recognition_available, recognize_board_from_image
-    from app.shared.image_validation import read_upload_bytes_with_limit
-
-    _ = (request, me)
-
     try:
-        if not is_recognition_available():
-            raise HTTPException(status_code=503, detail="Board recognition is unavailable")
-        data = await read_upload_bytes_with_limit(file, max_bytes=10 * 1024 * 1024)
-    finally:
-        await file.close()
-
-    try:
-        return await asyncio.to_thread(recognize_board_from_image, data)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception("Board recognition failed")
+        async with _recognition_slot:
+            data = await read_upload_bytes_with_limit(file, max_bytes=10 * 1024 * 1024)
+            return await run_in_threadpool(recognize_board_from_image, data)
+    except RecognitionUnavailable as exc:
+        logger.exception("Board recognition unavailable")
+        raise HTTPException(status_code=503, detail="Board recognition is unavailable") from exc
+    except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Board recognition failed. Please upload a clearer board image.",
         ) from exc
+    finally:
+        await file.close()

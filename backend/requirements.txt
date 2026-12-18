@@ -18,7 +18,7 @@ pydantic_core==2.18.1
 Pillow==13.0.0
 psycopg2-binary==2.9.10
 python-chess==1.2.0
-chessimg2pos>=0.1.6
+chessimg2pos==0.2.1
 python-dotenv==1.2.2
 PyJWT[crypto]==2.15.1
 python-multipart>=0.0.22
