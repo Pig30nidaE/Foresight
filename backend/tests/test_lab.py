@@ -155,6 +155,22 @@ def test_opening_search_supports_named_variations_and_equivalent_move_orders():
     assert search_openings('e2e4 c7c5 g1f3', 0, 4) == san
 
 
+def test_compact_uci_does_not_treat_the_next_b_file_move_as_promotion():
+    expected = search_openings('1. e4 b6', 0, 10)
+    assert expected['items'][0]['pgn'] == '1. e4 b6'
+    assert search_openings('e2e4b7b6', 0, 10) == search_openings('e2e4 b7b6', 0, 10) == expected
+    assert search_openings('e2e4b7b4', 0, 10) == {'items': [], 'total': 0}
+
+
+def test_short_opening_pages_preserve_exact_prefix_and_substring_order():
+    first = search_openings('e4', 0, 40)
+    second = search_openings('e4', 40, 40)
+    assert first['total'] == second['total'] > 80
+    assert first['items'][0]['pgn'] == '1. e4'
+    assert first['items'] + second['items'] == search_openings('e4', 0, 80)['items']
+    assert search_openings('e4', first['total'], 40) == {'items': [], 'total': first['total']}
+
+
 @pytest.mark.skipif(shutil.which(STOCKFISH_PATH) is None, reason='Stockfish not installed')
 def test_multipv_is_legal_scored_from_white_and_reusable():
     board = chess.Board()
