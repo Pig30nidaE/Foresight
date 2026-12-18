@@ -1,4 +1,7 @@
+import base64
+import json
 import uuid
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -7,9 +10,31 @@ from fastapi import HTTPException
 
 from app.db.models.forum import Comment, Post, User
 from app.features.community.domain.chess import thumbnail_fen_for_post
+from app.features.community.services.forum_read_service import _decode_cursor, _encode_cursor, _ordered_threaded_comments
 from app.features.community.services.forum_service import update_post
 from app.features.community.services.saved_articles import save_draft
 from app.models.forum_schemas import ArticleDraft, PostUpdate
+
+
+def test_cursor_round_trip_keeps_tie_breaker_and_rejects_invalid_shapes():
+    key = (datetime.now(timezone.utc), uuid.uuid4())
+    assert _decode_cursor(_encode_cursor(*key)) == key
+    for payload in ([], {}, {"t": 30, "i": False}, {"t": "2025-01-02", "i": str(key[1])},
+                    {"t": key[0].isoformat(), "i": []}):
+        cursor = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
+        with pytest.raises(HTTPException) as failure:
+            _decode_cursor(cursor)
+        assert failure.value.status_code == 400
+
+
+def test_threads_keep_visible_replies_after_moderation_and_sort_within_each_parent():
+    def comment(n, parent=None, *, hidden=False, deleted=False):
+        return SimpleNamespace(id=n, created_at=n, parent_comment_id=parent, is_hidden=hidden,
+                               deleted_at=n if deleted else None)
+
+    comments = [comment(8, 3), comment(3, hidden=True), comment(7, 2), comment(5, 2, hidden=True),
+                comment(2), comment(9, 4), comment(6, 2), comment(4, deleted=True), comment(1)]
+    assert [c.id for c in _ordered_threaded_comments(comments)] == [1, 2, 6, 7, 8, 9]
 
 
 def test_diagram_uses_requested_ply_even_when_not_the_last_move():

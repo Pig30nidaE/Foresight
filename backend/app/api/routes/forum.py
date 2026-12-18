@@ -274,7 +274,7 @@ async def list_posts(
     limit: int = Query(20, ge=1, le=50),
     cursor: str | None = None,
     sort: str = Query("new"),
-    page: int = Query(1, ge=1, le=500),
+    page: int = Query(1, ge=1, le=forum_read_service.MAX_RANKED_PAGE),
     q: str | None = Query(None, min_length=1, max_length=100),
     kind: PaperKind | None = None,
     topic: PaperTopic | None = None,
@@ -310,7 +310,7 @@ async def list_board_posts(
     limit: int = Query(20, ge=1, le=50),
     cursor: str | None = None,
     sort: str = Query("new"),
-    page: int = Query(1, ge=1, le=500),
+    page: int = Query(1, ge=1, le=forum_read_service.MAX_RANKED_PAGE),
     q: str | None = Query(None, min_length=1, max_length=100),
     positions: bool = False,
 ):

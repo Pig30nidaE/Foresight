@@ -6,7 +6,7 @@ from datetime import datetime
 from fastapi import HTTPException, status
 from sqlalchemy import func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import contains_eager, defer, selectinload
 
 from app.db.models.forum import Comment, Post, PostLike, SavedArticle, User
 from app.models.forum_schemas import AuthorOut, CommentOut, PostDetail, PostListItem, PostListResponse
@@ -14,6 +14,8 @@ from app.features.community.domain.chess import thumbnail_fen_for_post
 from app.shared.public_ids import try_parse_uuid
 
 _PREVIEW_LEN = 280
+MAX_RANKED_PAGE = 500
+_AUTHOR_FIELDS = (User.id, User.public_id, User.display_name, User.avatar_url, User.role)
 
 
 def _encode_cursor(created_at: datetime, post_id: uuid.UUID) -> str:
@@ -23,10 +25,17 @@ def _encode_cursor(created_at: datetime, post_id: uuid.UUID) -> str:
 
 def _decode_cursor(raw: str) -> tuple[datetime, uuid.UUID]:
     try:
+        if len(raw) > 256:
+            raise ValueError
         pad = "=" * (-len(raw) % 4)
-        data = json.loads(base64.urlsafe_b64decode(raw + pad).decode())
-        return datetime.fromisoformat(data["t"]), uuid.UUID(data["i"])
-    except (ValueError, KeyError, json.JSONDecodeError) as exc:
+        data = json.loads(base64.b64decode(raw + pad, altchars=b"-_", validate=True).decode())
+        if not isinstance(data, dict) or not isinstance(data.get("t"), str) or not isinstance(data.get("i"), str):
+            raise ValueError
+        timestamp = datetime.fromisoformat(data["t"])
+        if timestamp.tzinfo is None:
+            raise ValueError
+        return timestamp, uuid.UUID(data["i"])
+    except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid cursor",
@@ -59,22 +68,27 @@ def _comment_visible_for_detail(c: Comment) -> bool:
 
 
 def _ordered_threaded_comments(comments: list[Comment]) -> list[Comment]:
-    vis = [c for c in comments if _comment_visible_for_detail(c)]
-    roots = [c for c in vis if c.parent_comment_id is None]
-    roots.sort(key=lambda x: x.created_at)
+    roots: list[Comment] = []
+    replies: dict[uuid.UUID, list[Comment]] = {}
+    for comment in comments:
+        if not _comment_visible_for_detail(comment):
+            continue
+        parent_id = comment.parent_comment_id
+        if parent_id is None:
+            roots.append(comment)
+        else:
+            replies.setdefault(parent_id, []).append(comment)
+
     ordered: list[Comment] = []
-    seen: set[uuid.UUID] = set()
-    for r in roots:
-        ordered.append(r)
-        seen.add(r.id)
-        children = [c for c in vis if c.parent_comment_id == r.id]
-        children.sort(key=lambda x: x.created_at)
-        for ch in children:
-            ordered.append(ch)
-            seen.add(ch.id)
-    for c in vis:
-        if c.id not in seen:
-            ordered.append(c)
+    roots.sort(key=lambda c: c.created_at)
+    for root in roots:
+        ordered.append(root)
+        if children := replies.pop(root.id, None):
+            children.sort(key=lambda c: c.created_at)
+            ordered.extend(children)
+    # Keep visible replies to removed parents in their original order.
+    if replies:
+        ordered.extend(c for c in comments if c.parent_comment_id in replies and _comment_visible_for_detail(c))
     return ordered
 
 
@@ -97,7 +111,11 @@ async def _load_visible_post_by_route_key(db: AsyncSession, post_id: str) -> Pos
     pid_uuid = try_parse_uuid(post_id)
     stmt = (
         select(Post)
-        .options(selectinload(Post.author), selectinload(Post.comments).selectinload(Comment.author))
+        .options(
+            selectinload(Post.author).load_only(*_AUTHOR_FIELDS),
+            selectinload(Post.comments.and_(Comment.deleted_at.is_(None), Comment.is_hidden.is_(False)))
+            .selectinload(Comment.author).load_only(*_AUTHOR_FIELDS),
+        )
         .where(Post.deleted_at.is_(None), Post.is_hidden.is_(False))
     )
     if pid_uuid is not None:
@@ -192,9 +210,13 @@ async def _list_posts_core(
         sort_key = "new"
 
     stmt = (
-        select(Post, c_count, l_count, liked)
-        .outerjoin(User, Post.author_id == User.id)
-        .options(selectinload(Post.author))
+        select(Post, c_count, l_count, liked, func.left(Post.body, _PREVIEW_LEN + 1))
+        .outerjoin(Post.author)
+        .options(
+            contains_eager(Post.author).load_only(*_AUTHOR_FIELDS),
+            defer(Post.body, raiseload=True),
+            defer(Post.board_annotations, raiseload=True),
+        )
         .where(*where_clauses)
     )
 
@@ -211,7 +233,7 @@ async def _list_posts_core(
         rows = (await db.execute(stmt)).all()
         has_more = len(rows) > limit
         rows = rows[:limit]
-        if has_more:
+        if has_more and page < MAX_RANKED_PAGE:
             next_page = page + 1
     else:
         ascending = sort_key == "old"
@@ -234,9 +256,9 @@ async def _list_posts_core(
             next_cursor = _encode_cursor(last.created_at, last.id)
 
     items: list[PostListItem] = []
-    for post, cc, lc, lm in rows:
-        body_preview = post.body if len(post.body) <= _PREVIEW_LEN else post.body[:_PREVIEW_LEN] + "…"
-        pgn_stripped = post.pgn_text.strip() if post.pgn_text and post.pgn_text.strip() else None
+    for post, cc, lc, lm, preview in rows:
+        body_preview = preview if len(preview) <= _PREVIEW_LEN else preview[:_PREVIEW_LEN] + "…"
+        pgn_stripped = (post.pgn_text or "").strip() or None
         items.append(
             PostListItem(
                 id=post.id,
@@ -325,21 +347,15 @@ async def get_post_detail(*, db: AsyncSession, me: User | None, post_id: str) ->
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found")
 
     pid = post.id
-    bookmark_id = None
-    if me is not None and post.board_category is None:
-        bookmark_id = await db.scalar(
-            select(SavedArticle.id).where(SavedArticle.post_id == pid, SavedArticle.user_id == me.id)
-        )
-    lc = await db.scalar(select(func.count()).select_from(PostLike).where(PostLike.post_id == pid))
-    liked = False
-    if me is not None:
-        liked = bool(
-            await db.scalar(
-                select(func.count())
-                .select_from(PostLike)
-                .where(PostLike.post_id == pid, PostLike.user_id == me.id)
-            )
-        )
+    like_count = func.count(PostLike.user_id)
+    mine = func.count().filter(PostLike.user_id == me.id) if me is not None else literal(0)
+    bookmark = (
+        select(SavedArticle.id).where(SavedArticle.post_id == pid, SavedArticle.user_id == me.id).scalar_subquery()
+        if me is not None and post.board_category is None else literal(None)
+    )
+    lc, liked, bookmark_id = (await db.execute(
+        select(like_count, mine, bookmark).where(PostLike.post_id == pid)
+    )).one()
 
     comments_out = []
     for c in _ordered_threaded_comments(post.comments):
@@ -374,7 +390,7 @@ async def get_post_detail(*, db: AsyncSession, me: User | None, post_id: str) ->
         comment_count=(sum(c.parent_comment_id is None for c in comments_out)
                        if post.board_category == "question" else len(comments_out)),
         like_count=int(lc or 0),
-        liked_by_me=liked,
+        liked_by_me=bool(liked),
         comments=comments_out,
         can_edit=me is not None and _can_edit_post(me, post),
     )
