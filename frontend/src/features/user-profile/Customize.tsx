@@ -52,7 +52,7 @@ export default function Customize({ profile }: { profile: MeProfile }) {
     return ko ? `명수 카드 ${count} / ${required}장` : `${count} / ${required} cards`;
   };
   const apply = (patch: Partial<ProfileCustomization>) => {
-    save.mutate({ customization: { ...customization, ...patch } }, { onSuccess: () => setDialog(null) });
+    save.mutate({ customization: patch }, { onSuccess: () => setDialog(null) });
   };
   const feedback = <ErrorMessage error={save.error} fallback={t("mypage.error.profileSave")} />;
   const titleLabel = ko ? "대표 칭호" : "Featured title";

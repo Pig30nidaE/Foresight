@@ -5,8 +5,12 @@ import type { MeProfile } from "./types";
 
 type ProfilePatch = Partial<Pick<MeProfile,
   "display_name" | "country_code" | "avatar_url" | "profile_public" | "collection_public" |
-  "customization" | "chesscom_username" | "lichess_username"
->> & { use_site_default_avatar?: boolean; restore_oauth_avatar?: boolean };
+  "chesscom_username" | "lichess_username"
+>> & {
+  customization?: Partial<MeProfile["customization"]>;
+  use_site_default_avatar?: boolean;
+  restore_oauth_avatar?: boolean;
+};
 
 export function useProfileUpdate() {
   const client = useQueryClient();
