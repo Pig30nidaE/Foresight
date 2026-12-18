@@ -24,7 +24,8 @@ COPY requirements.txt .
 # chessimg2pos pulls torchvision from PyPI; mismatched torch/torchvision causes
 # "RuntimeError: operator torchvision::nms does not exist". Install matching CPU wheels twice:
 # before deps (so pip resolves torch first) and after (overwrite any PyPI torchvision).
-RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
+RUN python -m pip install --no-cache-dir --upgrade pip==26.3.1 setuptools==84.2.1 \
+    && pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
     && pip install --no-cache-dir -r requirements.txt \
     && pip install --no-cache-dir --upgrade torch torchvision --index-url https://download.pytorch.org/whl/cpu
 
