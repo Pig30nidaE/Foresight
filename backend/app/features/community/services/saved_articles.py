@@ -37,7 +37,7 @@ async def list_saved(db: AsyncSession, me: User) -> list[SavedArticleOut]:
         SavedArticleOut(
             id=item_id, updated_at=updated, kind="bookmark" if slug else "draft", post_public_id=slug,
             title=title, fen_initial=fen, pgn_text=pgn, thumbnail_image_url=image, paper=paper,
-            thumbnail_fen=thumbnail_fen_for_post(pgn, fen, (paper or {}).get("ply")),
+            thumbnail_fen=thumbnail_fen_for_post(pgn, fen, (paper or {}).get("ply"), published=bool(slug)),
         )
         for item_id, updated, slug, paper, title, fen, pgn, image in await db.execute(stmt)
     ]

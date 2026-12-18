@@ -265,7 +265,9 @@ async def _list_posts_core(
                 liked_by_me=bool(lm),
                 has_pgn=bool(pgn_stripped),
                 has_fen=bool(post.fen_initial and post.fen_initial.strip()),
-                thumbnail_fen=thumbnail_fen_for_post(post.pgn_text, post.fen_initial, (paper or {}).get("ply")),
+                thumbnail_fen=thumbnail_fen_for_post(
+                    pgn_stripped, post.fen_initial, (paper or {}).get("ply"), published=True,
+                ),
                 thumbnail_image_url=post.thumbnail_image_url,
                 pgn_text=pgn_stripped,
             )

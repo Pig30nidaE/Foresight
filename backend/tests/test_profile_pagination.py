@@ -31,6 +31,7 @@ def _post(i: int, total: int):
         public_id=f"p{i}",
         title=f"Title {i}",
         body_preview="x" * 50,
+        is_hidden=False,
         _total=total,
         created_at=datetime(2020, 1, 1 + i, tzinfo=timezone.utc),
         updated_at=datetime(2020, 1, 1 + i, tzinfo=timezone.utc),

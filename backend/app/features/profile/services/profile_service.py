@@ -556,15 +556,19 @@ async def _posts_page(db: AsyncSession, filters, page: int, page_size: int) -> M
         select(
             Post.id, Post.public_id, Post.title, func.left(Post.body, 281).label("body_preview"),
             Post.created_at, Post.updated_at, Post.board_category, Post.thumbnail_image_url,
-            Post.pgn_text, Post.fen_initial, paper_summary(Post.paper),
+            Post.pgn_text, Post.fen_initial, Post.is_hidden, paper_summary(Post.paper),
         )
         .where(*filters)
         .order_by(Post.created_at.desc(), Post.id.desc())
     )
     rows, total = await activity_page(db, stmt, page, page_size)
-    items = [MyPostListItem.model_validate(row) for row in rows]
-    for item in items:
-        item.thumbnail_fen = thumbnail_fen_for_post(item.pgn_text, item.fen_initial, item.paper.ply if item.paper else None)
+    items = []
+    for row in rows:
+        item = MyPostListItem.model_validate(row)
+        item.thumbnail_fen = thumbnail_fen_for_post(
+            item.pgn_text, item.fen_initial, item.paper.ply if item.paper else None, published=not row.is_hidden,
+        )
+        items.append(item)
     return MyPostListResponse(total=total, items=items)
 
 

@@ -60,6 +60,17 @@ def test_diagram_uses_requested_ply_even_when_not_the_last_move():
     assert thumbnail_fen_for_post(pgn, None).split()[0].endswith("5N2/PPPP1PPP/RNBQKB1R")
 
 
+def test_published_diagram_follows_edits_to_the_game_or_selected_ply():
+    initial = "1. e4 e5 2. Nf3 *"
+    revised = "1. e4 c5 2. Nf3 *"
+    for game, ply, expected in (
+        (initial, 2, "4p3"), (initial, 1, "8"), (revised, 2, "2p5"), (initial, 2, "4p3"),
+    ):
+        fen = thumbnail_fen_for_post(game, None, ply, published=True)
+        assert fen.split("/")[3] == expected
+        assert fen == thumbnail_fen_for_post(game, None, ply)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("invalid", ["other_post", "hidden", "reply", "moderator"])
 async def test_only_question_author_can_accept_a_visible_root_answer_from_this_question(invalid):

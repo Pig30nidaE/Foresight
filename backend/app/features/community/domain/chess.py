@@ -1,4 +1,7 @@
+from collections import OrderedDict
+from hashlib import sha256
 from io import StringIO
+from threading import Lock
 
 import chess
 import chess.pgn
@@ -45,16 +48,38 @@ class _Diagram(chess.pgn.BaseVisitor[str]):
         return self.board.fen()
 
 
-def thumbnail_fen_for_post(pgn_text: str | None, fen_initial: str | None, ply: int | None = None) -> str | None:
+# Only published diagrams are shared. Retain neither the PGN nor its annotations.
+_MAX_CACHED_PGN_CHARS = 16_384  # Avoid encoding long comment blocks just to look up a diagram.
+_diagrams: OrderedDict[tuple[bytes, int | None], str] = OrderedDict()
+_diagram_lock = Lock()
+
+
+def thumbnail_fen_for_post(
+    pgn_text: str | None, fen_initial: str | None, ply: int | None = None, *, published: bool = False,
+) -> str | None:
     """Use the author's selected position, defaulting to the end of the game."""
-    if pgn_text and pgn_text.strip():
+    if pgn_text and not pgn_text.isspace():
+        key = None
+        if published and ply != 0 and len(pgn_text) <= _MAX_CACHED_PGN_CHARS:
+            key = sha256(pgn_text.encode()).digest(), ply
+            with _diagram_lock:
+                if cached := _diagrams.get(key):
+                    _diagrams.move_to_end(key)
+                    return cached
+        diagram = _Diagram(ply)
         try:
-            diagram = _Diagram(ply)
-            return chess.pgn.read_game(StringIO(pgn_text), Visitor=lambda: diagram)
+            fen = chess.pgn.read_game(StringIO(pgn_text), Visitor=lambda: diagram)
         except _ReachedPly:
-            return diagram.result()
+            fen = diagram.result()
         except ValueError:
             return None
+        if key is not None and fen:
+            with _diagram_lock:
+                _diagrams[key] = fen
+                _diagrams.move_to_end(key)
+                if len(_diagrams) > 512:
+                    _diagrams.popitem(last=False)
+        return fen
     if fen_initial and fen_initial.strip():
         try:
             return chess.Board(fen_initial.strip()).fen()
