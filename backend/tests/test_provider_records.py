@@ -1,6 +1,9 @@
 """Provider records through the public routes, with no calls to external accounts."""
+import asyncio
 import hashlib
 import json
+from email.utils import formatdate
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -192,7 +195,6 @@ async def test_lichess_filtered_full_aggregate_is_not_treated_as_exhaustive(reco
 
 @pytest.mark.anyio
 async def test_expired_specific_cache_entry_does_not_hide_fresh_aggregate(monkeypatch):
-    from types import SimpleNamespace
     from app.shared.services import platform_client
 
     now = [100.0]
@@ -215,6 +217,73 @@ async def test_expired_specific_cache_entry_does_not_hide_fresh_aggregate(monkey
     result = await cache.get(("bea", "blitz"), 2, load_specific, refresh=False)
     assert [game.time_class for game in result] == ["blitz"]
     assert calls == ["specific", "aggregate"]
+
+
+@pytest.mark.anyio
+async def test_older_specific_load_cannot_overwrite_an_aggregate_refresh():
+    cache = GameHistoryCache()
+    started = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def specific():
+        started.set()
+        await resume.wait()
+        return [SimpleNamespace(game_id="old", time_class="blitz")], True
+
+    async def aggregate():
+        return [SimpleNamespace(game_id="new", time_class="blitz")], True
+
+    old = asyncio.create_task(cache.get(("bea", "blitz"), 1, specific, refresh=False))
+    await started.wait()
+    refresh = asyncio.create_task(cache.get(("bea", "all"), 2, aggregate, refresh=True))
+    # Another player need not wait for the stalled archive.
+    async with asyncio.timeout(1):
+        await cache.get(("abe", "all"), 1, aggregate, refresh=False)
+    await asyncio.sleep(0)
+    resume.set()
+    await asyncio.gather(old, refresh)
+    result = await cache.get(("bea", "blitz"), 1, specific, refresh=False)
+    assert [game.game_id for game in result] == ["new"]
+
+
+@pytest.mark.anyio
+async def test_a_complete_small_archive_can_answer_a_larger_request(records):
+    requests = []
+
+    def provider(request):
+        requests.append(request.url.path)
+        return Response(200, json={"archives": []})
+
+    async with records(provider) as client:
+        for limit in (1, 500):
+            response = await client.get(f"/games/chess.com/Abe?max_games={limit}")
+            assert response.status_code == 200 and response.json() == []
+    assert len(requests) == 1
+
+
+@pytest.mark.anyio
+async def test_http_date_rate_limit_and_expiry_are_shared_across_routes(records, monkeypatch):
+    from app.shared.services import platform_client
+
+    calls = []
+    now = 1724301110
+
+    def provider(request):
+        calls.append(request.url.path)
+        if len(calls) == 1:
+            return Response(429, headers={"Retry-After": formatdate(now + 300, usegmt=True)})
+        return Response(200, text="")
+
+    async with records(provider) as client:
+        monkeypatch.setattr(platform_client, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+        response = await client.get("/player/lichess/bea")
+        assert response.status_code == 429 and response.headers["retry-after"] == "300"
+        now += 299
+        blocked = await client.get("/games/lichess/bea")
+        assert blocked.status_code == 429 and blocked.headers["retry-after"] == "1"
+        now += 1
+        assert (await client.get("/games/lichess/bea")).status_code == 200
+        assert calls == ["/user/bea", "/games/user/bea"]
 
 
 def test_mixed_fractional_and_whole_seconds_in_provider_clocks():

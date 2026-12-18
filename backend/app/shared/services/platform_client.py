@@ -3,6 +3,8 @@ import asyncio
 import math
 import time
 from collections.abc import Awaitable, Callable
+from email.utils import parsedate_to_datetime
+from itertools import islice
 from weakref import WeakValueDictionary
 
 import httpx
@@ -14,6 +16,19 @@ class ProviderRateLimitedError(Exception):
     def __init__(self, provider: str, retry_after: int = 60):
         self.retry_after = retry_after
         super().__init__(f"{provider} rate limit. Try again in {retry_after} seconds.")
+
+
+def _cooldown(value: str) -> int:
+    """Retry-After permits either seconds or an HTTP date. Keep the provider's one-minute floor."""
+    if value.isdecimal():
+        return max(60, int(value))
+    try:
+        retry_at = parsedate_to_datetime(value)
+    except (TypeError, ValueError, OverflowError):
+        return 60
+    if retry_at.tzinfo is None:
+        return 60
+    return max(60, math.ceil(retry_at.timestamp() - time.time()))
 
 
 class ProviderRequests:
@@ -31,8 +46,7 @@ class ProviderRequests:
             response = await client.get(url, **kwargs)
             if response.status_code == 429:
                 # Don't sleep through the browser timeout or let other requests retry immediately.
-                value = response.headers.get("Retry-After", "")
-                seconds = max(60, int(value)) if value.isdecimal() else 60
+                seconds = _cooldown(response.headers.get("Retry-After", "").strip())
                 self._blocked_until = time.monotonic() + seconds
                 raise self.error_type(self.name, seconds)
             response.raise_for_status()
@@ -43,29 +57,32 @@ class GameHistoryCache:
     """Coalesce concurrent history/statistics lookups and reuse larger downloads."""
     def __init__(self):
         self._entries: dict[tuple, tuple[float, int, list[GameSummary], bool]] = {}
-        self._locks: WeakValueDictionary[tuple, asyncio.Lock] = WeakValueDictionary()
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     async def get(
         self, key: tuple, limit: int, load: Callable[[], Awaitable[tuple[list[GameSummary], bool]]], *, refresh: bool,
     ) -> list[GameSummary]:
         requested_at = time.monotonic()
-        lock = self._locks.get(key)
+        # A refresh invalidates every speed and date range for this player. An
+        # older multi-month fetch must not repopulate any of them afterwards.
+        player = key[0]
+        lock = self._locks.get(player)
         if lock is None:
-            self._locks[key] = lock = asyncio.Lock()
+            self._locks[player] = lock = asyncio.Lock()
         async with lock:
             now = time.monotonic()
             cached = self._entries.get(key)
             if cached:
-                stored, fetched_limit, games, _ = cached
-                if now - stored < 45 and fetched_limit >= limit and (not refresh or stored >= requested_at):
+                stored, fetched_limit, games, complete = cached
+                if now - stored < 45 and (complete or fetched_limit >= limit) and (not refresh or stored >= requested_at):
                     return games if len(games) <= limit else games[:limit]
             if not refresh and key[1] in {"bullet", "rapid", "blitz", "classical"}:
                 aggregate = self._entries.get((key[0], "all", *key[2:]))
                 if aggregate and now - aggregate[0] < 45:
                     _, _, games, complete = aggregate
-                    matches = [game for game in games if game.time_class == key[1]]
-                    if len(matches) >= limit or complete:
-                        return matches if len(matches) <= limit else matches[:limit]
+                    matches = list(islice((game for game in games if game.time_class == key[1]), limit))
+                    if len(matches) == limit or complete:
+                        return matches
             games, complete = await load()
             # Bound both the lifetime and the amount of retained PGN data. A refresh
             # invalidates every tab for this player, not the other players' statistics.
