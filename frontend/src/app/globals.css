@@ -58,8 +58,8 @@ body {
   line-height: 1.5;
 }
 
-/* The Arena, Docs and operator console have their own palettes. */
-html:not(.dark) .chess-site {
+/* Include chess dialogs portaled to body, without affecting Arena, Docs or the console. */
+html:not(.dark) body:has(> .chess-site) {
   --color-chess-bg: #fdf9f1;
   --color-chess-surface: #fff;
   --color-chess-elevated: #f1ede6;
@@ -89,15 +89,15 @@ html:not(.dark) .chess-site {
   overflow-wrap: anywhere;
 }
 
-html.dark .chess-site {
+html.dark body:has(> .chess-site) {
   --color-chess-analysis: #9cceae;
   --color-chess-note: #e6bd6e;
-  --color-chess-highlight: #55342e;
+  --color-chess-highlight: #502e28;
   color-scheme: dark;
 }
 
-.chess-site :where(button:not(:disabled), select, summary) { cursor: pointer; }
-.chess-site :where(a, button, input, select, textarea, summary):focus-visible {
+body:has(> .chess-site) :where(button:not(:disabled), select, summary) { cursor: pointer; }
+body:has(> .chess-site) :where(a, button, input, select, textarea, summary):focus-visible {
   outline: 2px solid var(--color-chess-accent);
   outline-offset: 3px;
 }
