@@ -363,6 +363,50 @@ def test_baze_length_interrupt_during_private_thought_preserves_retry_reason(mon
     assert exc.value.usage["output_tokens"] == 12
 
 
+@pytest.mark.parametrize("case", CASES, ids=lambda c: c[0])
+def test_repeated_cumulative_usage_is_not_added_twice(monkeypatch, case):
+    usage = {"prompt_tokens": 10, "completion_tokens": 7,
+             "completion_tokens_details": {"reasoning_tokens": 3}}
+    body = (record(chunk("e2e4", "stop")) + record({"choices": [], "usage": usage})
+            + record({"choices": [], "usage": usage}) + record("[DONE]"))
+    result = invoke(configure(monkeypatch, case, lambda request: httpx.Response(200, text=body)), [])
+    assert result.usage["input_tokens"] == 10
+    assert result.usage["output_tokens"] == 7
+    assert result.usage["reasoning_tokens"] == 3
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda c: c[0])
+@pytest.mark.parametrize("cancel", [False, True], ids=["timeout", "cancellation"])
+def test_stream_timeout_and_cancellation_close_response(monkeypatch, case, cancel):
+    started = asyncio.Event()
+    closed = []
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            started.set()
+            await asyncio.Event().wait()
+            yield b""
+
+        async def aclose(self):
+            closed.append(True)
+
+    config = configure(monkeypatch, case, lambda request: httpx.Response(200, stream=Stream()))
+
+    async def scenario():
+        task = asyncio.create_task(providers.request_move(
+            "arena-alias", "prompt", None, configuration=config, total_timeout=1 if cancel else 0.01))
+        await started.wait()
+        if cancel:
+            task.cancel()
+        with pytest.raises(asyncio.CancelledError if cancel else ProviderInterrupted) as exc:
+            await task
+        if not cancel:
+            assert str(exc.value) == "provider_timeout"
+
+    asyncio.run(scenario())
+    assert closed == [True]
+
+
 def test_midstream_failure_never_returns_partial_content(monkeypatch):
     class InterruptedStream(httpx.AsyncByteStream):
         async def __aiter__(self):

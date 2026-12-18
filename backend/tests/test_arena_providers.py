@@ -511,6 +511,95 @@ def test_openai_final_snapshot_timing_and_baze_limit_cost(monkeypatch):
     assert timing["headers_ms"] <= timing["first_event_ms"] <= timing["first_content_ms"]
 
 
+@pytest.mark.parametrize("provider", ["anthropic", "google"])
+def test_cumulative_usage_is_not_added_twice(monkeypatch, provider):
+    if provider == "anthropic":
+        usage_events = (
+            {"type": "message_start", "message": {"usage": {"input_tokens": 10}}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": "e2e4"}},
+            {"type": "message_delta", "usage": {"output_tokens": 7}},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 7}},
+            {"type": "message_stop"},
+        )
+    else:
+        usage = {"promptTokenCount": 10, "candidatesTokenCount": 7, "thoughtsTokenCount": 3}
+        usage_events = (
+            {"usageMetadata": usage},
+            {"usageMetadata": usage, "candidates": [{"finishReason": "STOP",
+                "content": {"parts": [{"text": "e2e4"}]}}]},
+        )
+    result = invoke(setup(monkeypatch, provider, lambda request: httpx.Response(200, text=sse(*usage_events))), [])
+    assert result.usage["input_tokens"] == 10
+    assert result.usage["output_tokens"] == (7 if provider == "anthropic" else 10)
+
+
+def test_google_rejects_truncated_record_after_finish(monkeypatch):
+    body = sse({"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "e2e4"}]}}]})
+    body += 'data: {"usageMetadata":'
+    config = setup(monkeypatch, "google", lambda request: httpx.Response(200, text=body))
+    with pytest.raises(providers.ProviderInterrupted, match="^provider_stream_interrupted$"):
+        invoke(config, [])
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "google", "openai"])
+@pytest.mark.parametrize("cancel", [False, True], ids=["timeout", "cancellation"])
+def test_native_stream_timeout_and_cancellation_close_response(monkeypatch, provider, cancel):
+    started = asyncio.Event()
+    closed = []
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            started.set()
+            await asyncio.Event().wait()
+            yield b""
+
+        async def aclose(self):
+            closed.append(True)
+
+    handler = lambda request: httpx.Response(200, stream=Stream())
+    if provider == "openai":
+        monkeypatch.setenv("OPENAI_API_KEY", "secret")
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: ORIGINAL_HTTPX_CLIENT(
+            transport=httpx.MockTransport(handler), **kwargs))
+        config = {"id": "alias", "provider": "openai", "api_model_id": "gpt-6.2-sol", "reasoning_effort": "high"}
+    else:
+        config = setup(monkeypatch, provider, handler)
+
+    async def scenario():
+        task = asyncio.create_task(providers.request_move(
+            "alias", "prompt", None, configuration=config, total_timeout=1 if cancel else 0.01))
+        await started.wait()
+        if cancel:
+            task.cancel()
+        with pytest.raises(asyncio.CancelledError if cancel else providers.ProviderInterrupted) as exc:
+            await task
+        if not cancel:
+            assert str(exc.value) == "provider_timeout"
+
+    asyncio.run(scenario())
+    assert closed == [True]
+
+
+def test_openai_final_summary_obeys_total_timeout(monkeypatch):
+    completed = {"status": "completed", "output": [
+        {"type": "reasoning", "summary": [{"type": "summary_text", "text": "summary"}]},
+        {"type": "message", "content": [{"type": "output_text", "text": "e2e4"}]},
+    ]}
+    monkeypatch.setenv("OPENAI_API_KEY", "secret")
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: ORIGINAL_HTTPX_CLIENT(
+        transport=httpx.MockTransport(lambda request: httpx.Response(
+            200, text=sse({"type": "response.completed", "response": completed}))), **kwargs))
+    config = {"id": "alias", "provider": "openai", "api_model_id": "gpt-6.2-sol", "reasoning_effort": "high"}
+
+    async def scenario():
+        async def summary(_value):
+            await asyncio.Event().wait()
+        with pytest.raises(providers.ProviderInterrupted, match="^provider_timeout$"):
+            await providers.request_move("alias", "prompt", summary, configuration=config, total_timeout=0.01)
+
+    asyncio.run(scenario())
+
+
 def test_known_prices_handle_cache_writes_and_missing_usage():
     from app.features.arena.provider_adapters.common import normalize_usage, usage
 
