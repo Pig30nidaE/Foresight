@@ -1,9 +1,23 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { activeMatchPages, matchOptions } from "./selectors.ts";
+import { activeMatchPages, matchOptions, modelRecords } from "./selectors.ts";
 
 const playing = id => ({ id, status: "running" });
 const queued = id => ({ id, status: "queued" });
+
+test("records separate participation from scored games across both colors and benchmarks", () => {
+  const game = { white: "A", black: "B", status: "completed", result: "1-0", benchmark: "timed" };
+  const rows = modelRecords([
+    game, { ...game, white: "B", black: "A", result: "0-1" },
+    { ...game, result: "1/2-1/2" }, { ...game, mode: "position" },
+    { ...game, status: "interrupted" }, { ...game, status: "limit" },
+    { ...game, status: "running" }, { ...game, status: "queued" },
+    { ...game, black: "A" }, { ...game, benchmark: "strength", result: "0-1" },
+  ]);
+  assert.deepEqual(rows.map(({ model, games, wins, draws, losses }) => [model, games, wins, draws, losses]), [
+    ["A", 8, 2, 1, 0], ["A", 1, 0, 0, 1], ["B", 7, 0, 1, 2], ["B", 1, 1, 0, 0],
+  ]);
+});
 
 test("inserting a match while paging does not duplicate a game or hide the final page", async () => {
   const pages = new Map([
