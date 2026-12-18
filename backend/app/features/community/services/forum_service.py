@@ -19,6 +19,7 @@ from app.models.forum_schemas import (
 )
 from app.features.community.domain.board_annotations import validate_board_annotations_payload
 from app.features.community.domain.chess import validate_fen_optional, validate_pgn_optional
+from app.features.community.services.saved_articles import owned_draft
 from app.shared.public_ids import new_post_public_id
 from app.shared.protected_admin import is_protected_admin_email
 
@@ -110,6 +111,15 @@ async def _add_moderation_log(
 
 
 async def create_post(*, db: AsyncSession, me: User | None, body: PostCreate) -> dict:
+    category = body.kind if isinstance(body, BoardPostCreate) else None
+    if category in ("notice", "patch") and (me is None or not _is_admin_user(me)):
+        raise HTTPException(status_code=403, detail="공지·패치노트는 관리자만 작성할 수 있습니다.")
+    if body.draft_id is not None:
+        if me is None or category is not None:
+            raise HTTPException(status_code=403, detail="Not allowed")
+        # Publishing consumes only this user's manuscript, in the same transaction.
+        draft = await owned_draft(db, me, body.draft_id, lock=True)
+        await db.delete(draft)
     try:
         validate_pgn_optional(body.pgn_text)
         validate_fen_optional(body.fen_initial)
@@ -126,39 +136,9 @@ async def create_post(*, db: AsyncSession, me: User | None, body: PostCreate) ->
         pgn_text=body.pgn_text.strip() if body.pgn_text else None,
         fen_initial=body.fen_initial.strip() if body.fen_initial else None,
         board_annotations=ann,
-        board_category=None,
+        board_category=category,
+        paper=body.paper.model_dump() if body.paper else None,
         thumbnail_image_url=body.thumbnail_image_url.strip() if body.thumbnail_image_url else None,
-    )
-    db.add(post)
-    await db.commit()
-    await db.refresh(post)
-    return {
-        "id": str(post.id),
-        "public_id": post.public_id,
-    }
-
-
-async def create_board_post(*, db: AsyncSession, me: User | None, body: BoardPostCreate) -> dict:
-    if body.kind in ("notice", "patch"):
-        if me is None or not _is_admin_user(me):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="공지·패치노트는 관리자만 작성할 수 있습니다.",
-            )
-    elif body.kind != "free":
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid kind")
-
-    pub = await _next_unique_public_id(db)
-    board_cat = {"notice": "notice", "patch": "patch", "free": "free"}[body.kind]
-    post = Post(
-        author_id=me.id if me else None,
-        public_id=pub,
-        title=body.title.strip(),
-        body=body.body,
-        board_category=board_cat,
-        pgn_text=None,
-        fen_initial=None,
-        thumbnail_image_url=None,
     )
     db.add(post)
     await db.commit()
@@ -177,11 +157,28 @@ async def update_post(*, db: AsyncSession, me: User, post_id: str, body: PostUpd
     if not _can_edit_post(me, post):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed")
 
-    patch = body.model_dump(exclude_unset=True)
-    if "title" in patch:
-        post.title = body.title.strip()  # type: ignore[union-attr]
-    if "body" in patch:
-        post.body = body.body  # type: ignore[assignment]
+    patch = body.model_fields_set
+    if body.kind is not None:
+        if post.board_category not in ("question", "free"):
+            raise HTTPException(status_code=400, detail="Category cannot be changed")
+        post.board_category = body.kind
+        if body.kind != "question":
+            post.accepted_comment_id = None
+    if "accepted_comment_id" in patch:
+        if post.board_category != "question" or me.id != post.author_id:
+            raise HTTPException(status_code=403, detail="Only the question author can accept an answer")
+        if body.accepted_comment_id is not None:
+            answer = await db.get(Comment, body.accepted_comment_id)
+            if (answer is None or answer.post_id != pid or answer.parent_comment_id is not None
+                    or answer.deleted_at is not None or answer.is_hidden):
+                raise HTTPException(status_code=404, detail="Answer not found")
+        post.accepted_comment_id = body.accepted_comment_id
+    if "paper" in patch:
+        post.paper = body.paper.model_dump() if body.paper else None
+    if body.title is not None:
+        post.title = body.title.strip()
+    if body.body is not None:
+        post.body = body.body
     if "pgn_text" in patch:
         post.pgn_text = body.pgn_text.strip() if body.pgn_text else None  # type: ignore[union-attr]
     if "fen_initial" in patch:
