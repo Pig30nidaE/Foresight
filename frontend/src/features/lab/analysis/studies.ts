@@ -17,9 +17,9 @@ type StudyInput = { title: string; pgn: string; path: number[] };
 const endpoint = "/engine/studies";
 const headers = (token: string) => ({ Authorization: `Bearer ${token}` });
 
-export async function getMyStudies(token: string, page: number, pageSize: number, q?: string) {
+export async function getMyStudies(token: string, page: number, pageSize: number, q?: string, signal?: AbortSignal) {
   const { data } = await api.get<{ items: Study[]; total: number }>(endpoint, {
-    params: { page, page_size: pageSize, q: q?.trim() }, headers: headers(token),
+    params: { page, page_size: pageSize, q: q?.trim() }, headers: headers(token), signal,
   });
   return data;
 }

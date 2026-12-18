@@ -142,8 +142,14 @@ class SavedArticleOut(BaseModel):
     paper: PaperSummary | None
     thumbnail_fen: str | None
     fen_initial: str | None
-    pgn_text: str | None
     thumbnail_image_url: str | None
+
+
+class SavedArticleList(BaseModel):
+    items: list[SavedArticleOut]
+    total: int
+    drafts: int
+    bookmarks: int
 
 
 class CommentCreate(BaseModel):

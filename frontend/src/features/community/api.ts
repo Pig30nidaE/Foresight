@@ -96,7 +96,7 @@ export type ArticleDraft = {
   thumbnail_image_url: string | null;
 };
 
-export type SavedArticle = Pick<ArticleDraft, "title" | "fen_initial" | "pgn_text" | "thumbnail_image_url"> & {
+export type SavedArticle = Pick<ArticleDraft, "title" | "fen_initial" | "thumbnail_image_url"> & {
   id: string;
   kind: "draft" | "bookmark";
   post_public_id: string | null;
@@ -131,8 +131,14 @@ export const getBoardPosts = async (params: Record<string, string | number>, sig
   return data;
 };
 
-export async function getSavedArticles(token: string): Promise<SavedArticle[]> {
-  return (await api.get<SavedArticle[]>("/forum/saved", { headers: authHeaders(token) })).data;
+type SavedPage = { items: SavedArticle[]; total: number; drafts: number; bookmarks: number };
+
+export async function getSavedArticles(
+  token: string, page: number, pageSize: number, kind: SavedArticle["kind"] | undefined, q: string, signal: AbortSignal,
+) {
+  return (await api.get<SavedPage>("/forum/saved", {
+    headers: authHeaders(token), signal, params: { page, page_size: pageSize, kind, q: q || undefined },
+  })).data;
 }
 
 export async function deleteSavedArticle(token: string, id: string, draftUpdatedAt?: string): Promise<void> {

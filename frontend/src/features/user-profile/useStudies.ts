@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { getSavedArticles, type SavedArticle } from "@/features/community/api";
 import { getMyStudies, type Study } from "@/features/lab/analysis/studies";
 import { getMyPosts, type PaginatedProfileList } from "./api";
@@ -15,36 +15,41 @@ function nextPage<T>(last: PaginatedProfileList<T>, _pages: unknown[], page: num
 }
 
 export function useStudies(userId: string, query: string, shelf: Shelf, limit: number) {
-  const saved = useQuery({
-    queryKey: ["community", "saved", userId],
-    queryFn: async () => getSavedArticles(await profileToken()),
+  const kind = shelf === "draft" || shelf === "bookmark" ? shelf : undefined;
+  const saved = useInfiniteQuery({
+    queryKey: ["community", "saved", userId, query, kind],
+    staleTime: 0,
+    initialPageParam: 1,
+    queryFn: async ({ pageParam, signal }) => getSavedArticles(await profileToken(), pageParam, size, kind, query, signal),
+    getNextPageParam: nextPage<SavedArticle>,
   });
   const privateStudies = useInfiniteQuery({
     queryKey: ["private-studies", userId, query],
     staleTime: 0,
     initialPageParam: 1,
-    queryFn: async ({ pageParam }) => getMyStudies(await profileToken(), pageParam, size, query),
+    queryFn: async ({ pageParam, signal }) => getMyStudies(await profileToken(), pageParam, size, query, signal),
     getNextPageParam: nextPage<Study>,
   });
   const publicPosts = useInfiniteQuery({
     queryKey: ["published-studies", userId, query],
     staleTime: 0,
     initialPageParam: 1,
-    queryFn: async ({ pageParam }) => getMyPosts(await profileToken(), pageParam, size, { forumOnly: true, q: query }),
+    queryFn: async ({ pageParam, signal }) => getMyPosts(await profileToken(), pageParam, size, { forumOnly: true, q: query, signal }),
     getNextPageParam: nextPage<ProfilePostItem>,
   });
   const { entries, counts } = useMemo(() => {
     const entries: Entry[] = [];
     const counts: Record<Shelf, number> = {
-      all: 0, draft: 0, bookmark: 0,
+      all: 0,
+      draft: saved.data?.pages[0].drafts ?? 0,
+      bookmark: saved.data?.pages[0].bookmarks ?? 0,
       private: privateStudies.data?.pages[0].total ?? 0,
       public: publicPosts.data?.pages[0].total ?? 0,
     };
-    const q = query.toLowerCase();
-    for (const article of saved.data ?? []) {
-      if (q && !article.title.toLowerCase().includes(q) && !article.paper?.opening.toLowerCase().includes(q)) continue;
-      counts[article.kind]++;
-      if (shelf === "all" || shelf === article.kind) entries.push({ kind: article.kind, data: article });
+    if (shelf === "all" || kind) {
+      for (const page of saved.data?.pages ?? []) {
+        for (const data of page.items) entries.push({ kind: data.kind, data });
+      }
     }
     if (shelf === "all" || shelf === "private") {
       for (const page of privateStudies.data?.pages ?? []) {
@@ -61,14 +66,16 @@ export function useStudies(userId: string, query: string, shelf: Shelf, limit: n
     function timestamp(entry: Entry) {
       return Date.parse(entry.kind === "public" ? entry.data.created_at : entry.data.updated_at);
     }
-    entries.sort((a, b) => timestamp(b) - timestamp(a));
+    if (shelf === "all") entries.sort((a, b) => timestamp(b) - timestamp(a));
     return { entries, counts };
-  }, [saved.data, privateStudies.data, publicPosts.data, shelf, query]);
+  }, [saved.data, privateStudies.data, publicPosts.data, shelf, kind]);
 
-  // Both ordered sources must cover the next slice before merging it with the saved articles.
+  // Each ordered source must cover the next slice before merging.
   async function loadMore() {
     const next = limit + size;
     const results = await Promise.all([
+      (shelf === "all" || kind) && saved.data && saved.hasNextPage && saved.data.pages.length * size < next
+        ? saved.fetchNextPage() : undefined,
       (shelf === "all" || shelf === "private") && privateStudies.data && privateStudies.hasNextPage && privateStudies.data.pages.length * size < next
         ? privateStudies.fetchNextPage() : undefined,
       (shelf === "all" || shelf === "public") && publicPosts.data && publicPosts.hasNextPage && publicPosts.data.pages.length * size < next
@@ -79,7 +86,7 @@ export function useStudies(userId: string, query: string, shelf: Shelf, limit: n
   return {
     entries: entries.slice(0, limit), counts, loadMore,
     pending: saved.isPending || privateStudies.isPending || publicPosts.isPending,
-    fetching: privateStudies.isFetchingNextPage || publicPosts.isFetchingNextPage,
+    fetching: saved.isFetchingNextPage || privateStudies.isFetchingNextPage || publicPosts.isFetchingNextPage,
     error: saved.error ?? privateStudies.error ?? publicPosts.error,
     retry: saved.isError ? saved.refetch : privateStudies.isError ? privateStudies.refetch : publicPosts.refetch,
   };

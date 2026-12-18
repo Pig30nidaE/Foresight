@@ -724,6 +724,48 @@ async def test_final_cache_is_per_requester_and_cards_survive_depth_changes(clie
 
 
 @pytest.mark.anyio
+async def test_saved_pages_filter_visible_items_before_counting_and_read_the_pgn_only_in_detail(client):
+    http, sessions = client
+    http.headers["x-account"] = "first"
+    async with sessions.begin() as db:
+        first = await db.scalar(select(User).where(User.public_id == "first"))
+        second = await db.scalar(select(User).where(User.public_id == "second"))
+        for i in range(6):
+            post = Post(author_id=second.id, public_id=f"p{i}", title=f"Book {i}", is_hidden=i == 4,
+                        deleted_at=datetime.now(timezone.utc) if i == 5 else None, paper={"opening": "B_1"})
+            db.add(post)
+            await db.flush()
+            db.add(SavedArticle(user_id=first.id, post_id=post.id))
+            db.add(SavedArticle(user_id=first.id if i else second.id, draft={
+                "title": f"Draft {i}", "paper": {"opening": "B%1", "ply": 1}, "pgn_text": PGN,
+            }))
+
+    async def page(**params):
+        response = await http.get("/forum/saved", params={"page_size": 3, **params})
+        assert response.status_code == 200
+        return response.json()
+
+    pages = [await page(page=i) for i in range(1, 5)]
+    assert all((p["total"], p["drafts"], p["bookmarks"]) == (9, 5, 4) for p in pages)
+    assert [len(p["items"]) for p in pages] == [3, 3, 3, 0]
+    titles = [i["title"] for p in pages for i in p["items"]]
+    assert sorted(titles) == [f"Book {i}" for i in range(4)] + [f"Draft {i}" for i in range(1, 6)]
+    drafts = await page(kind="draft", page=2)
+    assert drafts["total"] == 5 and drafts["bookmarks"] == 4 and len(drafts["items"]) == 2
+    item = drafts["items"][0]
+    assert "pgn_text" not in item and item["thumbnail_fen"]
+    detail = (await http.get(f"/forum/saved/drafts/{item['id']}")).json()
+    assert detail["draft"]["pgn_text"] == PGN
+    assert (await page(q="b%"))["total"] == 5
+    assert (await page(q="B_"))["total"] == 4
+    assert (await page(kind="bookmark", q="book 3"))["total"] == 1
+    assert (await page(kind="bookmark", q="draft"))["drafts"] == 5
+    assert (await page(q="absent")) == {"items": [], "total": 0, "drafts": 0, "bookmarks": 0}
+    for params in ({"page": 0}, {"page_size": 51}, {"kind": "private"}):
+        assert (await http.get("/forum/saved", params=params)).status_code == 422
+
+
+@pytest.mark.anyio
 async def test_study_filter_paging_and_author_position(client):
     http, sessions = client
     http.headers["x-account"] = "first"
@@ -810,7 +852,7 @@ async def test_manuscript_lists_preserve_diagrams_and_hide_unpublished_bookmarks
         await db.commit()
         bookmark = await saved_articles.bookmark(db, me, post.id)
         assert await saved_articles.bookmark(db, me, post.id) == bookmark
-        items = await saved_articles.list_saved(db, me)
+        items = (await saved_articles.list_saved(db, me)).items
         assert len(items) == 2
         draft, = [item for item in items if item.kind == "draft"]
         saved, = [item for item in items if item.kind == "bookmark"]
@@ -831,7 +873,7 @@ async def test_manuscript_lists_preserve_diagrams_and_hide_unpublished_bookmarks
         post = await db.get(Post, post.id)
         post.is_hidden = True
         await db.commit()
-        assert [item.kind for item in await saved_articles.list_saved(db, me)] == ["draft"]
+        assert [item.kind for item in (await saved_articles.list_saved(db, me)).items] == ["draft"]
         with pytest.raises(HTTPException) as error:
             await saved_articles.bookmark(db, me, post.id)
         assert error.value.status_code == 404

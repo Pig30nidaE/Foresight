@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 import logging
 
@@ -28,7 +28,7 @@ from app.models.forum_schemas import (
     ArticleDraft,
     PaperKind,
     PaperTopic,
-    SavedArticleOut,
+    SavedArticleList,
     BoardPostCreate,
     CommentCreate,
     CommentUpdate,
@@ -197,12 +197,16 @@ async def get_user_public_profile(
     )
 
 
-@router.get("/saved", response_model=list[SavedArticleOut])
+@router.get("/saved", response_model=SavedArticleList)
 async def list_saved_articles(
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user_completed),
+    page: int = Query(1, ge=1, le=100000),
+    page_size: int = Query(12, ge=1, le=50),
+    kind: Literal["draft", "bookmark"] | None = None,
+    q: str = Query("", max_length=100),
 ):
-    return await saved_articles.list_saved(db, me)
+    return await saved_articles.list_saved(db, me, page=page, page_size=page_size, kind=kind, q=q)
 
 
 @router.post("/saved/bookmarks/{post_id}")

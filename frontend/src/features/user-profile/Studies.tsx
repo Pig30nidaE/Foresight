@@ -96,9 +96,8 @@ function StudyCard({ entry, userId }: { entry: Entry; userId: string }) {
 function ShelfList({ userId }: { userId: string }) {
   const { language } = useTranslation();
   const ko = language === "ko";
-  const [shelf, setShelf] = useState<Shelf>("all");
-  const [query, setQuery] = useState("");
-  const [limit, setLimit] = useState(4);
+  const [view, setView] = useState<{ shelf: Shelf; query: string; limit: number }>({ shelf: "all", query: "", limit: 4 });
+  const { shelf, query, limit } = view;
   const list = useStudies(userId, query, shelf, limit);
   const search = ko ? "연구 제목, 오프닝" : "Study title, opening";
   return (
@@ -106,18 +105,17 @@ function ShelfList({ userId }: { userId: string }) {
       <div className={styles.filters}>
         <div className={ui.menu}>
           {shelves.map((id) => (
-            <button type="button" key={id} aria-pressed={shelf === id} onClick={() => { setShelf(id); setLimit(4); }}>
+            <button type="button" key={id} aria-pressed={shelf === id} onClick={() => setView({ shelf: id, query, limit: 4 })}>
               {labels[language][id]} {!list.pending && !list.error && list.counts[id]}
             </button>
           ))}
         </div>
         <form className={styles.search} onSubmit={(event) => {
           event.preventDefault();
-          setQuery(String(new FormData(event.currentTarget).get("q")).trim());
-          setLimit(4);
+          setView({ shelf, query: String(new FormData(event.currentTarget).get("q")).trim(), limit: 4 });
         }}>
           <input type="search" name="q" maxLength={100} placeholder={search} aria-label={search} onChange={(e) => {
-            if (!e.target.value && query) { setQuery(""); setLimit(4); }
+            if (!e.target.value && query) setView({ shelf, query: "", limit: 4 });
           }} />
           <button type="submit" aria-label={ko ? "검색" : "Search"} className={ui.icon}><Search size={19} /></button>
         </form>
@@ -135,7 +133,10 @@ function ShelfList({ userId }: { userId: string }) {
       </div>}
       {list.entries.length < list.counts[shelf] && !list.pending && (
         <div className="mt-5 text-center">
-          <button type="button" className={ui.secondary} disabled={list.fetching} onClick={async () => setLimit(await list.loadMore())}>
+          <button type="button" className={ui.secondary} disabled={list.fetching} onClick={async () => {
+            const next = await list.loadMore();
+            setView(current => current === view ? { ...current, limit: next } : current);
+          }}>
             {ko ? "더 보기" : "Load more"}　{list.entries.length} / {list.counts[shelf]}
           </button>
         </div>

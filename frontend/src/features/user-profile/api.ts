@@ -53,11 +53,11 @@ export const getMyPosts = async (
   token: string,
   page: number,
   pageSize: number,
-  filters?: { forumOnly?: boolean; q?: string },
+  filters?: { forumOnly?: boolean; q?: string; signal?: AbortSignal },
 ): Promise<PaginatedProfileList<ProfilePostItem>> => {
   const { data } = await api.get<PaginatedProfileList<ProfilePostItem>>("/me/posts", {
     params: { page, page_size: pageSize, forum_only: filters?.forumOnly, q: filters?.q?.trim() || undefined },
-    headers: authHeaders(token),
+    headers: authHeaders(token), signal: filters?.signal,
   });
   return data;
 };
