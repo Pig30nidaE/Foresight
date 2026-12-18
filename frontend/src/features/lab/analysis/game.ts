@@ -97,10 +97,14 @@ function decodeNote(note: string) {
   return note;
 }
 
+function appendNote(existing: string | undefined, note: string) {
+  return existing ? existing + "\n" + note : note;
+}
+
 // chess.js validates the moves, but its loadPgn discards RAVs. Each '(' starts
 // at the parent of the preceding move, not at the position after that move.
 export function fromPgn(text: string, ply?: number, path?: number[]): Analysis {
-  if (!text.trim() || text.length > MAX_PGN || text.includes("\0")) throw Error("Invalid PGN");
+  if (text.length > MAX_PGN || !text.trim() || text.includes("\0")) throw Error("Invalid PGN");
   const headers: Record<string, string> = Object.create(null);
   const tags = /\s*\[([A-Za-z0-9_]+)\s+"((?:[^"\\\r\n]|\\.)*)"\s*\]/y;
   let offset = 0;
@@ -125,8 +129,9 @@ export function fromPgn(text: string, ply?: number, path?: number[]): Analysis {
     if (/^(\s|%|\d+\.|\.\.\.)/.test(token)) continue;
     if (token.startsWith("{") || token.startsWith(";")) {
       const note = decodeNote((token.startsWith(";") ? token.slice(1) : token.slice(1, -1)).trim());
-      if (stack.length && !parent) frame.intro = [frame.intro, note].filter(Boolean).join("\n");
-      else current.comment = [current.comment, note].filter(Boolean).join("\n");
+      if (!note) continue;
+      if (stack.length && !parent) frame.intro = appendNote(frame.intro, note);
+      else current.comment = appendNote(current.comment, note);
     } else if (result) {
       throw Error("Only one game is supported");
     } else if (resultToken.test(token)) {
@@ -252,7 +257,8 @@ function setup(fen: string): Record<string, string> {
 
 function pgnText(headers: Record<string, string>, moves: string[]) {
   const tags = Object.entries(headers).map(([k, v]) => `[${k} "${v.replace(/(["\\])/g, "\\$1")}"]`);
-  return `${tags.length ? tags.join("\n") + "\n\n" : ""}${[...moves, headers.Result || "*"].join(" ")}`;
+  moves.push(headers.Result || "*");
+  return `${tags.length ? tags.join("\n") + "\n\n" : ""}${moves.join(" ")}`;
 }
 
 // Share the selected line through the cursor, never later moves, siblings or notes.
@@ -269,7 +275,7 @@ export function exportPgn({ line, headers }: Analysis) {
     moves.push(...node.nags);
     annotations += node.nags.length;
     if (node.comment) {
-      const note = node.comment.includes("}") || node.comment.startsWith(encodedNote)
+      const note = node.comment.includes("}") || node.comment.includes("\0") || node.comment.startsWith(encodedNote)
         ? encodedNote + JSON.stringify(node.comment).replaceAll("}", "\\u007d")
         : node.comment;
       moves.push(`{${note}}`);

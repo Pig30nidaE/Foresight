@@ -60,8 +60,17 @@ test("a shared link keeps the selected variation through the cursor but no answe
   assert.equal(restored.line[restored.ply].fen, game.line[game.ply].fen);
 });
 
-test("notes containing closing braces and the encoding marker survive save and reopen", () => {
-  for (const note of ["A } B \\ and { C", '%lab-note "literal"']) {
+test("consecutive comments stay on their own line and variation when a study is reopened", () => {
+  const pgn = "{root} { } {start} 1.e4 {main} ;second\n e5 ({before} {} ;alternative\n 1...c5 {after} {third}) *";
+  const restored = fromPgn(exportPgn(fromPgn(pgn)).pgn, 2, [0, 1]);
+  assert.deepEqual(restored.line.map(node => node.comment), [
+    "root\nstart", "main\nsecond", "before\nalternative\nafter\nthird",
+  ]);
+  assert.equal(restored.line[1].next[0].comment, "");
+});
+
+test("notes containing closing braces, NUL and the encoding marker survive save and reopen", () => {
+  for (const note of ["A } B \\ and { C", '%lab-note "literal"', "intro\0conclusion"]) {
     const game = updateNote(fromPgn("1. e4 e5 *", 1), note);
     const restored = fromPgn(exportPgn(game).pgn, game.ply, pathToCursor(game));
     assert.equal(restored.line[1].comment, note);
