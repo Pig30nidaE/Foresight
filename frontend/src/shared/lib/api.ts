@@ -76,13 +76,16 @@ export async function* streamGameAnalysis(
   signal?: AbortSignal,
   platform?: Platform,
   reviewProof?: string | null,
+  savedGameId?: string,
 ): AsyncGenerator<AnalysisSSEEvent> {
   const token = await getBackendJwt();
   signal?.throwIfAborted();
   if (!token) throw new Error("Sign-in required");
 
   const url = `${effectiveApiBaseUrl()}/game-analysis/game/stream`;
-  const body = JSON.stringify({ pgn, game_id: gameId, stockfish_depth: stockfishDepth, platform, review_proof: reviewProof });
+  const body = JSON.stringify({
+    pgn, game_id: gameId, stockfish_depth: stockfishDepth, platform, review_proof: reviewProof, saved_game_id: savedGameId,
+  });
   const send = (jwt: string) => fetch(url, {
     method: "POST", body, signal,
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${jwt}` },

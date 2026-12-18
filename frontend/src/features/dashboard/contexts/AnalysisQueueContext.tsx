@@ -21,6 +21,7 @@ export interface QueueItem {
   label: string;
   dashboardHref?: string;
   reviewProof?: string | null;
+  savedGameId?: string;
   status: QueueItemStatus;
   phase: ReviewPhase | null;
   progress: number;
@@ -149,13 +150,14 @@ class AnalysisQueueStore {
     this.emit();
   }
 
-  enqueue(platform: Platform, gameId: string, pgn: string, depth: number, label: string, dashboardHref?: string, reviewProof?: string | null) {
+  enqueue(platform: Platform, gameId: string, pgn: string, depth: number, label: string,
+    dashboardHref?: string, reviewProof?: string | null, savedGameId?: string) {
     const id = reviewId(platform, gameId, depth);
     const existing = this.getItem(platform, gameId, depth, pgn);
     if (existing && existing.status !== "error") return;
     if (this.active?.id === id) this.active.controller.abort();
     this.items = [...this.items.filter((item) => item.id !== id), {
-      id, platform, gameId, pgn, depth, label, dashboardHref, reviewProof,
+      id, platform, gameId, pgn, depth, label, dashboardHref, reviewProof, savedGameId,
       status: "queued", phase: null, progress: 0, totalMoves: 0, result: null, error: null,
     }];
     this.emit();
@@ -201,7 +203,7 @@ class AnalysisQueueStore {
     let phaseDepth = 0;
     try {
       for await (const event of streamGameAnalysis(
-        next.pgn, next.gameId, next.depth, controller.signal, next.platform, next.reviewProof,
+        next.pgn, next.gameId, next.depth, controller.signal, next.platform, next.reviewProof, next.savedGameId,
       )) {
         if (controller.signal.aborted) return;
         switch (event.type) {
@@ -239,7 +241,7 @@ class AnalysisQueueStore {
             this.update(next.id, completed);
             // Provider-backed reviews are already persisted atomically before `complete`.
             if (next.reviewProof) this.refreshProfile();
-            else void this.saveHistory(completed).then(() => this.refreshProfile()).catch(() => {
+            else if (!next.savedGameId) void this.saveHistory(completed).then(() => this.refreshProfile()).catch(() => {
               // An offline history write must not discard a completed local review.
             });
             return;

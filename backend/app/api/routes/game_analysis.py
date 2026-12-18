@@ -12,6 +12,7 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager
 from functools import partial
 from typing import Any, AsyncIterator, Callable, Literal
+from uuid import UUID
 
 import anyio
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
@@ -162,6 +163,7 @@ class GameAnalysisRequest(BaseModel):
     stockfish_depth: Literal[12, 18, 24] = DEFAULT_REVIEW_DEPTH
     platform: Platform | None = None
     review_proof: str | None = Field(default=None, max_length=4096)
+    saved_game_id: UUID | None = None
 
 
 def _summary_from_result(result: PlayerAnalysisResult) -> dict:
@@ -262,10 +264,13 @@ async def analyze_game_stream(
                 final_moves.append(event["data"])
             elif event["type"] == "complete" and final_moves is not None:
                 try:
-                    await persist_review(
+                    saved = await persist_review(
                         user_id=current_user.id, platform=game_req.platform, source=source,
                         proof=game_req.review_proof, pgn=game_req.pgn, final=event, moves=final_moves,
+                        saved_game_id=game_req.saved_game_id,
                     )
+                    if not saved:
+                        return _sse({"type": "error", "message": "Saved game not found"})
                 except SQLAlchemyError as exc:
                     # The database exception may contain private game data in SQL parameters.
                     logger.error("Could not save completed review (%s)", type(exc).__name__)

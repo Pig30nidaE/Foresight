@@ -376,6 +376,32 @@ async def test_history_paging_preserves_ties_and_excludes_expired_games(client):
 
 
 @pytest.mark.anyio
+async def test_stale_replay_cannot_recreate_or_overwrite_a_deleted_review(client, game):
+    http, _ = client
+    http.headers["x-account"] = "first"
+    payload = {"game_id": game.game_id, "platform": game.platform.value, "pgn": PGN,
+               "review_proof": sign_review_game(game, "Alice")}
+    path = "/me/analyzed-games"
+    assert '"complete"' in (await http.post("/game/stream", json=payload)).text
+    original, = (await http.get(path)).json()["items"]
+    replay = {**payload, "saved_game_id": original["id"]}
+    assert '"complete"' in (await http.post("/game/stream", json=replay)).text
+    other = {"x-account": "second"}
+    assert '"error"' in (await http.post("/game/stream", json=replay, headers=other)).text
+    assert (await http.get(path, headers=other)).json()["total"] == 0
+    assert (await http.delete(f'{path}/{original["id"]}')).status_code == 204
+    assert '"error"' in (await http.post("/game/stream", json=replay)).text
+    assert (await http.get(path)).json()["total"] == 0
+
+    # An explicit new review remains allowed, but the old tab cannot replace it.
+    assert '"complete"' in (await http.post("/game/stream", json=payload)).text
+    replacement, = (await http.get(path)).json()["items"]
+    assert replacement["id"] != original["id"]
+    assert '"error"' in (await http.post("/game/stream", json=replay)).text
+    assert (await http.get(path)).json()["items"] == [replacement]
+
+
+@pytest.mark.anyio
 async def test_final_cache_is_per_requester_and_cards_survive_depth_changes(client, game):
     http, sessions = client
     http.headers["x-account"] = "first"

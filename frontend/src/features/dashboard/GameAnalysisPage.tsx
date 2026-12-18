@@ -72,7 +72,7 @@ function GameAnalysisPageContent({ saved }: { saved?: SavedAnalyzedGameDetail })
   const requestedDepth = saved?.depth ?? Number(params.get("depth"));
   const depth = [12, 18, 24].includes(requestedDepth) ? requestedDepth : stockfishDepth;
   const autoStart = !!saved || params.get("autostart") === "1";
-  const reviewKey = JSON.stringify([platform, gameId, depth]);
+  const reviewKey = JSON.stringify([platform, gameId, depth, saved?.id]);
   const autoStarted = useRef<string | null>(null);
   const playedAt = parsePlayedAt(search.get("playedAt"));
   const dashboardHref = username ? recordsHref(platform, username, timeClass, gameId, playedAt) : "/dashboard";
@@ -104,12 +104,12 @@ function GameAnalysisPageContent({ saved }: { saved?: SavedAnalyzedGameDetail })
     if (!autoStart || !isSignedIn || !inputPgn || autoStarted.current === reviewKey) return;
     autoStarted.current = reviewKey;
     if (queueItem && queueItem.status !== "error") return;
-    queue.enqueue(platform, gameId, inputPgn, depth, queueLabel, dashboardHref, proof);
-  }, [autoStart, dashboardHref, depth, gameId, isSignedIn, platform, queue, queueItem, queueLabel, reviewKey, inputPgn, proof]);
+    queue.enqueue(platform, gameId, inputPgn, depth, queueLabel, dashboardHref, proof, saved?.id);
+  }, [autoStart, dashboardHref, depth, gameId, isSignedIn, platform, queue, queueItem, queueLabel, reviewKey, inputPgn, proof, saved?.id]);
 
   const startAnalysis = () => {
     if (!isSignedIn) { void signIn(); return; }
-    if (sourcePgn) queue.enqueue(platform, gameId, sourcePgn, depth, queueLabel, dashboardHref, proof);
+    if (sourcePgn) queue.enqueue(platform, gameId, sourcePgn, depth, queueLabel, dashboardHref, proof, saved?.id);
   };
   const close = () => {
     if (window.opener) window.close();

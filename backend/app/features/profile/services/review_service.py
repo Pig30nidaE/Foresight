@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 from uuid import UUID
 
-from sqlalchemy import ARRAY, Text, and_, cast, delete, func, or_, select
+from sqlalchemy import ARRAY, Text, and_, cast, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,8 +36,8 @@ async def purge_expired_games(db: AsyncSession, *, owner: UUID | None = None) ->
 
 async def persist_review(
     *, user_id: UUID, platform: Platform, source: ReviewSource, proof: str,
-    pgn: str, final: dict, moves: list[dict],
-) -> None:
+    pgn: str, final: dict, moves: list[dict], saved_game_id: UUID | None = None,
+) -> bool:
     # The SSE request can outlive the auth dependency. Read the current link and
     # serialize with account removal or unlinking only at the end of the review.
     async with AsyncSessionLocal.begin() as db:
@@ -45,7 +45,7 @@ async def persist_review(
             select(User.chesscom_username, User.lichess_username).where(User.id == user_id).with_for_update()
         )).one_or_none()
         if account is None:
-            return
+            return False
         username = account.chesscom_username if platform == Platform.chessdotcom else account.lichess_username
         summary, report, cards = await asyncio.to_thread(review_metrics, source, username, pgn, final, moves)
         summary["review_proof"] = proof
@@ -64,19 +64,29 @@ async def persist_review(
             "analyzed_at": now, "expires_at": now + HISTORY_RETENTION,
             "summary": summary, "report": report, "pgn": pgn,
         }
-        history = insert(SavedAnalyzedGame).values(
-            user_id=user_id, platform=platform.value, game_id=game_id, depth=final["depth"], **data,
-        )
-        await db.execute(history.on_conflict_do_update(
-            constraint="uq_saved_analyzed_games_user_platform_game_depth",
-            set_={key: history.excluded[key] for key in data},
-        ))
+        identity = dict(user_id=user_id, platform=platform.value, game_id=game_id, depth=final["depth"])
+        if saved_game_id is not None:
+            # A replay can finish after deletion or after a new review took the
+            # same provider key. Only update the exact row the reader opened.
+            updated = await db.scalar(
+                update(SavedAnalyzedGame).filter_by(id=saved_game_id, pgn=pgn, **identity)
+                .values(**data).returning(SavedAnalyzedGame.id)
+            )
+            if updated is None:
+                return False
+        else:
+            history = insert(SavedAnalyzedGame).values(**identity, **data)
+            await db.execute(history.on_conflict_do_update(
+                constraint="uq_saved_analyzed_games_user_platform_game_depth",
+                set_={key: history.excluded[key] for key in data},
+            ))
         if cards:
             # The unique key intentionally omits depth, player perspective and review id.
             await db.execute(insert(BrilliantCard).values([
                 {"user_id": user_id, "platform": platform.value, "game_id": game_id, **card}
                 for card in cards
             ]).on_conflict_do_nothing(constraint="uq_brilliant_cards_move"))
+        return True
 
 
 async def collection_count(db: AsyncSession, user_id: UUID) -> int:
