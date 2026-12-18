@@ -1,7 +1,7 @@
 import asyncio
 import weakref
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 import pytest
 
@@ -50,6 +50,64 @@ async def test_concurrent_tactical_requests_share_only_the_matching_analysis(app
         assert first.json() == second.json()
         assert calls == [None, 0]
         assert (await client.get(f"{path}/progress")).json()["status"] == "completed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [404, 429, 502, 504])
+async def test_tactical_waiter_receives_the_same_provider_error(app, monkeypatch, status):
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def load(*args):
+        nonlocal calls
+        calls += 1
+        started.set()
+        await release.wait()
+        raise HTTPException(status, "Provider error", headers={"Retry-After": "42"} if status == 429 else None)
+
+    monkeypatch.setattr(stats_route, "load_games", load)
+    monkeypatch.setattr(stats_route, "tactical_job_store", TacticalJobStore())
+    path = "/api/v1/stats/tactical-patterns/lichess/test"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        leader = asyncio.create_task(client.get(path))
+        await asyncio.wait_for(started.wait(), 2)
+        asyncio.get_running_loop().call_soon(release.set)
+        waiter = await asyncio.wait_for(client.get(path), 2)
+        first = await leader
+    assert calls == 1 and first.status_code == waiter.status_code == status
+    assert first.json() == waiter.json()
+    assert first.headers.get("retry-after") == waiter.headers.get("retry-after") == ("42" if status == 429 else None)
+
+
+@pytest.mark.asyncio
+async def test_expired_tactical_fetch_cannot_complete_over_a_newer_window(app, monkeypatch):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def load(*args):
+        if not started.is_set():
+            started.set()
+            await release.wait()
+        return []
+
+    store = TacticalJobStore()
+    monkeypatch.setattr(stats_route, "load_games", load)
+    monkeypatch.setattr(stats_route, "tactical_job_store", store)
+    path = "/api/v1/stats/tactical-patterns/lichess/test"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        leader = asyncio.create_task(client.get(path))
+        await asyncio.wait_for(started.wait(), 2)
+        try:
+            progress = (await client.get(f"{path}/progress")).json()
+            store.active(progress["request_key"]).updated_at -= stats_route.TACTICAL_STALE_SEC
+            assert (await client.get(f"{path}/progress")).json()["status"] == "failed"
+            assert (await client.get(path)).status_code == 200
+            replacement = (await client.get(f"{path}/progress")).json()
+        finally:
+            release.set()
+        assert (await leader).status_code == 504
+        assert replacement["job_id"] != progress["job_id"]
+        assert replacement["status"] == "completed"
+        assert (await client.get(f"{path}/progress")).json() == replacement
 
 
 @pytest.mark.asyncio
@@ -110,7 +168,7 @@ def test_bounded_progress_history_releases_results_but_not_active_requests():
 
 
 @pytest.mark.anyio
-async def test_tactical_error_does_not_echo_private_details_in_progress(app, monkeypatch):
+async def test_tactical_error_does_not_echo_private_details_in_progress(app, monkeypatch, caplog):
     async def failed_load(*args, **kwargs):
         raise RuntimeError("private provider diagnostics")
 
@@ -123,7 +181,7 @@ async def test_tactical_error_does_not_echo_private_details_in_progress(app, mon
     assert failure.status_code == 500
     assert progress.json()["status"] == "failed"
     assert progress.json()["error"] == failure.json()["detail"]
-    assert "private provider" not in failure.text + progress.text
+    assert "private provider" not in failure.text + progress.text + caplog.text
 
 
 def sample_game(i, *, black=False, opening="Sicilian: Open"):

@@ -8,6 +8,7 @@ import logging
 import time
 from fastapi import APIRouter, HTTPException, Query
 from typing import Optional
+from urllib.parse import quote
 from app.models.schemas import Platform
 from app.api.routes.games import load_games
 from app.features.dashboard.services.analysis import AnalysisService
@@ -36,8 +37,8 @@ def _tactical_request_key(
     return ":".join([
         TACTICAL_REQUEST_VERSION,
         str(platform),
-        username.lower(),
-        time_class,
+        quote(username.lower(), safe=""),
+        quote(time_class, safe=""),
         str(max_games),
         "" if since_ms is None else str(since_ms),
         "" if until_ms is None else str(until_ms),
@@ -47,9 +48,14 @@ def _tactical_request_key(
 def _active_tactical_job(key: str) -> TacticalJob | None:
     job = tactical_job_store.active(key)
     if job and time.time() - job.updated_at >= TACTICAL_STALE_SEC:
-        tactical_job_store.fail_job(job, "전술 분석 시간 초과")
+        tactical_job_store.fail_job(job, "전술 분석 시간 초과", 504)
         return None
     return job
+
+
+def _check_tactical_job(job: TacticalJob) -> None:
+    if job.error is not None:
+        raise HTTPException(status_code=job.error_status, detail=job.error, headers=job.error_headers)
 
 
 @router.get("/tactical-patterns/{platform}/{username}/progress")
@@ -201,8 +207,7 @@ async def get_tactical_patterns(
         except asyncio.TimeoutError:
             # Check for progress since joining before expiring the leader.
             continue
-        if existing.error is not None:
-            raise HTTPException(status_code=500, detail=existing.error)
+        _check_tactical_job(existing)
         return existing.result
 
     job = tactical_job_store.create_job(
@@ -214,28 +219,14 @@ async def get_tactical_patterns(
     )
 
     try:
-        logger.info(
-            "[tactical-patterns] start request_key=%s job_id=%s platform=%s username=%s time_class=%s max_games=%d",
-            request_key,
-            job.job_id,
-            platform,
-            username,
-            time_class,
-            max_games,
-        )
+        logger.info("[tactical-patterns] start job_id=%s platform=%s max_games=%d", job.job_id, platform, max_games)
         job.advance(5, "fetching", "최근 게임을 수집 중", 0, max_games)
 
         games = await load_games(platform, username, time_class, max_games, since_ms, until_ms)
-
+        _check_tactical_job(job)
         if time_class != "all":
             games = [g for g in games if g.time_class == time_class]
-        logger.info(
-            "[tactical-patterns] fetched request_key=%s job_id=%s games=%d",
-            request_key,
-            job.job_id,
-            len(games),
-        )
-        job.advance(25, "fetched", "게임 수집 완료, 전술 분석 시작", min(len(games), max_games), len(games))
+        job.advance(25, "fetched", "게임 수집 완료, 전술 분석 시작", 0, len(games))
         loop = asyncio.get_running_loop()
         result = await asyncio.wait_for(
             asyncio.to_thread(
@@ -244,32 +235,24 @@ async def get_tactical_patterns(
             ),
             timeout=TACTICAL_ANALYZE_TIMEOUT_SEC,
         )
+        _check_tactical_job(job)
         tactical_job_store.complete_job(job, result, total_games=len(games))
-        logger.info(
-            "[tactical-patterns] completed request_key=%s job_id=%s total_games=%d",
-            request_key,
-            job.job_id,
-            len(games),
-        )
+        logger.info("[tactical-patterns] completed job_id=%s total_games=%d", job.job_id, len(games))
         return result
     except asyncio.CancelledError:
-        tactical_job_store.fail_job(job, "전술 분석 취소")
+        tactical_job_store.fail_job(job, "전술 분석 취소", 503)
         raise
     except HTTPException as exc:
-        tactical_job_store.fail_job(job, str(exc.detail))
+        tactical_job_store.fail_job(job, str(exc.detail), exc.status_code, exc.headers)
         raise
     except asyncio.TimeoutError:
-        tactical_job_store.fail_job(job, "전술 분석 시간 초과")
-        logger.error(
-            "[tactical-patterns] timeout request_key=%s job_id=%s timeout_sec=%s",
-            request_key,
-            job.job_id,
-            TACTICAL_ANALYZE_TIMEOUT_SEC,
-        )
-        raise HTTPException(status_code=504, detail="전술 분석 시간이 초과되었습니다. max_games를 낮춰 다시 시도해주세요.")
+        detail = "전술 분석 시간이 초과되었습니다. max_games를 낮춰 다시 시도해주세요."
+        tactical_job_store.fail_job(job, detail, 504)
+        logger.error("[tactical-patterns] timeout job_id=%s", job.job_id)
+        raise HTTPException(status_code=504, detail=detail)
     except Exception as e:
         tactical_job_store.fail_job(job, TACTICAL_FAILURE)
-        logger.exception("[tactical-patterns] 분석 실패 user=%s time_class=%s", username, time_class)
+        logger.error("[tactical-patterns] failed job_id=%s error=%s", job.job_id, type(e).__name__)
         raise HTTPException(status_code=500, detail=TACTICAL_FAILURE) from e
 
 

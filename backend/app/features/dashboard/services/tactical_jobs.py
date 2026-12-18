@@ -23,6 +23,8 @@ class TacticalJob:
     total_games: int = 0
     analyzed_games: int = 0
     error: Optional[str] = None
+    error_status: int = 500
+    error_headers: dict[str, str] | None = None
     result: Any = None
     finished: asyncio.Event = field(default_factory=asyncio.Event)
     created_at: float = field(default_factory=time.time)
@@ -89,11 +91,15 @@ class TacticalJobStore:
             self._recent.popitem(last=False)
         job.finished.set()
 
-    def fail_job(self, job: TacticalJob, error: str) -> None:
+    def fail_job(
+        self, job: TacticalJob, error: str, status: int = 500, headers: dict[str, str] | None = None,
+    ) -> None:
         if job.finished.is_set():
             return
         job.status = "failed"
         job.error = job.message = error
+        job.error_status = status
+        job.error_headers = headers
         self._finish(job)
 
     def complete_job(self, job: TacticalJob, result: Any, total_games: int) -> None:
