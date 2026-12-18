@@ -21,6 +21,16 @@ test("attempts and finishes stop the clock at the recorded values", () => {
   assert.equal(clockSnapshot([turn, event(2, "finished", 0)], undefined, start + 50000).active, null);
 });
 
+test("replay retains the initial clock when a game finishes without a provider turn", () => {
+  const forced = event(1, "move", 1, { forced: true });
+  const finish = event(2, "finished", 1, { clock_ms: { white: 900000, black: 900000 } });
+  for (const selected of [null, 0, 1]) {
+    assert.deepEqual(clockSnapshot([forced, finish], selected, start), {
+      white: 900000, black: 900000, active: null,
+    });
+  }
+});
+
 test("replay uses the settled clock at the selected move, never a later turn", () => {
   const attempt = event(2, "attempt", 1, { clock_ms: { white: 897000, black: 900000 } });
   const next = event(3, "turn", 2, { color: "black", clock_ms: { white: 897000, black: 900000 } });

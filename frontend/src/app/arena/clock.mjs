@@ -5,7 +5,9 @@ export function clockSnapshot(events, selectedPly, now) {
   if (!timed.length) return null;
   if (selectedPly !== undefined) {
     const settled = selectedPly == null ? null : [...timed].reverse().find((event) => event.type === "attempt" && event.ply <= selectedPly);
-    const initial = timed.find((event) => event.type === "turn");
+    // A game can finish without a provider turn (a terminal starting position
+    // or only forced moves); its final clock is also its initial clock.
+    const initial = timed.find((event) => event.type === "turn") ?? timed.find((event) => event.type === "finished");
     const snapshot = settled ?? initial;
     return snapshot ? { ...snapshot.data.clock_ms, active: null } : null;
   }
