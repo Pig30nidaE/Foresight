@@ -31,8 +31,8 @@ async def get_performance_summary(
         return analysis_svc.get_performance_summary(username, platform, games, time_class)
     except LichessRateLimitedError:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Player analysis failed") from exc
 
 
 @router.get("/openings/{platform}/{username}")
@@ -59,8 +59,8 @@ async def get_opening_stats(
         return analysis_svc.get_opening_stats(rows, top_n)
     except LichessRateLimitedError:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Player analysis failed") from exc
 
 
 @router.get("/opponent/{platform}/{username}")
@@ -102,5 +102,5 @@ async def get_opponent_analysis(
         }
     except LichessRateLimitedError:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Player analysis failed") from exc

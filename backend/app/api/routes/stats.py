@@ -23,6 +23,7 @@ tactical_svc = TacticalAnalysisService()
 TACTICAL_REQUEST_VERSION = "v2026-03-14-1"
 TACTICAL_STALE_SEC = 300
 TACTICAL_ANALYZE_TIMEOUT_SEC = 900
+TACTICAL_FAILURE = "전술 분석 실패"
 
 
 def _tactical_request_key(
@@ -129,8 +130,8 @@ async def get_first_move_stats(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"  → ERROR: {str(e)}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("First move analysis failed")
+        raise HTTPException(status_code=500, detail="First move analysis failed") from e
 
 
 @router.get("/opening-tree/{platform}/{username}")
@@ -170,8 +171,8 @@ async def get_opening_tree(
         return analysis_svc.get_opening_tree(rows, depth)
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Game statistics unavailable") from exc
 
 
 @router.get("/opening-best-worst/{platform}/{username}")
@@ -195,8 +196,8 @@ async def get_best_worst_openings(
         return analysis_svc.get_best_worst_openings(df, min_games)
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Game statistics unavailable") from exc
 
 
 @router.get("/time-pressure/{platform}/{username}")
@@ -225,8 +226,8 @@ async def get_time_pressure(
         return analysis_svc.get_time_pressure_stats(parsed, username)
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Game statistics unavailable") from exc
 
 
 @router.get("/tactical-patterns/{platform}/{username}")
@@ -278,7 +279,7 @@ async def get_tactical_patterns(
                         )
                         return latest.result
                     if latest.status == "failed":
-                        raise HTTPException(status_code=500, detail=latest.error or "전술 분석 실패")
+                        raise HTTPException(status_code=500, detail=latest.error or TACTICAL_FAILURE)
                     # 오래 정체된 running/queued job은 무한 대기를 끊고 재시작한다.
                     if (time.time() - latest.updated_at) > TACTICAL_STALE_SEC or (time.time() - joined_at) > (TACTICAL_STALE_SEC + 30):
                         logger.warning(
@@ -383,9 +384,9 @@ async def get_tactical_patterns(
         )
         raise HTTPException(status_code=504, detail="전술 분석 시간이 초과되었습니다. max_games를 낮춰 다시 시도해주세요.")
     except Exception as e:
-        tactical_job_store.fail_job(job.job_id, str(e))
+        tactical_job_store.fail_job(job.job_id, TACTICAL_FAILURE)
         logger.exception("[tactical-patterns] 분석 실패 user=%s time_class=%s", username, time_class)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=TACTICAL_FAILURE) from e
 
 
 @router.get("/tactical-patterns/{platform}/{username}/ai-insights")
@@ -425,4 +426,4 @@ async def get_tactical_ai_insights(
         raise
     except Exception as e:
         logger.exception("[tactical-ai-insights] 분석 실패 user=%s time_class=%s", username, time_class)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=TACTICAL_FAILURE) from e

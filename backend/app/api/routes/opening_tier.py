@@ -97,7 +97,7 @@ async def get_global_opening_tiers(
                 "openings": [],
                 "total_openings": 0,
             }
-        raise HTTPException(status_code=503, detail=str(exc))
+        raise HTTPException(status_code=503, detail="Opening tiers unavailable") from exc
     openings = _service.filter_openings(openings, q)
     if not (q or "").strip():
         openings = [row for row in openings if not row.get("is_minor", False)]
@@ -149,7 +149,7 @@ async def get_opening_detail_route(
     try:
         result = await get_opening_detail(eco=eco, name=name, color=color)
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        raise HTTPException(status_code=502, detail="Opening data unavailable") from exc
     return result
 
 
@@ -182,7 +182,7 @@ async def export_opening_tiers(
             rating, speed, color, allow_fetch_if_missing=True
         )
     except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        raise HTTPException(status_code=502, detail="Opening data unavailable") from exc
 
     if format == "csv":
         content = _service.export_to_csv(openings, rating, speed, color)

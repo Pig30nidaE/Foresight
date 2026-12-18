@@ -5,6 +5,7 @@ import pytest
 import app.api.routes.games as games_route
 import app.api.routes.stats as stats_route
 from app.api.routes.stats import router as stats_router
+from app.features.dashboard.services.tactical_jobs import TacticalJobStore
 
 
 @pytest.fixture()
@@ -12,6 +13,23 @@ def app():
     app = FastAPI()
     app.include_router(stats_router, prefix="/api/v1/stats")
     return app
+
+
+@pytest.mark.anyio
+async def test_tactical_error_does_not_echo_private_details_in_progress(app, monkeypatch):
+    async def failed_load(*args, **kwargs):
+        raise RuntimeError("private provider diagnostics")
+
+    monkeypatch.setattr(stats_route, "load_games", failed_load)
+    monkeypatch.setattr(stats_route, "tactical_job_store", TacticalJobStore())
+    path = "/api/v1/stats/tactical-patterns/lichess/test"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        failure = await client.get(path)
+        progress = await client.get(f"{path}/progress")
+    assert failure.status_code == 500
+    assert progress.json()["status"] == "failed"
+    assert progress.json()["error"] == failure.json()["detail"]
+    assert "private provider" not in failure.text + progress.text
 
 
 @pytest.mark.anyio

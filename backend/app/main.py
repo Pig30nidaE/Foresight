@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -76,6 +77,16 @@ app.mount("/uploads", StaticFiles(directory=str(_LOCAL_UPLOADS_DIR)), name="uplo
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     response = await call_next(request)
+    # These two anonymous endpoints carry a revocable draft or a signed game.
+    if "authorization" in request.headers or request.scope.get("endpoint") in (
+        forum.get_shared_draft, games.get_recent_games,
+    ):
+        cache = "private, no-store"
+        if "no-transform" in response.headers.get("Cache-Control", ""):
+            cache += ", no-transform"
+        response.headers["Cache-Control"] = cache
+    elif response.status_code >= 400:
+        response.headers.setdefault("Cache-Control", "no-store")
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault(
@@ -91,36 +102,29 @@ async def security_headers(request: Request, call_next):
     return response
 
 
-@app.middleware("http")
-async def postgres_unreachable_returns_503(request: Request, call_next):
-    try:
-        return await call_next(request)
-    except OperationalError:
-        logger.warning("PostgreSQL OperationalError (connection failed)")
-        return JSONResponse(
-            status_code=503,
-            content={
-                "detail": (
-                    "Cannot connect to PostgreSQL. If the API runs in Docker Compose, set "
-                    "DATABASE_URL host to `db` (not `localhost`). For Postgres on your host machine, "
-                    "use `host.docker.internal` as hostname. See docs/forum-setup-checklist.md."
-                )
-            },
-        )
-    except OSError as e:
-        if getattr(e, "errno", None) in (errno.ECONNREFUSED, errno.EADDRNOTAVAIL):
-            logger.warning("PostgreSQL network error errno=%s", getattr(e, "errno", None))
-            return JSONResponse(
-                status_code=503,
-                content={
-                    "detail": (
-                        "Cannot reach PostgreSQL. Inside a container, `localhost` is the container itself — "
-                        "use Compose service name `db` or `host.docker.internal`. "
-                        "Remove `ssl=require` from DATABASE_URL when using local Postgres without TLS."
-                    )
-                },
-            )
-        raise
+@app.exception_handler(RequestValidationError)
+async def validation_error(_request: Request, exc: RequestValidationError):
+    # FastAPI can include the entire submitted document in `input` and `ctx`.
+    return JSONResponse(status_code=422, content={
+        "detail": [
+            {"type": item["type"], "loc": item["loc"], "msg": item["msg"]}
+            for item in exc.errors()
+        ],
+    })
+
+
+@app.exception_handler(OperationalError)
+@app.exception_handler(OSError)
+async def connection_error(_request: Request, exc: OperationalError | OSError):
+    if isinstance(exc, OSError) and exc.errno not in (errno.ECONNREFUSED, errno.EADDRNOTAVAIL):
+        raise exc
+    logger.warning("Service connection failed: %s", type(exc).__name__)
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Service temporarily unavailable"},
+        headers={"Retry-After": "5"},
+    )
+
 
 # CORS 설정
 # - allow_origins: 명시 허용 목록만 허용 (FORESIGHT_CORS_ORIGINS + 기본값)

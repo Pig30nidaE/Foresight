@@ -1,0 +1,66 @@
+import errno
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy.exc import OperationalError
+
+from app.api.routes import forum, games
+from app.main import app
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setitem(app.dependency_overrides, forum.get_async_session, lambda: None)
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+
+
+@pytest.mark.anyio
+async def test_bad_query_keeps_field_diagnostic_but_not_input(client):
+    async with client:
+        response = await client.get("/api/v1/games/lichess/player", params={"max_games": "private-marker"})
+    assert response.status_code == 422
+    error = response.json()["detail"][0]
+    assert error["loc"] == ["query", "max_games"] and error["msg"]
+    assert "private-marker" not in response.text
+    assert "no-store" in response.headers["cache-control"]
+
+
+@pytest.mark.anyio
+async def test_cache_scope_for_games_shared_drafts_and_authenticated_requests(client, monkeypatch):
+    async def shared_draft(db, token):
+        return {"title": "Private draft"}
+
+    async def empty_history(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(forum.saved_articles, "shared_draft", shared_draft)
+    monkeypatch.setattr(games, "load_games", empty_history)
+    async with client:
+        draft = await client.get("/api/v1/forum/shared/test")
+        history = await client.get("/api/v1/games/lichess/player")
+        authenticated = await client.get("/health", headers={"Authorization": "Bearer test"})
+        public = await client.get("/health")
+    for response in (draft, history, authenticated):
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "private, no-store"
+    assert "private" not in public.headers.get("cache-control", "")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("error", [
+    OperationalError("private query", {}, Exception("internal host")),
+    ConnectionRefusedError(errno.ECONNREFUSED, "internal host"),
+    OSError(errno.EADDRNOTAVAIL, "internal host"),
+])
+async def test_connection_error_preserves_security_headers_without_diagnostics(client, monkeypatch, error):
+    async def disconnected(db, token):
+        raise error
+
+    monkeypatch.setattr(forum.saved_articles, "shared_draft", disconnected)
+    async with client:
+        response = await client.get("/api/v1/forum/shared/test")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Service temporarily unavailable"}
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert "no-store" in response.headers["cache-control"]
+    assert int(response.headers["retry-after"]) > 0

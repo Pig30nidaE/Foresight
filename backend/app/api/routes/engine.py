@@ -183,5 +183,5 @@ async def get_move_quality(
     except LichessRateLimitedError:
         raise
     except Exception as exc:
-        logger.exception(f"[{username}] move-quality 분석 실패: {exc}")
-        raise HTTPException(status_code=500, detail=str(exc))
+        logger.exception("Move quality analysis failed")
+        raise HTTPException(status_code=500, detail="Move quality analysis failed") from exc

@@ -76,7 +76,8 @@ async def test_global_endpoint_service_error(app, monkeypatch):
             headers={"x-foresight-client": "web-ui"},
         )
     assert resp.status_code == 503
-    assert "explorer unreachable" in resp.json().get("detail", "")
+    assert "explorer unreachable" not in resp.text
+    assert resp.json()["detail"] == "Opening tiers unavailable"
 
 
 @pytest.mark.anyio
