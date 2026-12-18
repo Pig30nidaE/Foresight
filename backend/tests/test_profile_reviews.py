@@ -259,6 +259,37 @@ async def test_history_search_treats_game_id_wildcards_as_text(client):
 
 
 @pytest.mark.anyio
+async def test_history_paging_preserves_ties_and_excludes_expired_games(client):
+    http, sessions = client
+    http.headers["x-account"] = "first"
+    owner = (await http.get("/me")).json()["id"]
+    stamp = datetime.now(timezone.utc)
+    async with sessions.begin() as db:
+        account = await db.scalar(select(User).where(User.id == owner))
+        db.add_all([
+            SavedAnalyzedGame(
+                user_id=account.id, game_id=f"match-{i}", label="QA player", depth=12,
+                analyzed_at=stamp, expires_at=stamp + timedelta(days=1 if i < 51 else -1),
+            )
+            for i in range(52)
+        ])
+
+    async def fetch(page):
+        res = await http.get("/me/analyzed-games", params={"page": page, "page_size": 50, "q": "player"})
+        assert res.status_code == 200
+        return res.json()
+
+    first, last, empty = [await fetch(page) for page in (1, 2, 3)]
+    assert first["total"] == last["total"] == empty["total"] == 51
+    assert (len(first["items"]), len(last["items"]), empty["items"]) == (50, 1, [])
+    assert {g["game_id"] for g in first["items"] + last["items"]} == {f"match-{i}" for i in range(51)}
+    path = f'/me/analyzed-games/{last["items"][0]["id"]}'
+    assert (await http.delete(path)).status_code == 204
+    assert (await http.delete(path)).status_code == 404
+    assert await fetch(2) == {"total": 50, "items": []}
+
+
+@pytest.mark.anyio
 async def test_final_cache_is_per_requester_and_cards_survive_depth_changes(client, game):
     http, sessions = client
     http.headers["x-account"] = "first"

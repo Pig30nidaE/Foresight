@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi import HTTPException, Request, UploadFile, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
@@ -502,30 +502,15 @@ async def get_my_analyzed_games_handler(
                 )
             )
 
-    total = (
-        await db.execute(
-            select(func.count()).select_from(SavedAnalyzedGame).where(*where_clause)
-        )
-    ).scalar_one()
-
-    offset = (page - 1) * page_size
-    rows = (
-        (
-            await db.execute(
-                select(SavedAnalyzedGame)
-                .where(*where_clause)
-                .order_by(SavedAnalyzedGame.analyzed_at.desc(), SavedAnalyzedGame.id.desc())
-                .offset(offset)
-                .limit(page_size)
-            )
-        )
-        .scalars()
-        .all()
+    stmt = (
+        select(SavedAnalyzedGame)
+        .where(*where_clause)
+        .order_by(SavedAnalyzedGame.analyzed_at.desc(), SavedAnalyzedGame.id.desc())
     )
-
+    rows, total = await _activity_page(db, stmt, page, page_size)
     return SavedAnalyzedGameListResponse(
-        total=int(total),
-        items=[_to_saved_analyzed_game_item(row) for row in rows],
+        total=total,
+        items=[_to_saved_analyzed_game_item(row[0]) for row in rows],
     )
 
 
@@ -564,11 +549,13 @@ async def delete_my_analyzed_game_handler(
     if parsed_id is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Saved game not found")
 
-    row = await db.get(SavedAnalyzedGame, parsed_id)
-    if row is None or row.user_id != me.id:
+    deleted = await db.scalar(
+        delete(SavedAnalyzedGame)
+        .where(SavedAnalyzedGame.id == parsed_id, SavedAnalyzedGame.user_id == me.id)
+        .returning(SavedAnalyzedGame.id)
+    )
+    if deleted is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Saved game not found")
-
-    await db.delete(row)
     await db.commit()
 
 
