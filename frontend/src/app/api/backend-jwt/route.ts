@@ -21,8 +21,7 @@ export async function GET() {
     });
   }
 
-  const provider = String((session as any).provider ?? "");
-  const providerAccountId = String((session as any).providerAccountId ?? "");
+  const { provider, providerAccountId } = session;
 
   if (!provider || !providerAccountId) {
     return new Response(JSON.stringify({ detail: "Missing provider claims in session" }), {
