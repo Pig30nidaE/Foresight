@@ -31,7 +31,7 @@ import { useTranslation } from "@/shared/lib/i18n";
 
 type ForumBoardEditOverlayProps = {
   onClose: () => void;
-  onDone: () => void;
+  onDone: (san: string[]) => void;
   error?: string;
   importTools: ReactNode;
   boardFen: string;
@@ -537,7 +537,7 @@ export default function ForumBoardEditOverlay({
           {error && <p role="alert" className="text-sm text-chess-accent">{error}</p>}
           <button
             type="button"
-            onClick={onDone}
+            onClick={() => onDone(line.san)}
             disabled={busy || recognizing}
             className="w-full rounded-lg bg-chess-analysis py-2 text-sm font-medium text-chess-surface hover:brightness-105"
           >

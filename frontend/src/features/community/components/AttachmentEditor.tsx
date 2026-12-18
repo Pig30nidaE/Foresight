@@ -6,6 +6,7 @@ import { FileUp } from "lucide-react";
 import { getBoardPosts, getForumPosts } from "../api";
 import { useTranslation } from "@/shared/lib/i18n";
 import { usePgnInput } from "@/features/lab/analysis/usePgnInput";
+import { appendMainLine } from "@/features/lab/analysis/game";
 import { apiErrorDetail } from "@/shared/lib/apiErrorDetail";
 import { boardAnnotationsToPayload, emptyBoardAnnotations, normalizeBoardAnnotationsFromApi } from "../lib/forumBoardAnnotations";
 import { buildPgnFromStartAndUcis, DEFAULT_START_FEN, readPgnRecord, type PgnRecord } from "../lib/forumChess";
@@ -87,9 +88,21 @@ export default function AttachmentEditor({ initial, onClose, onSave }: { initial
     setAnnotations(emptyBoardAnnotations());
     setError("");
   }
-  function save() {
-    const unchanged = sameLine && (record || fen === original.fen);
-    const pgn = unchanged ? original.pgn : moves.length ? buildPgnFromStartAndUcis(start, moves) : null;
+  function save(san: string[]) {
+    let pgn: string | null = null;
+    if (sameLine && (record || fen === original.fen)) {
+      pgn = original.pgn;
+    } else if (original.pgn && start === original.start && moves.length > original.moves.length &&
+               original.moves.every((move, i) => moves[i] === move)) {
+      try {
+        const extended = appendMainLine(original.pgn, original.fen, san.slice(original.moves.length));
+        if (!extended.tooLarge) pgn = extended.pgn;
+      } catch {
+        // Do not silently replace a game we cannot round-trip with just its moves.
+      }
+    } else if (moves.length) {
+      pgn = buildPgnFromStartAndUcis(start, moves);
+    }
     if (moves.length && !pgn) { setError(t("forum.error.pgnBuildFailed")); return; }
     onSave({ pgn_text: pgn, fen_initial: pgn || record ? start : fen, board_annotations: boardAnnotationsToPayload(annotations) });
   }

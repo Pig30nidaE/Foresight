@@ -247,6 +247,16 @@ export function play(game: Analysis, moves: string[]): Analysis {
   return { ...game, headers, line, ply: ply + 1 };
 }
 
+// The forum recorder is linear. Extend the original tree rather than rebuilding
+// the entire game from its main line and losing the author's variations.
+export function appendMainLine(pgn: string, expectedFen: string, continuation: string[]) {
+  const original = fromPgn(pgn);
+  if (original.line[original.ply].fen !== expectedFen) throw Error("PGN position mismatch");
+  const extended = play(original, continuation);
+  if (extended.headers.PlyCount !== undefined) extended.headers.PlyCount = String(extended.line.length - 1);
+  return exportPgn(extended);
+}
+
 export function moveLabel({ color, number, san }: PlayedMove) {
   return `${number}${color === "w" ? "." : "..."} ${san}`;
 }

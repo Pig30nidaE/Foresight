@@ -91,7 +91,8 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
       for (const [key, text] of Object.entries(paper.notes)) {
         if (line[Number(key)] && line[Number(key)].fen === positions[Number(key)]?.fen) notes[key] = text;
       }
-      changePaper({ notes, ply: line.length - 1, variation: "", variation_ply: 0 });
+      const extended = line.length > positions.length && positions.every((pos, i) => pos.fen === line[i].fen);
+      changePaper({ notes, ply: line.length - 1, ...(!extended && { variation: "", variation_ply: 0 }) });
     }
     setAttachment(next);
     setBoardOpen(false);

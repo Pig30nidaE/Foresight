@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Chess } from "chess.js";
-import { MAX_PGN, TRAP, exportPgn, follow, fromFen, fromPgn, pathToCursor, play, positionPgn, removeMove, threefold, updateNote } from "./game.ts";
+import { MAX_PGN, TRAP, appendMainLine, exportPgn, follow, fromFen, fromPgn, pathToCursor, play, positionPgn, removeMove, threefold, updateNote } from "./game.ts";
 
 test("nested sidelines retain their notes, selection and original main line", () => {
   const main = fromPgn('1.e4 e5 (1...c5 $1 {Sicilian} 2.Nf3 (2.Nc3 Nc6)) 2.Nf3 *');
@@ -17,6 +17,32 @@ test("nested sidelines retain their notes, selection and original main line", ()
   assert.equal(restored.line[2].comment, "Sicilian");
   assert.equal(restored.line.at(-1).move.san, "Nc6");
   assert.equal(fromPgn(saved.pgn).line.at(-1).fen, main.line.at(-1).fen);
+});
+
+test("extending a recorded line preserves annotations, variations and the correct result", () => {
+  const pgn = '[Event "Practice"]\n[PlyCount "2"]\n\n1. f3 $2 {weak} e5 (1... d5 {also fine}) 1-0';
+  const end = fromPgn(pgn).line.at(-1).fen;
+  const result = appendMainLine(pgn, end, ["g4", "Qh4#"]);
+  const game = fromPgn(result.pgn);
+  assert.equal(game.headers.Event, "Practice");
+  assert.equal(game.headers.Result, "0-1");
+  assert.equal(game.headers.PlyCount, "4");
+  assert.equal(game.line.at(-1).move.san, "Qh4#");
+  assert.equal(game.line[1].comment, "weak");
+  assert.deepEqual(game.line[1].nags, ["$2"]);
+  assert.equal(game.line[1].next[1].comment, "also fine");
+  assert.throws(() => appendMainLine(pgn, game.line[1].fen, ["g4"]));
+});
+
+test("a continuation after a black underpromotion retains the custom position and sidelines", () => {
+  const fen = "4k3/8/8/8/8/8/p7/4K3 b - - 0 34";
+  const pgn = `[SetUp "1"]\n[FEN "${fen}"]\n\n34... a1=N (34... a1=Q+) *`;
+  const updated = appendMainLine(pgn, fromPgn(pgn).line[1].fen, ["Kd2"]);
+  const game = fromPgn(updated.pgn);
+  assert.equal(game.line[0].fen, fen);
+  assert.equal(game.line[0].next[1].move.san, "a1=Q+");
+  assert.equal(game.line[2].move.number, 35);
+  assert.equal(game.line[2].move.san, "Kd2");
 });
 
 test("a played side line can be removed without destroying the mate or disclosing private information", () => {
