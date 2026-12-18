@@ -6,7 +6,7 @@ import type { OpeningTreeNode } from "@/features/dashboard/types";
 import OpeningGameListModal from "@/features/dashboard/components/modals/OpeningGameListModal";
 import { useTranslation } from "@/shared/lib/i18n";
 import { useBodyScrollLock } from "@/shared/lib/useBodyScrollLock";
-import { PixelCaretRightGlyph, PixelXGlyph } from "@/shared/components/ui/PixelGlyphs";
+import { ChevronRight, X } from "lucide-react";
 
 interface Props {
   data: OpeningTreeNode[];
@@ -67,7 +67,8 @@ function OpeningPieChart({
     const r = 85;
     const popDist = 6;
 
-    return data.map((node, index) => {
+    const slices = [];
+    for (const [index, node] of data.entries()) {
       const percentage = (node.games / totalGames) * 100;
       const angle = (node.games / totalGames) * 360;
       const startAngle = currentAngle;
@@ -92,7 +93,7 @@ function OpeningPieChart({
         ? `M ${cx0} ${cy0 - r} A ${r} ${r} 0 1 1 ${cx0} ${cy0 + r} A ${r} ${r} 0 1 1 ${cx0} ${cy0 - r}`
         : `M ${cx0} ${cy0} L ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2} Z`;
 
-      return {
+      slices.push({
         node,
         percentage,
         angle,
@@ -102,8 +103,9 @@ function OpeningPieChart({
         midAngle,
         popOutX,
         popOutY,
-      };
-    });
+      });
+    }
+    return slices;
   }, [data, totalGames]);
 
   const maxLegendItems = 12;
@@ -311,7 +313,8 @@ function OpeningDetailModal({
   const toggleParent = (parentName: string) => {
     setExpandedParents((prev) => {
       const next = new Set(prev);
-      next.has(parentName) ? next.delete(parentName) : next.add(parentName);
+      if (next.has(parentName)) next.delete(parentName);
+      else next.add(parentName);
       return next;
     });
   };
@@ -389,7 +392,7 @@ function OpeningDetailModal({
             className="text-chess-muted hover:text-chess-primary transition-colors shrink-0 ml-3 p-1"
             aria-label="닫기"
           >
-            <PixelXGlyph size={22} />
+            <X size={22} aria-hidden />
           </button>
         </div>
 
@@ -476,7 +479,7 @@ function OpeningDetailModal({
                             className={`text-chess-muted text-xs w-4 shrink-0 inline-flex justify-center transition-transform duration-200
                             ${isExpanded ? "rotate-90" : ""}`}
                           >
-                            <PixelCaretRightGlyph size={12} />
+                            <ChevronRight size={12} aria-hidden />
                           </span>
                         )}
                         <span className="font-semibold text-sm text-chess-primary truncate">
@@ -581,7 +584,8 @@ export default function OpeningTreeTable({ data, side = "white" }: Props) {
   const toggle = (prefix: string) => {
     setExpanded((prev) => {
       const next = new Set(prev);
-      next.has(prefix) ? next.delete(prefix) : next.add(prefix);
+      if (next.has(prefix)) next.delete(prefix);
+      else next.add(prefix);
       return next;
     });
   };

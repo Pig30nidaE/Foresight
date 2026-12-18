@@ -6,8 +6,7 @@
  * `setApiRuntimeBaseUrl` 을 호출해 덮어씁니다 (클라이언트 번들에 NEXT_PUBLIC 미주입 대비).
  */
 import axios, { type InternalAxiosRequestConfig } from "axios";
-import type { Platform, TimeClass, PlayerProfile, GameSummary, PerformanceSummary } from "@/shared/types";
-import type { AnalysisSSEEvent } from "@/shared/types";
+import type { AnalysisSSEEvent, Platform } from "@/shared/types";
 import { resolveApiBaseUrl } from "@/shared/lib/apiBaseUrl";
 import { clearBackendJwtCache, getBackendJwt } from "@/shared/lib/backendJwt";
 
@@ -66,49 +65,6 @@ api.interceptors.response.use(
 
 export default api;
 
-export const getPlayerProfile = async (
-  platform: Platform,
-  username: string
-): Promise<PlayerProfile> => {
-  const { data } = await api.get(`/player/${platform}/${username}`);
-  return data;
-};
-
-export const getRecentGames = async (
-  platform: Platform,
-  username: string,
-  maxGames = 50,
-  timeClass?: TimeClass
-): Promise<GameSummary[]> => {
-  const params: Record<string, unknown> = { max_games: maxGames };
-  if (timeClass) params.time_class = timeClass;
-  const { data } = await api.get(`/games/${platform}/${username}`, { params });
-  return data;
-};
-
-export const getPerformanceSummary = async (
-  platform: Platform,
-  username: string,
-  timeClass: TimeClass = "blitz"
-): Promise<PerformanceSummary> => {
-  const { data } = await api.get(`/analysis/performance/${platform}/${username}`, {
-    params: { time_class: timeClass },
-  });
-  return data;
-};
-
-export const getOpeningStats = async (
-  platform: Platform,
-  username: string,
-  timeClass: TimeClass = "blitz",
-  topN = 10
-) => {
-  const { data } = await api.get(`/analysis/openings/${platform}/${username}`, {
-    params: { time_class: timeClass, top_n: topN },
-  });
-  return data;
-};
-
 /**
  * SSE 스트리밍 게임 분석.
  * fetch + ReadableStream으로 SSE 이벤트를 AsyncGenerator로 yield합니다.
@@ -118,6 +74,8 @@ export async function* streamGameAnalysis(
   gameId: string,
   stockfishDepth?: number,
   signal?: AbortSignal,
+  platform?: Platform,
+  reviewProof?: string | null,
 ): AsyncGenerator<AnalysisSSEEvent> {
   const token = await getBackendJwt();
   const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -132,6 +90,8 @@ export async function* streamGameAnalysis(
       pgn,
       game_id: gameId,
       stockfish_depth: stockfishDepth,
+      platform,
+      review_proof: reviewProof,
     }),
     signal,
   });

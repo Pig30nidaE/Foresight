@@ -1,0 +1,115 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import axios from "axios";
+import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
+import { useSession } from "next-auth/react";
+import { getMyAnalyzedGames } from "@/features/user-profile/api";
+import type { SavedAnalyzedGameItem } from "@/features/user-profile/types";
+import { getBackendJwt } from "@/shared/lib/backendJwt";
+import { useTranslation } from "@/shared/lib/i18n";
+import type { Platform } from "@/shared/types";
+import { getPlayerProfile, getRecentGamesList } from "./api";
+import { sessionUserKey } from "@/shared/lib/sessionUserKey";
+import { gameRows, type TimeFilter } from "./records";
+import type { GameSummaryItem } from "./types";
+
+const batch = 100;
+const options = { staleTime: 300_000, gcTime: 1_800_000, refetchOnWindowFocus: false, retry: false };
+
+export function useProviderCooldown(error: unknown, updatedAt: number) {
+  const { language } = useTranslation();
+  const [expired, setExpired] = useState(0);
+  const response = axios.isAxiosError(error) ? error.response : undefined;
+  const limited = response?.status === 429 || response?.status === 503;
+  const until = limited ? updatedAt + (Number(response.headers["retry-after"]) || 60) * 1000 : 0;
+  useEffect(() => {
+    if (!until) return;
+    const timer = window.setTimeout(() => setExpired(until), Math.max(0, until - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [until]);
+  if (until <= expired) return null;
+  const time = new Date(until).toLocaleTimeString(language === "en" ? "en-US" : "ko-KR");
+  return language === "en" ? `Too many requests. Try again after ${time}.` : `요청이 많습니다. ${time} 이후 다시 시도해 주세요.`;
+}
+
+export function usePlayerRecords(platform: Platform, username: string, control: TimeFilter, focusId: string | null) {
+  const client = useQueryClient();
+  const name = username.toLowerCase();
+  const profile = useQuery({
+    ...options,
+    queryKey: ["profile", platform, name],
+    queryFn: () => getPlayerProfile(platform, username),
+  });
+  const canonical = profile.data?.username || username;
+  const force = useRef(false);
+  const key = ["games-list", platform, canonical.toLowerCase(), control];
+  const history = useInfiniteQuery({
+    ...options,
+    queryKey: key,
+    enabled: !!profile.data,
+    initialPageParam: undefined as number | undefined,
+    queryFn: ({ pageParam }) => {
+      const refresh = force.current;
+      force.current = false;
+      return getRecentGamesList(platform, canonical, control, batch, undefined, pageParam, refresh);
+    },
+    getNextPageParam: (games) => {
+      const last = games.at(-1)?.played_at;
+      return games.length === batch && last ? Date.parse(last) - 1 : undefined;
+    },
+  });
+  const rows = useMemo(() => {
+    const pages = history.data?.pages;
+    if (!pages) return [];
+    return gameRows(pages.length === 1 ? pages[0] : pages.flat(), canonical);
+  }, [canonical, history.data]);
+  const focusIndex = focusId ? rows.findIndex(({ game }) => game.game_id === focusId) : -1;
+  const { fetchNextPage, hasNextPage, isFetching, isError } = history;
+  const finding = !!focusId && focusIndex === -1 && hasNextPage && !isError && rows.length < 180;
+  useEffect(() => {
+    if (finding && !isFetching) void fetchNextPage({ cancelRefetch: false });
+  }, [finding, isFetching, fetchNextPage]);
+
+  async function refresh() {
+    if (profile.isFetching || history.isFetching) return;
+    const reload = profile.refetch();
+    if (profile.data) {
+      // An explicit refresh starts at the newest game, not at a stale pagination cursor.
+      client.setQueryData<InfiniteData<GameSummaryItem[]>>(key, (data) => data && data.pages.length > 1
+        ? { pages: [data.pages[0]], pageParams: [undefined] } : data);
+      force.current = true;
+      const result = await history.refetch();
+      if (result.isSuccess) {
+        await client.invalidateQueries({ queryKey: key.slice(0, 3), type: "inactive", refetchType: "none" });
+        await client.invalidateQueries({ queryKey: ["statistics", platform, canonical] });
+      }
+    }
+    await reload;
+  }
+
+  return { profile, history, rows, focusIndex, finding, refresh };
+}
+
+export function useReviewedGames(platform: Platform, username: string) {
+  const { data, status } = useSession();
+  const user = sessionUserKey(data);
+  return useQuery({
+    ...options,
+    queryKey: ["reviewed-games", user, platform, username.toLowerCase()],
+    enabled: status === "authenticated" && !!user,
+    queryFn: async () => {
+      const token = await getBackendJwt();
+      const reviews = new Map<string, SavedAnalyzedGameItem>();
+      if (!token) return reviews;
+      for (let page = 1; ; page++) {
+        const result = await getMyAnalyzedGames(token, page, batch, username);
+        for (const item of result.items) {
+          if (item.platform && item.platform !== platform) continue;
+          if (!reviews.has(item.game_id)) reviews.set(item.game_id, item);
+        }
+        if (page * batch >= result.total) return reviews;
+      }
+    },
+  }).data;
+}

@@ -2,10 +2,10 @@
 
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
-import type { OpeningTreeNode } from "@/features/dashboard/types";
+import type { OpeningGame, OpeningTreeNode } from "@/features/dashboard/types";
 import { useTranslation } from "@/shared/lib/i18n";
 import { useBodyScrollLock } from "@/shared/lib/useBodyScrollLock";
-import { PixelXGlyph } from "@/shared/components/ui/PixelGlyphs";
+import { X } from "lucide-react";
 import { InterpolatedText } from "@/shared/components/ui/FormattedText";
 
 interface Props {
@@ -22,24 +22,15 @@ function toAnalysisUrl(url: string): string {
   return url;
 }
 
-function getResultStyle(t: any, r: "win" | "loss" | "draw") {
-  const map = {
-    win:  { label: t("term.win"), cls: "bg-emerald-700/10 text-chess-win border-emerald-700/30" },
-    loss: { label: t("term.loss"), cls: "bg-red-600/10 text-chess-loss border-red-600/30" },
-    draw: { label: t("term.draw"), cls: "bg-chess-border/30 text-chess-muted border-chess-muted/30" },
-  };
-  return map[r];
-}
-
-const RESULT_DOT: Record<string, string> = {
-  win:  "bg-emerald-600",
-  loss: "bg-red-600",
-  draw: "bg-chess-muted",
+const results = {
+  win: { dot: "bg-emerald-600", cls: "bg-emerald-700/10 text-chess-win border-emerald-700/30" },
+  loss: { dot: "bg-red-600", cls: "bg-red-600/10 text-chess-loss border-red-600/30" },
+  draw: { dot: "bg-chess-muted", cls: "bg-chess-border/30 text-chess-muted border-chess-muted/30" },
 };
 
-function GameRow({ game, rank, t }: { game: any; rank: number; t: any }) {
-  const badge = getResultStyle(t, game.result) ?? getResultStyle(t, "draw");
-  const dot   = RESULT_DOT[game.result]  ?? RESULT_DOT.draw;
+function GameRow({ game, rank }: { game: OpeningGame; rank: number }) {
+  const { t, language } = useTranslation();
+  const { dot, cls } = results[game.result];
 
   return (
     <a
@@ -56,14 +47,14 @@ function GameRow({ game, rank, t }: { game: any; rank: number; t: any }) {
           {game.opening_name ?? t("pattern.noOpeningInfo")}
         </p>
         <p className="text-xs text-chess-muted mt-0.5">
-            {game.played_at ? new Date(game.played_at).toLocaleDateString(t("term.win") === "Win" ? "en-US" : "ko-KR", { year: "numeric", month: "short", day: "numeric" }) : t("pattern.unknownDate")}
+          {game.played_at ? new Date(game.played_at).toLocaleDateString(language === "en" ? "en-US" : "ko-KR", { year: "numeric", month: "short", day: "numeric" }) : t("pattern.unknownDate")}
           {game.white && game.black && (
             <span className="ml-2 opacity-70">{game.white} vs {game.black}</span>
           )}
         </p>
       </div>
-      <span className={`text-xs px-2 py-0.5 rounded-full border shrink-0 font-semibold ${badge.cls}`}>
-        {badge.label}
+      <span className={`text-xs px-2 py-0.5 rounded-full border shrink-0 font-semibold ${cls}`}>
+        {t(`term.${game.result}`)}
       </span>
       <span className="text-chess-muted group-hover:text-chess-primary transition-colors text-sm shrink-0">→</span>
     </a>
@@ -133,9 +124,9 @@ export default function OpeningGameListModal({ node, onClose }: Props) {
             type="button"
             onClick={onClose}
             className="shrink-0 text-chess-muted hover:text-chess-primary transition-colors mt-0.5 p-0.5"
-            aria-label={t("sac.close")}
+            aria-label={t("ga.close")}
           >
-            <PixelXGlyph size={20} />
+            <X size={20} aria-hidden />
           </button>
         </div>
 
@@ -175,7 +166,7 @@ export default function OpeningGameListModal({ node, onClose }: Props) {
               {t("pattern.noGameLink")}
             </div>
           ) : (
-            games.map((g, i) => <GameRow key={g.url} game={g} rank={i + 1} t={t} />)
+            games.map((g, i) => <GameRow key={g.url} game={g} rank={i + 1} />)
           )}
         </div>
 

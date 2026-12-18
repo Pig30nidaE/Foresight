@@ -10,24 +10,18 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from "recharts";
-import { useState, useEffect, useId } from "react";
+import { useId, useSyncExternalStore } from "react";
 import type { TimePressureStats } from "@/features/dashboard/types";
-import { useTranslation } from "@/shared/lib/i18n";
-import { PixelWarnGlyph } from "@/shared/components/ui/PixelGlyphs";
+import { useTranslation, type I18nKey } from "@/shared/lib/i18n";
 
-// ── 목 데이터 (게임-클록 데이터 없을 때 표시용) ─────────────
-const MOCK_MOVE_DATA = [
-  { move_number: 5, pressure_pct: 2, avg_time_spent: 8 },
-  { move_number: 10, pressure_pct: 4, avg_time_spent: 7 },
-  { move_number: 15, pressure_pct: 7, avg_time_spent: 6 },
-  { move_number: 20, pressure_pct: 12, avg_time_spent: 5 },
-  { move_number: 25, pressure_pct: 18, avg_time_spent: 4 },
-  { move_number: 30, pressure_pct: 28, avg_time_spent: 3 },
-  { move_number: 35, pressure_pct: 40, avg_time_spent: 2 },
-  { move_number: 40, pressure_pct: 55, avg_time_spent: 1.5 },
-];
+const mobileQuery = "(max-width: 639px)";
+function subscribe(listener: () => void) {
+  const media = window.matchMedia(mobileQuery);
+  media.addEventListener("change", listener);
+  return () => media.removeEventListener("change", listener);
+}
 
-const PHASE_KEYS: Record<string, string> = {
+const PHASE_KEYS: Record<string, I18nKey> = {
   opening: "chart.opening",
   middlegame: "chart.middlegame",
   endgame: "chart.endgame",
@@ -38,7 +32,7 @@ interface Props {
 }
 
 /** 압박 단계 — chess-win/loss 토큰 + 다크에서도 배지 대비 유지 (민트만 쓰지 않음) */
-function pressureTone(pct: number, t: any) {
+function pressureTone(pct: number, t: (key: I18nKey) => string) {
   if (pct >= 40) {
     return {
       label: t("chart.highRisk"),
@@ -67,24 +61,14 @@ function pressureTone(pct: number, t: any) {
 }
 
 export default function BlunderTimeline({ data }: Props) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const areaPatternId = useId().replace(/:/g, "");
-  const [isMobile, setIsMobile] = useState(false);
-  useEffect(() => {
-    const mq = window.matchMedia("(max-width: 639px)");
-    setIsMobile(mq.matches);
-    const handler = (e: MediaQueryListEvent) => setIsMobile(e.matches);
-    mq.addEventListener("change", handler);
-    return () => mq.removeEventListener("change", handler);
-  }, []);
-  const hasClock = data && data.games_with_clock > 0;
-  const isMock = !hasClock;
-
-  // ── 수 번호별 압박 비율 (실제 or 목) ─────────────────────
-  const perMove = data?.per_move ?? [];
-  const moveData = hasClock
-    ? perMove.filter((_, i) => i % 2 === 0 || perMove.length <= 15) // 너무 많으면 격수 표시
-    : MOCK_MOVE_DATA;
+  const isMobile = useSyncExternalStore(subscribe, () => window.matchMedia(mobileQuery).matches, () => false);
+  if (!data?.games_with_clock) {
+    return <p className="text-sm text-chess-muted">{language === "en" ? "No clock data for these games." : "이 대국에는 시계 기록이 없습니다."}</p>;
+  }
+  const perMove = data.per_move;
+  const moveData = perMove.length <= 15 ? perMove : perMove.filter((_, i) => i % 2 === 0);
   const maxAvgThinkTime = Math.max(
     5,
     ...moveData
@@ -93,33 +77,19 @@ export default function BlunderTimeline({ data }: Props) {
   );
 
   // ── 페이즈별 압박 비율 (실제) ─────────────────────────────
-  const phaseData = hasClock
-    ? data!.by_phase.map((p) => ({
-        phase: PHASE_KEYS[p.phase] ? t(PHASE_KEYS[p.phase] as any) : p.phase,
-        pressure_pct: Math.round(p.pressure_ratio * 100),
-        avg_time: p.avg_time_spent ? Math.round(p.avg_time_spent) : null,
-        moves: p.moves,
-      }))
-    : null;
-
-  const topRiskPhase = phaseData && phaseData.length > 0
-    ? [...phaseData].sort((a, b) => b.pressure_pct - a.pressure_pct)[0]
-    : null;
-
-  const overall = hasClock ? (data.overall["mine"] ?? Object.values(data.overall)[0]) : null;
+  const phaseData = data.by_phase.map((p) => ({
+    phase: PHASE_KEYS[p.phase] ? t(PHASE_KEYS[p.phase]) : p.phase,
+    pressure_pct: Math.round(p.pressure_ratio * 100),
+    avg_time: p.avg_time_spent != null ? Math.round(p.avg_time_spent) : null,
+    moves: p.moves,
+  }));
+  const topRiskPhase = phaseData.reduce((top, phase) => phase.pressure_pct > top.pressure_pct ? phase : top, phaseData[0]);
+  const overall = data.overall.mine ?? Object.values(data.overall)[0];
   const upq = overall?.under_pressure_quality;
 
   return (
     <div className="space-y-5">
-      {isMock && (
-        <p className="text-xs text-chess-warn/90 dark:text-chess-warn/80 text-center inline-flex items-center justify-center gap-1.5 w-full flex-wrap">
-          <PixelWarnGlyph size={14} className="shrink-0 text-chess-warn" />
-          {t("chart.mockData")}
-        </p>
-      )}
-
-      {/* 클록 데이터가 있을 때: 요약 배지 */}
-      {hasClock && overall && (
+      {overall && (
         <div
           className={`grid gap-3 text-xs ${
             upq ? "sm:grid-cols-2 lg:grid-cols-4" : "sm:grid-cols-3"
@@ -127,7 +97,7 @@ export default function BlunderTimeline({ data }: Props) {
         >
           <div className="pixel-frame bg-chess-bg px-4 py-3">
             <p className="text-chess-muted">{t("chart.analyzedGames")}</p>
-            <p className="mt-1 text-lg font-black text-chess-primary">{t("chart.gamesCount").replace("{n}", String(data!.games_with_clock))}</p>
+            <p className="mt-1 text-lg font-black text-chess-primary">{t("chart.gamesCount").replace("{n}", String(data.games_with_clock))}</p>
           </div>
           <div className="pixel-frame bg-chess-bg px-4 py-3">
             <p className="text-chess-muted">{t("chart.timePressureRate")}</p>
@@ -164,9 +134,9 @@ export default function BlunderTimeline({ data }: Props) {
       )}
 
       {/* 페이즈별 + 수 번호별 */}
-      <div className={phaseData && phaseData.length > 0 ? "grid gap-4 md:grid-cols-2" : ""}>
+      <div className={phaseData.length > 0 ? "grid gap-4 md:grid-cols-2" : ""}>
         {/* 페이즈별 압박률 카드형 막대 */}
-        {phaseData && phaseData.length > 0 && (
+        {phaseData.length > 0 && (
           <div className="pixel-frame bg-chess-bg/95 dark:bg-chess-elevated/12 p-4.5">
             <div className="flex items-end justify-between gap-3 mb-3">
               <p className="text-sm sm:text-base font-semibold tracking-wide text-chess-primary">{t("chart.phasePressureMap")}</p>
@@ -202,7 +172,7 @@ export default function BlunderTimeline({ data }: Props) {
                     <div className="mt-2.5 h-3.5 w-full overflow-hidden bg-chess-elevated dark:bg-chess-surface/50 border border-chess-border/50">
                       <div
                         className={`h-full ${tone.barClass}`}
-                        style={{ width: `${Math.max(entry.pressure_pct, 2)}%` }}
+                        style={{ width: `${entry.pressure_pct}%` }}
                       />
                     </div>
 
@@ -220,7 +190,7 @@ export default function BlunderTimeline({ data }: Props) {
         {/* 수 번호별 압박률 곡선 */}
         <div className="pixel-frame bg-chess-bg/90 dark:bg-chess-elevated/12 p-4">
           <p className="text-xs tracking-wide text-chess-muted mb-2">
-            {t("chart.pressureByMove")}{isMock ? t("chart.mockSuffix") : ""}
+            {t("chart.pressureByMove")}
           </p>
           <div className="h-40 sm:h-[245px]">
             <ResponsiveContainer width="100%" height="100%">
@@ -237,12 +207,12 @@ export default function BlunderTimeline({ data }: Props) {
                 <XAxis
                   dataKey="move_number"
                   tickFormatter={(v) => t("chart.moveN").replace("{n}", String(v))}
-                  tick={{ fill: "#454039", fontSize: 10 }}
+                  tick={{ fill: "var(--color-chess-muted)", fontSize: 10 }}
                 />
                 <YAxis
                   yAxisId="pressure"
                   tickFormatter={(v) => `${v}%`}
-                  tick={{ fill: "#454039", fontSize: 10 }}
+                  tick={{ fill: "var(--color-chess-muted)", fontSize: 10 }}
                   domain={[0, 100]}
                   width={32}
                 />
@@ -250,7 +220,7 @@ export default function BlunderTimeline({ data }: Props) {
                   yAxisId="time"
                   orientation="right"
                   tickFormatter={(v) => `${v}s`}
-                  tick={{ fill: "#64748b", fontSize: 10 }}
+                  tick={{ fill: "var(--color-chess-muted)", fontSize: 10 }}
                   domain={[0, Math.ceil(maxAvgThinkTime * 1.25)]}
                   hide={isMobile}
                   width={isMobile ? 0 : 32}
@@ -261,7 +231,7 @@ export default function BlunderTimeline({ data }: Props) {
                     name === "pressure_pct" ? t("chart.pressure") : t("chart.think"),
                   ]}
                   labelFormatter={(v) => t("chart.moveN").replace("{n}", String(v))}
-                  contentStyle={{ background: "#FBFBF2", border: "2px solid #b9bdb4", borderRadius: 2, fontSize: 12 }}
+                  contentStyle={{ background: "var(--color-chess-surface)", border: "1px solid var(--color-chess-border)", borderRadius: 4, fontSize: 12 }}
                 />
                 <Area
                   yAxisId="pressure"

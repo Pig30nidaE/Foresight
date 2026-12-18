@@ -1,0 +1,101 @@
+.signature {
+  position: relative;
+  height: 148px;
+  margin-top: 14px;
+  isolation: isolate;
+  color: #1c1c17;
+}
+
+.paper {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px #b99461d6;
+  background:
+    url(/chess/review/checks-left.svg) left -5px center no-repeat,
+    url(/chess/review/checks-right.svg) right -5px center no-repeat,
+    linear-gradient(132.62deg, #f2dfbe, #fbefd7 22%, #fff9eb 51%, #fbefd8 79%, #eed9b7);
+}
+
+.paper::before {
+  content: "";
+  position: absolute;
+  inset: 12px auto auto 14px;
+  width: 124px;
+  height: 124px;
+  opacity: .11;
+  filter: blur(.625px);
+  background: url(/chess/review/watermark.svg) no-repeat;
+}
+
+.paper > div {
+  position: absolute;
+  inset: 0;
+  mask: url(/chess/review/border.svg) center / calc(100% - 9.35px) calc(100% - 9.35px) no-repeat;
+  background: #b1885082;
+}
+
+.ink {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  font-family: var(--font-signature), cursive;
+}
+
+.pen { filter: drop-shadow(1.8px 3.6px 3.15px #1714122b) drop-shadow(.4px 1px 1px #1f1d1b45); }
+
+.dismiss, .share {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  border-radius: 4px;
+}
+
+.dismiss { right: 7px; top: 4px; height: 34px; min-width: 62px; color: #55423f; }
+.share { right: 15px; bottom: 11px; height: 32px; min-width: 76px; color: #fff; background: #1c1c17; }
+.dismiss:hover { background: #6d241710; }
+.share:hover { background: #6d2417; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .paper::after, .paper > div::after {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 -53.5%;
+    width: 53.5%;
+    background: linear-gradient(115.61deg, transparent 22.5%, #ffc76a22 36%, #fff0c330 42%, #fffef294 47%, #ffffffe6 50%, #fffffb9c 54%, #ffefbd3d 60%, #ffbf4e2b 65%, transparent 77.5%);
+    animation: shine 4.9s linear both;
+  }
+  .paper > div::after {
+    background: linear-gradient(115.61deg, transparent 22.5%, #edb3492e 32%, #eeb446d6 40%, #ffe596 46%, white 50%, #ffdf79 57%, #edb64dcc 62%, transparent 77.5%);
+  }
+  .pen { animation: lift 4.9s ease-in-out both; }
+  .dismiss, .share { animation: appear .2s ease-out 4.44s backwards; }
+  .dismiss { --start: -3px; }
+  .share { --start: 4px; }
+}
+
+@keyframes lift {
+  0%, 82.35%, 100% { opacity: 0; }
+  1.73%, 78.65% { opacity: 1; }
+}
+
+@keyframes shine {
+  0%, 79.08% { opacity: 0; transform: translateX(0); }
+  81.33% { opacity: 1; transform: translateX(37.87%); }
+  86.24% { transform: translateX(140.57%); }
+  91.43% { opacity: 1; transform: translateX(240.98%); }
+  94.18%, 100% { opacity: 0; transform: translateX(286.89%); }
+}
+
+@keyframes appear {
+  from { opacity: 0; transform: translateY(var(--start)); visibility: hidden; }
+  to { opacity: 1; transform: none; visibility: visible; }
+}

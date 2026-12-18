@@ -1,14 +1,16 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { useState, useMemo } from "react";
+import { useQueries } from "@tanstack/react-query";
+import { useState } from "react";
+import { useProviderCooldown } from "../usePlayerRecords";
 import {
   getFirstMoveStats,
   getOpeningTree,
   getBestWorstOpenings,
   getTimePressure,
 } from "@/features/dashboard/api";
-import type { Platform, TimeClass } from "@/shared/types";
+import type { Platform } from "@/shared/types";
+import type { TimeFilter } from "../records";
 
 import FirstMoveBar from "./charts/FirstMoveBar";
 import OpeningTreeTable from "./charts/OpeningTreeTable";
@@ -22,14 +24,15 @@ import {
   TimelineSkeleton,
 } from "@/shared/components/ui/SkeletonCard";
 import { useTranslation } from "@/shared/lib/i18n";
-import { PixelKingBlackGlyph, PixelKingWhiteGlyph, PixelWarnGlyph } from "@/shared/components/ui/PixelGlyphs";
+import { TriangleAlert } from "lucide-react";
+import Image from "next/image";
 
 const GAME_COUNT_PRESETS = [50, 100, 200, 300, 500] as const;
 
 interface AnalysisSectionProps {
   username: string;
   platform: Platform;
-  timeClass: TimeClass;
+  timeClass: TimeFilter;
   sinceMs?: number;
   untilMs?: number;
 }
@@ -45,52 +48,28 @@ export default function AnalysisSection({
   const [maxGames, setMaxGames] = useState<number>(100);
   const [pendingMaxGames, setPendingMaxGames] = useState<number>(100);
   const { t } = useTranslation();
-
-  // 상대 분석 데이터 독립적 로딩 (캐싱 설정: 5분 stale, 30분 cache)
-  const queryOptions = {
-    staleTime: 5 * 60 * 1000, // 5분간 fresh 상태 유지
-    gcTime: 30 * 60 * 1000,   // 30분간 캐시 유지
-    refetchOnWindowFocus: false,
-  };
-
-  const { data: firstMoves, isLoading: loadingFirst, isSuccess: firstMovesLoaded } = useQuery({
-    queryKey: ["first-moves", platform, username, timeClass, sinceMs, untilMs, maxGames],
-    queryFn: () => getFirstMoveStats(platform, username, timeClass, sinceMs, untilMs, maxGames),
-    enabled: !!username,
-    ...queryOptions,
+  const args = [platform, username, timeClass, sinceMs, untilMs] as const;
+  const key = ["statistics", ...args, maxGames];
+  const options = { staleTime: 300_000, gcTime: 1_800_000, refetchOnWindowFocus: false, retry: false };
+  const queries = useQueries({
+    queries: [
+      { ...options, queryKey: [...key, "first-moves"], queryFn: () => getFirstMoveStats(...args, maxGames) },
+      { ...options, queryKey: [...key, "tree-white"], queryFn: () => getOpeningTree(...args, "white", maxGames) },
+      { ...options, queryKey: [...key, "tree-black"], queryFn: () => getOpeningTree(...args, "black", maxGames) },
+      { ...options, queryKey: [...key, "best-worst"], queryFn: () => getBestWorstOpenings(...args, maxGames) },
+      { ...options, queryKey: [...key, "pressure"], queryFn: () => getTimePressure(...args, maxGames) },
+    ],
   });
-
-  const { data: openingTreeWhite, isLoading: loadingTreeW, isSuccess: treeWLoaded } = useQuery({
-    queryKey: ["opening-tree-white", platform, username, timeClass, sinceMs, untilMs, maxGames],
-    queryFn: () => getOpeningTree(platform, username, timeClass, sinceMs, untilMs, "white", maxGames),
-    enabled: !!username,
-    ...queryOptions,
-  });
-
-  const { data: openingTreeBlack, isLoading: loadingTreeB, isSuccess: treeBLoaded } = useQuery({
-    queryKey: ["opening-tree-black", platform, username, timeClass, sinceMs, untilMs, maxGames],
-    queryFn: () => getOpeningTree(platform, username, timeClass, sinceMs, untilMs, "black", maxGames),
-    enabled: !!username,
-    ...queryOptions,
-  });
-
-  const { data: bestWorst, isLoading: loadingBW, isSuccess: bwLoaded } = useQuery({
-    queryKey: ["best-worst", platform, username, timeClass, sinceMs, untilMs, maxGames],
-    queryFn: () => getBestWorstOpenings(platform, username, timeClass, sinceMs, untilMs, maxGames),
-    enabled: !!username,
-    ...queryOptions,
-  });
-
-  const { data: timePressure, isLoading: loadingTP, isSuccess: timePressureLoaded } = useQuery({
-    queryKey: ["time-pressure", platform, username, timeClass, sinceMs, untilMs, maxGames],
-    queryFn: () => getTimePressure(platform, username, timeClass, sinceMs, untilMs, maxGames),
-    enabled: !!username,
-    staleTime: 120_000,
-    gcTime: 30 * 60 * 1000,
-    refetchOnWindowFocus: false,
-  });
-
-  const totalGames = useMemo(() => firstMoves?.total_games ?? 0, [firstMoves]);
+  const failed = queries.filter((query) => query.isError);
+  const cooldown = useProviderCooldown(failed[0]?.error, failed[0]?.errorUpdatedAt ?? 0);
+  const [
+    { data: firstMoves, isLoading: loadingFirst, isSuccess: firstMovesLoaded },
+    { data: openingTreeWhite, isLoading: loadingTreeW, isSuccess: treeWLoaded },
+    { data: openingTreeBlack, isLoading: loadingTreeB, isSuccess: treeBLoaded },
+    { data: bestWorst, isLoading: loadingBW, isSuccess: bwLoaded },
+    { data: timePressure, isLoading: loadingTP, isSuccess: timePressureLoaded },
+  ] = queries;
+  const totalGames = firstMoves?.total_games ?? 0;
   const insufficientData = firstMovesLoaded && username !== "" && totalGames < 5;
 
   const section1Progress = loadingFirst ? 0 : firstMovesLoaded ? 100 : 0;
@@ -139,10 +118,16 @@ export default function AnalysisSection({
         </span>
       </div>
 
+      {failed.length > 0 && <p role="alert" className="flex flex-wrap items-center gap-3 text-sm text-chess-muted">
+        {cooldown ?? t("gh.error")}
+        <button type="button" disabled={!!cooldown} className="text-chess-accent underline"
+          onClick={() => failed.forEach((query) => void query.refetch())}>{t("gh.retry")}</button>
+      </p>}
+
       {/* 5게임 미만 블러 오버레이 */}
       {insufficientData && (
         <div className="pixel-frame flex items-center gap-3 bg-amber-700/12 dark:bg-amber-500/15 border-amber-800/50 dark:border-amber-400/40 px-5 py-4">
-          <PixelWarnGlyph className="text-amber-700 dark:text-amber-400 shrink-0" size={28} />
+          <TriangleAlert className="shrink-0 text-chess-warn" size={24} aria-hidden />
           <div>
             <p className="font-semibold text-amber-800 dark:text-amber-200 text-sm">{t("as.insufficient")}</p>
             <p className="text-amber-800/80 dark:text-amber-200/75 text-xs mt-0.5">
@@ -164,7 +149,6 @@ export default function AnalysisSection({
           desc={t("as.section1Desc")}
           isLoading={loadingFirst}
           progressPercent={section1Progress}
-          decorationSticker="HOT"
         />
         {loadingFirst ? (
           <FirstMovesSkeleton />
@@ -185,7 +169,6 @@ export default function AnalysisSection({
             desc={t("as.section2Desc")}
             isLoading={loadingTreeW || loadingTreeB || loadingBW}
             progressPercent={section2Progress}
-            decorationSticker="LOL"
           />
           {/* 백/흑 탭 */}
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -205,9 +188,9 @@ export default function AnalysisSection({
                 >
                   <span className="inline-flex items-center gap-1.5">
                     {s === "white" ? (
-                      <PixelKingWhiteGlyph size={16} className="opacity-90" />
+                      <Image src="/chess/pieces/wK.svg" alt="" width={18} height={18} />
                     ) : (
-                      <PixelKingBlackGlyph size={16} className="opacity-90" />
+                      <Image src="/chess/pieces/bK.svg" alt="" width={18} height={18} />
                     )}
                     {s === "white" ? t("as.white") : t("as.black")}
                   </span>
@@ -231,7 +214,6 @@ export default function AnalysisSection({
             desc={t("as.section2b.desc")}
             isLoading={loadingBW}
             progressPercent={section2Progress}
-            decorationSticker="RIP"
           />
           {loadingBW ? (
             <BestWorstSkeleton />
@@ -253,7 +235,6 @@ export default function AnalysisSection({
           desc={t("as.section3Desc")}
           isLoading={loadingTP}
           progressPercent={section3Progress}
-          decorationSticker="MVP"
         />
         {loadingTP ? <TimelineSkeleton /> : <BlunderTimeline data={timePressure} />}
       </section>
