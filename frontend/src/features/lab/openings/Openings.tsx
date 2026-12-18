@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useSettings } from "@/shared/components/settings/SettingsContext";
@@ -13,10 +13,25 @@ import styles from "./openings.module.css";
 
 type Page = { items: BookEntry[]; total: number };
 
-function Search({ initial, ko }: { initial: string; ko: boolean }) {
+function replaceSearch(query: string) {
+  const url = new URL(window.location.href);
+  url.searchParams.delete("eco");
+  if (query) url.searchParams.set("q", query);
+  else url.searchParams.delete("q");
+  // Restore the search on Back without adding a history entry per keystroke.
+  window.history.replaceState(null, "", url);
+}
+
+function Search({ ko }: { ko: boolean }) {
   const router = useRouter();
-  const [input, setInput] = useState(initial);
-  const [query, setQuery] = useState(initial.trim());
+  const params = useSearchParams();
+  const query = (params.get("q") ?? params.get("eco") ?? "").slice(0, 200).trim();
+  const [input, setInput] = useState(query);
+  const [previous, setPrevious] = useState(query);
+  if (query !== previous) {
+    setPrevious(query);
+    if (query !== input.trim()) setInput(query);
+  }
   const box = useRef<HTMLInputElement>(null);
   const results = useRef<HTMLDivElement>(null);
   const search = useInfiniteQuery({
@@ -27,17 +42,18 @@ function Search({ initial, ko }: { initial: string; ko: boolean }) {
     getNextPageParam: (last, _pages, offset) => offset + last.items.length < last.total ? offset + last.items.length : undefined,
   });
   useEffect(() => {
-    const timer = setTimeout(() => setQuery(input.trim()), 200);
+    if (input.trim() === query) return;
+    const timer = setTimeout(() => replaceSearch(input.trim()), 200);
     return () => clearTimeout(timer);
-  }, [input]);
+  }, [input, query]);
   const waiting = input.trim() !== query || (!!query && search.isPending);
   const title = ko ? "오프닝 검색" : "Opening search";
   return <section className={styles.search} aria-label={title}>
     <h1>{title}</h1>
     <form role="search" onSubmit={event => {
       event.preventDefault();
-      if (waiting) setQuery(input.trim());
-      else {
+      if (input.trim() !== query) replaceSearch(input.trim());
+      else if (!waiting) {
         const href = results.current?.querySelector("a")?.getAttribute("href");
         if (href) router.push(href);
       }
@@ -96,10 +112,10 @@ function OpeningCard({ root, rows, previews }: OpeningCardData) {
   </article>;
 }
 
-export default function Openings({ initial }: { initial: string }) {
+export default function Openings() {
   const ko = useSettings().language === "ko";
   return <div className={styles.grid}>
-    <Search initial={initial} ko={ko} />
+    <Search ko={ko} />
     {openingCards(ko).map(card => <OpeningCard key={card.root.name} {...card} />)}
   </div>;
 }
