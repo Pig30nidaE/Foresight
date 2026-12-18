@@ -230,6 +230,60 @@ async def test_concurrent_first_session_requests_share_one_identity(client):
 
 
 @pytest.mark.anyio
+async def test_concurrent_signup_and_lost_response_cannot_reset_a_completed_profile(client):
+    http, sessions = client
+    http.headers["x-account"] = "first"
+    async with sessions.begin() as db:
+        user = await db.scalar(select(User).where(User.public_id == "first"))
+        user.signup_completed = False
+
+    async def submit(path, name):
+        return await http.post(path, json={"display_name": name, "agree_terms": True})
+
+    a, b = await asyncio.gather(submit("/signup", "First tab"), submit("/forum/signup", "Second tab"))
+    assert a.status_code == b.status_code == 200
+    assert a.json()["display_name"] == b.json()["display_name"] in {"First tab", "Second tab"}
+    async with sessions.begin() as db:
+        user = await db.scalar(select(User).where(User.public_id == "first"))
+        accepted = user.terms_accepted_at
+        user.avatar_url = "/chess/knight.png"
+    assert (await http.patch("/me/profile", json={"display_name": "Chosen name"})).status_code == 200
+    retry = await submit("/signup", "Late tab")
+    assert retry.json()["display_name"] == "Chosen name"
+    assert retry.json()["avatar_url"] == "/chess/knight.png"
+    async with sessions() as db:
+        user = await db.scalar(select(User).where(User.public_id == "first"))
+        assert user.terms_accepted_at == accepted and user.display_name_changed_at is not None
+
+
+@pytest.mark.anyio
+async def test_stale_authenticated_profile_respects_new_cooldown_and_partial_customization(client):
+    http, sessions = client
+    http.headers["x-account"] = "first"
+    async with sessions() as db:
+        stale = await db.scalar(select(User).where(User.public_id == "first"))
+        await db.commit()
+        changed = await http.patch("/me/profile", json={"display_name": "First change"})
+        assert changed.status_code == 200
+        with pytest.raises(HTTPException) as blocked:
+            await profile_service.update_my_profile_handler(
+                request=None, payload=ProfileUpdateRequest(display_name="Second change"), claims={}, db=db, me=stale,
+            )
+        assert blocked.value.status_code == 400
+        await db.rollback()
+
+    async with sessions() as db:
+        stale = await db.scalar(select(User).where(User.public_id == "first"))
+        await db.commit()
+        assert (await http.patch("/me/profile", json={"customization": {"badges": []}})).status_code == 200
+        await profile_service.update_my_profile_handler(
+            request=None, payload=ProfileUpdateRequest(customization={"title": "tactician"}), claims={}, db=db, me=stale,
+        )
+    profile = (await http.get("/me")).json()
+    assert profile["display_name"] == "First change" and profile["customization"]["badges"] == []
+
+
+@pytest.mark.anyio
 async def test_profile_activity_handles_ties_moderation_and_empty_later_pages(client):
     http, sessions = client
     http.headers["x-account"] = "first"

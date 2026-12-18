@@ -201,6 +201,15 @@ async def verify_signup_email_code_handler(
     )
 
 
+async def _lock_profile(db: AsyncSession, me: User) -> User:
+    # Authentication loads the account in an earlier transaction. Re-read under
+    # lock so a second tab sees the first tab's consent, cooldown and selections.
+    current = await db.get(User, me.id, with_for_update=True, populate_existing=True)
+    if current is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account no longer available")
+    return current
+
+
 async def complete_signup_handler(
     *,
     request: Request,
@@ -211,6 +220,10 @@ async def complete_signup_handler(
     _ = request
     if not payload.agree_terms:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Terms agreement required")
+    me = await _lock_profile(db, me)
+    if me.signup_completed:
+        # Losing the first response must not turn signup into a profile update.
+        return await _me_response(db, me)
     norm = normalize_email(me.email)
     if norm:
         other = await find_user_with_same_email(db, my_user_id=me.id, email_normalized=norm)
@@ -275,6 +288,7 @@ async def update_my_profile_handler(
             detail="Conflicting avatar options",
         )
 
+    me = await _lock_profile(db, me)
     changed = False
 
     if data.get("restore_oauth_avatar") is True:

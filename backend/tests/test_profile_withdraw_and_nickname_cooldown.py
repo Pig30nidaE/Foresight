@@ -20,6 +20,7 @@ async def test_update_profile_blocks_nickname_change_within_7_days(monkeypatch):
         profile_public=True,
     )
     db = MagicMock()
+    db.get = AsyncMock(return_value=me)
 
     monkeypatch.setattr(profile_service, "_is_protected_account", lambda _u: False)
 
@@ -46,6 +47,7 @@ async def test_update_profile_changes_nickname_after_cooldown(monkeypatch):
         profile_public=True,
     )
     db = MagicMock()
+    db.get = AsyncMock(return_value=me)
     db.commit = AsyncMock()
     db.refresh = AsyncMock()
 
