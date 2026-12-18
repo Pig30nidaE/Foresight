@@ -230,6 +230,46 @@ async def test_concurrent_first_session_requests_share_one_identity(client):
 
 
 @pytest.mark.anyio
+async def test_ambiguous_oauth_email_never_selects_an_account_to_delete(client):
+    _, sessions = client
+    async with sessions.begin() as db:
+        for account in ("first", "second"):
+            user = await db.scalar(select(User).where(User.public_id == account))
+            user.email = "repeat@example.org"
+            user.signup_completed = False
+
+    async with sessions() as db:
+        with pytest.raises(HTTPException) as err:
+            await upsert_user_from_claims(db, {
+                "provider": "discord", "provider_account_id": "third", "email": "repeat@example.org",
+            })
+    assert err.value.status_code == 409
+    assert err.value.detail == {"code": "EMAIL_CONFLICT", "masked_email": "re****@example.org"}
+    async with sessions() as db:
+        assert set(await db.scalars(select(User.public_id))) == {"first", "second"}
+
+
+@pytest.mark.anyio
+async def test_consent_checks_normalized_email_without_removing_case_variants(client):
+    http, sessions = client
+    async with sessions.begin() as db:
+        user = await db.scalar(select(User).where(User.public_id == "first"))
+        user.signup_completed = False
+        user.email = "MixedCase@example.org"
+    async with sessions() as db:
+        await upsert_user_from_claims(db, {
+            "provider": "google", "provider_account_id": "second", "email": "mixedcase@example.org",
+        })
+    http.headers["x-account"] = "first"
+    profile = (await http.get("/me")).json()
+    assert profile["email_conflict"] and profile["masked_conflict_email"] == "mi*******@example.org"
+    response = await http.post("/signup", json={"display_name": "Other name", "agree_terms": True})
+    assert response.status_code == 409
+    http.headers["x-account"] = "second"
+    assert not (await http.get("/me")).json()["email_conflict"]
+
+
+@pytest.mark.anyio
 async def test_late_provider_refresh_preserves_consent_and_a_manual_photo(client):
     _, sessions = client
     claims = {"provider": "lichess", "provider_account_id": "in-flight", "name": "Old name"}

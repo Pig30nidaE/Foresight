@@ -40,24 +40,9 @@ def mask_email_for_display(email: str) -> str:
     return f"{prefix}{'*' * max(3, len(local) - keep)}@{domain}"
 
 
-async def find_user_with_same_email(
-    db: AsyncSession,
-    *,
-    my_user_id: uuid.UUID,
-    email_normalized: str | None,
-) -> User | None:
-    if not email_normalized:
-        return None
-    stmt = (
-        select(User)
-        .where(
-            User.id != my_user_id,
-            User.email.isnot(None),
-            func.lower(User.email) == email_normalized,
-        )
-        .limit(1)
-    )
-    return (await db.execute(stmt)).scalar_one_or_none()
+async def has_email_conflict(db: AsyncSession, my_user_id: uuid.UUID, email_normalized: str) -> bool:
+    conflict = select(User.id).where(User.id != my_user_id, func.lower(User.email) == email_normalized)
+    return bool(await db.scalar(select(conflict.exists())))
 
 
 def duplicate_email_message(masked_email: str) -> str:

@@ -101,7 +101,8 @@ class TokenDependencyTests(unittest.IsolatedAsyncioTestCase):
 class SecurityGuardTests(unittest.IsolatedAsyncioTestCase):
     async def test_oauth_provider_conflict_returns_only_masked_email(self):
         result = MagicMock()
-        result.scalar_one_or_none.side_effect = [None, SimpleNamespace(signup_completed=True)]
+        result.scalar_one_or_none.return_value = None
+        result.all.return_value = [SimpleNamespace(signup_completed=True)]
         db = SimpleNamespace(execute=AsyncMock(return_value=result))
         claims = {"provider": "discord", "provider_account_id": "123", "email": "player@example.org"}
 

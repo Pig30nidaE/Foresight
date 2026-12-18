@@ -1,7 +1,7 @@
 from typing import Annotated
 
 from fastapi import Depends, Header, HTTPException, status
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -71,25 +71,21 @@ async def upsert_user_from_claims(db: AsyncSession, claims: dict) -> User:
     identity = select(User).where(User.provider == provider, User.provider_account_id == provider_account_id)
     user = (await db.execute(identity)).scalar_one_or_none()
 
-    conflict_user = None
     if email:
-        conflict_user = (
-            await db.execute(
-                select(User).where(
-                    User.email == email,
-                    ~(
-                        (User.provider == provider)
-                        & (User.provider_account_id == provider_account_id)
-                    ),
-                )
-            )
-        ).scalar_one_or_none()
-
-    if conflict_user is not None:
-        # A consent request may have completed while this login waited for the row.
-        if conflict_user.signup_completed or not await db.scalar(
-            delete(User).where(User.id == conflict_user.id, User.signup_completed.is_(False)).returning(User.id)
-        ):
+        # Reuse the signup index, but never extend incomplete-account cleanup
+        # to a different spelling of the address or an ambiguous set of rows.
+        conflicts = (await db.execute(
+            select(User.id, User.signup_completed).where(
+                func.lower(User.email) == func.lower(email),
+                User.email == email,
+                ~((User.provider == provider) & (User.provider_account_id == provider_account_id)),
+            ).limit(2)
+        )).all()
+        if conflicts and (len(conflicts) > 1 or conflicts[0].signup_completed or not await db.scalar(
+            delete(User).where(
+                User.id == conflicts[0].id, User.email == email, User.signup_completed.is_(False),
+            ).returning(User.id)
+        )):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail={

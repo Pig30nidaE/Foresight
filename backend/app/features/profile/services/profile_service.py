@@ -39,7 +39,7 @@ from app.shared.public_ids import try_parse_uuid
 from app.shared.protected_admin import is_protected_admin_email, protected_admin_display_name
 from app.shared.signup_helpers import (
     duplicate_email_message,
-    find_user_with_same_email,
+    has_email_conflict,
     lock_profile,
     mask_email_for_display,
     normalize_email,
@@ -141,10 +141,8 @@ def _to_saved_analyzed_game_item(row: SavedAnalyzedGame | Row) -> SavedAnalyzedG
 
 
 async def _me_response(db: AsyncSession, me: User) -> MeResponse:
-    norm = normalize_email(me.email)
-    other = await find_user_with_same_email(db, my_user_id=me.id, email_normalized=norm)
-    email_conflict = other is not None and not me.signup_completed
-    masked_conflict = mask_email_for_display(norm) if (email_conflict and norm) else None
+    norm = None if me.signup_completed else normalize_email(me.email)
+    masked_conflict = mask_email_for_display(norm) if norm and await has_email_conflict(db, me.id, norm) else None
     needs_email_verification = False
     email_verified = True
     return MeResponse(
@@ -164,7 +162,7 @@ async def _me_response(db: AsyncSession, me: User) -> MeResponse:
         customization=me.customization,
         display_name_changed_at=me.display_name_changed_at,
         display_name_change_available_at=_display_name_change_available_at(me),
-        email_conflict=email_conflict,
+        email_conflict=masked_conflict is not None,
         masked_conflict_email=masked_conflict,
         needs_email_verification=needs_email_verification,
         email_verified=email_verified,
@@ -217,13 +215,11 @@ async def complete_signup_handler(
         # Losing the first response must not turn signup into a profile update.
         return await _me_response(db, me)
     norm = normalize_email(me.email)
-    if norm:
-        other = await find_user_with_same_email(db, my_user_id=me.id, email_normalized=norm)
-        if other:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=duplicate_email_message(mask_email_for_display(norm)),
-            )
+    if norm and await has_email_conflict(db, me.id, norm):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=duplicate_email_message(mask_email_for_display(norm)),
+        )
 
     if _is_protected_account(me):
         me.display_name = protected_admin_display_name()

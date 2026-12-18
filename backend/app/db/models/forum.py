@@ -49,6 +49,9 @@ class User(Base):
     )
 
 
+Index("ix_users_email_lower", func.lower(User.email), postgresql_where=User.email.is_not(None))
+
+
 class Post(Base):
     __tablename__ = "posts"
 
