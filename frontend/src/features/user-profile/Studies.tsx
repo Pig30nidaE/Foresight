@@ -31,8 +31,9 @@ function StudyCard({ entry, userId }: { entry: Entry; userId: string }) {
   const [open, setOpen] = useState(false);
   const client = useQueryClient();
   const remove = useMutation({
-    mutationFn: async () => deleteSavedArticle(await profileToken(), entry.data.id),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["community", "saved"] }),
+    mutationFn: async () => deleteSavedArticle(await profileToken(), entry.data.id,
+      entry.kind === "draft" ? entry.data.updated_at : undefined),
+    onSettled: () => client.invalidateQueries({ queryKey: ["community", "saved"] }),
   });
   const { kind, data } = entry;
   const status = labels[language][kind];

@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { isAxiosError } from "axios";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -10,7 +11,7 @@ import { apiErrorDetail } from "@/shared/lib/apiErrorDetail";
 import { storeTransfer } from "@/shared/lib/accountStorage";
 import { useTranslation } from "@/shared/lib/i18n";
 import { forumPostHref } from "@/shared/lib/forumPostHref";
-import { createBoardPost, createForumPost, saveArticleDraft, shareArticleDraft, updateForumPost, type ArticleDraft, type BoardKind, type Paper } from "../api";
+import { createBoardPost, createForumPost, saveArticleDraft, shareArticleDraft, updateForumPost, type ArticleDraft, type BoardKind, type DraftRevision, type Paper } from "../api";
 import { articleKinds, FORUM_BODY_LIMIT, FORUM_TITLE_LIMIT, label, topics } from "../lib/forumPaper";
 import { emptyPaper, moveLabel, positionLine, variationLine, type Attachment, type Manuscript } from "../lib/manuscript";
 import { paragraph, readBlocks, writeBlocks } from "../lib/paperBlocks";
@@ -27,14 +28,13 @@ import styles from "./forum-paper.module.css";
 type Props = {
   board: boolean;
   initial: Manuscript;
-  draftId?: string;
-  shared?: string | null;
+  initialRevision?: DraftRevision;
   onClose?: () => void;
 };
 
 type Dialog = "save" | "publish" | "share";
 
-export default function PostComposer({ board, initial, draftId, shared, onClose }: Props) {
+export default function PostComposer({ board, initial, initialRevision, onClose }: Props) {
   const { language, t } = useTranslation();
   const ko = language === "ko";
   const router = useRouter();
@@ -57,12 +57,18 @@ export default function PostComposer({ board, initial, draftId, shared, onClose 
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [preview, setPreview] = useState(false);
-  const [dialog, setDialog] = useState<Dialog | undefined>(draftId && params.get("share") === "1" ? "share" : undefined);
-  const [savedId, setSavedId] = useState(draftId);
-  const [shareToken, setShareToken] = useState(shared);
+  const [dialog, setDialog] = useState<Dialog | undefined>(initialRevision && params.get("share") === "1" ? "share" : undefined);
+  const [revision, setRevision] = useState(initialRevision);
+  const shareToken = revision?.share_token;
   const submission = useMutation({
     mutationFn: write,
-    onError: (err) => setError(apiErrorDetail(err)),
+    onError: (err) => {
+      if (revision && isAxiosError(err) && err.response?.status === 409) {
+        setRevision({ ...revision, share_token: null });
+        setError(ko ? "원고가 다른 곳에서 변경됐습니다. 작성한 내용을 복사한 뒤 최신 원고를 열어 주세요."
+          : "This draft changed elsewhere. Copy your edits before opening the latest version.");
+      } else setError(apiErrorDetail(err));
+    },
   });
   const busy = submission.isPending || (submission.isSuccess && submission.variables === "publish");
   const disabled = busy || uploads > 0 || account.status === "loading";
@@ -101,9 +107,9 @@ export default function PostComposer({ board, initial, draftId, shared, onClose 
   }
 
   async function write(action: Dialog | "revoke") {
-    if (action === "revoke" && savedId) {
-      await shareArticleDraft(await account.requireToken(), savedId, false);
-      setShareToken(null);
+    if (action === "revoke" && revision) {
+      setRevision(await shareArticleDraft(await account.requireToken(), revision, false));
+      void client.invalidateQueries({ queryKey: ["community", "saved"] });
       setMessage(ko ? "링크 공유를 중지했습니다." : "Link disabled.");
       return;
     }
@@ -114,17 +120,18 @@ export default function PostComposer({ board, initial, draftId, shared, onClose 
     const payload = { ...draft, title: title.trim() };
     if (action === "save" || action === "share") {
       const token = await account.requireToken();
-      const saved = await saveArticleDraft(token, payload, savedId);
-      setSavedId(saved.id);
-      setShareToken(saved.share_token);
-      void client.invalidateQueries({ queryKey: ["community", "saved"] });
-      if (action === "share") {
-        const result = await shareArticleDraft(token, saved.id, true);
-        setShareToken(result.share_token);
-        setMessage(ko ? "링크가 만들어졌습니다." : "Link created.");
-      } else {
-        setDialog(undefined);
-        setMessage(ko ? "내 연구에 저장했습니다." : "Saved to My studies.");
+      const saved = await saveArticleDraft(token, payload, revision);
+      setRevision(saved);
+      try {
+        if (action === "share") {
+          setRevision(await shareArticleDraft(token, saved, true));
+          setMessage(ko ? "링크가 만들어졌습니다." : "Link created.");
+        } else {
+          setDialog(undefined);
+          setMessage(ko ? "내 연구에 저장했습니다." : "Saved to My studies.");
+        }
+      } finally {
+        void client.invalidateQueries({ queryKey: ["community", "saved"] });
       }
       return;
     }
@@ -137,8 +144,10 @@ export default function PostComposer({ board, initial, draftId, shared, onClose 
       return;
     }
     // A signed-in manuscript must never be silently published as a guest.
-    const token = account.authenticated || savedId ? await account.requireToken() : null;
-    const created = board ? await createBoardPost(token, { ...payload, kind }) : await createForumPost(token, { ...payload, draft_id: savedId });
+    const token = account.authenticated || revision ? await account.requireToken() : null;
+    const created = board ? await createBoardPost(token, { ...payload, kind }) : await createForumPost(token, {
+      ...payload, draft_id: revision?.id, draft_updated_at: revision?.updated_at,
+    });
     refreshPublishedPosts(client, board);
     return forumPostHref({ ...created, board_category: board ? kind : null });
   }

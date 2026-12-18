@@ -18,8 +18,8 @@ from pydantic import ValidationError
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.api.deps import get_current_user, get_token_payload, upsert_user_from_claims
-from app.api.routes import game_analysis, profile
+from app.api.deps import get_current_user, get_optional_current_user, get_token_payload, upsert_user_from_claims
+from app.api.routes import forum, game_analysis, profile
 from app.core.config import settings
 from app.core.limiter import limiter
 from app.db.base import Base
@@ -189,6 +189,8 @@ async def client(isolated_postgres, monkeypatch):
     app = FastAPI()
     app.state.limiter = limiter
     app.include_router(profile.router)
+    app.include_router(forum.router, prefix="/forum")
+    app.dependency_overrides[get_optional_current_user] = current_user
     app.include_router(game_analysis.router)
     app.dependency_overrides[get_async_session] = session
     app.dependency_overrides[get_current_user] = current_user
@@ -447,6 +449,41 @@ async def test_study_filter_paging_and_author_position(client):
     board.push_san("f3")
     assert result["total"] == 1 and item["thumbnail_fen"] == board.fen()
     assert (await http.get("/me/posts?forum_only=true&q=bishop&page=2")).json() == {"items": [], "total": 1}
+
+
+@pytest.mark.anyio
+async def test_two_editors_cannot_share_publish_or_remove_a_newer_private_revision(client):
+    api, _ = client
+    api.headers["x-account"] = "first"
+    base = "/forum/saved/drafts"
+    article = {"title": "Opening", "body": "Original"}
+    saved = (await api.post(base, json=article)).json()
+    draft_id = saved["id"]
+    url = f"{base}/{draft_id}"
+    link = (await api.put(f"{url}/share", params={"enabled": True, "draft_updated_at": saved["updated_at"]})).json()
+    shared = f"/forum/shared/{link['share_token']}"
+    assert (await api.get(shared)).json()["draft"]["body"] == "Original"
+
+    # Both tabs edit the same shared revision. Only the winning update can be used again.
+    version = {"draft_updated_at": link["updated_at"]}
+    updates = await asyncio.gather(*(
+        api.post(base, params={"draft_id": draft_id, **version}, json={**article, "body": text})
+        for text in ("White idea", "Black idea")
+    ))
+    assert sorted(response.status_code for response in updates) == [200, 409]
+    winner = next(i for i, response in enumerate(updates) if response.is_success)
+    assert (await api.get(shared)).status_code == 404
+    assert (await api.put(f"{url}/share", params={"enabled": True, **version})).status_code == 409
+    assert (await api.post("/forum/posts", json={**article, "draft_id": draft_id, **version})).status_code == 409
+    assert (await api.delete(f"/forum/saved/{draft_id}", params=version)).status_code == 409
+    other = {"x-account": "second"}
+    assert (await api.put(f"{url}/share", headers=other, params={"enabled": True, **version})).status_code == 404
+    current = (await api.get(url)).json()
+    assert current["draft"]["body"] == ("White idea", "Black idea")[winner]
+    assert current["share_token"] is None and current["updated_at"] == updates[winner].json()["updated_at"]
+    publish = {**current["draft"], "draft_id": draft_id, "draft_updated_at": current["updated_at"]}
+    assert (await api.post("/forum/posts", json=publish)).status_code == 201
+    assert (await api.get(url)).status_code == 404
 
 
 @pytest.mark.anyio

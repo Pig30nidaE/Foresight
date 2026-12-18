@@ -1,4 +1,5 @@
 import secrets
+from datetime import datetime
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -56,17 +57,33 @@ async def bookmark(db: AsyncSession, me: User, post_id: UUID) -> dict:
     return {"id": saved_id}
 
 
-async def owned_draft(db: AsyncSession, me: User, draft_id: UUID, *, lock: bool = False) -> SavedArticle:
+async def owned_draft(
+    db: AsyncSession, me: User, draft_id: UUID, *, lock: bool = False, expected: datetime | None = None,
+) -> SavedArticle:
     stmt = select(SavedArticle).where(
         SavedArticle.id == draft_id, SavedArticle.user_id == me.id, SavedArticle.post_id.is_(None),
     )
-    item = await db.scalar(stmt.with_for_update() if lock else stmt)
+    if lock:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    item = await db.scalar(stmt)
     if item is None:
         raise HTTPException(status_code=404, detail="Draft not found")
+    # Compare after acquiring the row lock, including share/revoke operations.
+    if expected is not None and item.updated_at != expected:
+        raise HTTPException(status_code=409, detail="Draft has changed. Open the latest version.")
     return item
 
 
-async def save_draft(db: AsyncSession, me: User, draft_id: UUID | None, body: ArticleDraft) -> dict:
+async def _commit_revision(db: AsyncSession, item: SavedArticle) -> dict:
+    await db.flush()
+    result = {"id": item.id, "share_token": item.share_token, "updated_at": item.updated_at}
+    await db.commit()
+    return result
+
+
+async def save_draft(
+    db: AsyncSession, me: User, draft_id: UUID | None, body: ArticleDraft, expected: datetime | None = None,
+) -> dict:
     try:
         validate_pgn_optional(body.pgn_text)
         validate_fen_optional(body.fen_initial)
@@ -78,23 +95,20 @@ async def save_draft(db: AsyncSession, me: User, draft_id: UUID | None, body: Ar
         item = SavedArticle(user_id=me.id)
         db.add(item)
     else:
-        item = await owned_draft(db, me, draft_id, lock=True)
+        item = await owned_draft(db, me, draft_id, lock=True, expected=expected)
         # An edit stays private unless the author explicitly shares this revision.
         if item.draft != content:
             item.share_token = None
     item.draft = content
-    await db.flush()
-    result = {"id": item.id, "share_token": item.share_token}
-    await db.commit()
-    return result
+    return await _commit_revision(db, item)
 
 
-async def share_draft(db: AsyncSession, me: User, draft_id: UUID, enabled: bool) -> dict:
-    item = await owned_draft(db, me, draft_id, lock=True)
-    token = (item.share_token or secrets.token_urlsafe(32)) if enabled else None
-    item.share_token = token
-    await db.commit()
-    return {"share_token": token}
+async def share_draft(
+    db: AsyncSession, me: User, draft_id: UUID, enabled: bool, expected: datetime | None = None,
+) -> dict:
+    item = await owned_draft(db, me, draft_id, lock=True, expected=expected)
+    item.share_token = (item.share_token or secrets.token_urlsafe(32)) if enabled else None
+    return await _commit_revision(db, item)
 
 
 async def shared_draft(db: AsyncSession, token: str) -> dict:
@@ -107,8 +121,11 @@ async def shared_draft(db: AsyncSession, token: str) -> dict:
     return {"draft": row.draft, "author": row.display_name}
 
 
-async def remove(db: AsyncSession, me: User, item_id: UUID) -> None:
-    stmt = delete(SavedArticle).where(SavedArticle.id == item_id, SavedArticle.user_id == me.id)
-    if await db.scalar(stmt.returning(SavedArticle.id)) is None:
-        raise HTTPException(status_code=404, detail="Saved article not found")
+async def remove(db: AsyncSession, me: User, item_id: UUID, expected: datetime | None = None) -> None:
+    if expected is not None:
+        await db.delete(await owned_draft(db, me, item_id, lock=True, expected=expected))
+    else:
+        stmt = delete(SavedArticle).where(SavedArticle.id == item_id, SavedArticle.user_id == me.id)
+        if await db.scalar(stmt.returning(SavedArticle.id)) is None:
+            raise HTTPException(status_code=404, detail="Saved article not found")
     await db.commit()

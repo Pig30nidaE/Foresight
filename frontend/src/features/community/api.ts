@@ -105,7 +105,7 @@ export type SavedArticle = Pick<ArticleDraft, "title" | "fen_initial" | "pgn_tex
   updated_at: string;
 };
 
-type CreateForumPostPayload = ArticleDraft & { draft_id?: string };
+type CreateForumPostPayload = ArticleDraft & { draft_id?: string; draft_updated_at?: string };
 type CreateBoardPostPayload = ArticleDraft & { kind: BoardKind };
 type UpdateForumPostPayload = (ArticleDraft & { kind?: "question" | "free" }) | { accepted_comment_id: string | null };
 
@@ -135,29 +135,35 @@ export async function getSavedArticles(token: string): Promise<SavedArticle[]> {
   return (await api.get<SavedArticle[]>("/forum/saved", { headers: authHeaders(token) })).data;
 }
 
-export async function deleteSavedArticle(token: string, id: string): Promise<void> {
-  await api.delete(`/forum/saved/${encodeURIComponent(id)}`, { headers: authHeaders(token) });
+export async function deleteSavedArticle(token: string, id: string, draftUpdatedAt?: string): Promise<void> {
+  await api.delete(`/forum/saved/${encodeURIComponent(id)}`, {
+    headers: authHeaders(token), params: { draft_updated_at: draftUpdatedAt },
+  });
 }
 
 export async function bookmarkArticle(token: string, postId: string) {
   return (await api.post<{ id: string }>(`/forum/saved/bookmarks/${postId}`, {}, { headers: authHeaders(token) })).data;
 }
 
-type DraftLink = { share_token: string | null };
+export type DraftRevision = { id: string; updated_at: string; share_token: string | null };
 
 export async function getArticleDraft(token: string, id: string) {
-  return (await api.get<DraftLink & { draft: ArticleDraft }>(`/forum/saved/drafts/${encodeURIComponent(id)}`, { headers: authHeaders(token) })).data;
+  const { data } = await api.get<Omit<DraftRevision, "id"> & { draft: ArticleDraft }>(
+    `/forum/saved/drafts/${encodeURIComponent(id)}`, { headers: authHeaders(token) },
+  );
+  const { draft, ...meta } = data;
+  return { draft, revision: { id, ...meta } };
 }
 
-export async function saveArticleDraft(token: string, draft: ArticleDraft, draftId?: string) {
-  return (await api.post<DraftLink & { id: string }>("/forum/saved/drafts", draft, {
-    headers: authHeaders(token), params: { draft_id: draftId },
+export async function saveArticleDraft(token: string, draft: ArticleDraft, revision?: DraftRevision) {
+  return (await api.post<DraftRevision>("/forum/saved/drafts", draft, {
+    headers: authHeaders(token), params: { draft_id: revision?.id, draft_updated_at: revision?.updated_at },
   })).data;
 }
 
-export async function shareArticleDraft(token: string, draftId: string, enabled: boolean) {
-  return (await api.put<DraftLink>(`/forum/saved/drafts/${encodeURIComponent(draftId)}/share`, null, {
-    headers: authHeaders(token), params: { enabled },
+export async function shareArticleDraft(token: string, revision: DraftRevision, enabled: boolean) {
+  return (await api.put<DraftRevision>(`/forum/saved/drafts/${encodeURIComponent(revision.id)}/share`, null, {
+    headers: authHeaders(token), params: { enabled, draft_updated_at: revision.updated_at },
   })).data;
 }
 

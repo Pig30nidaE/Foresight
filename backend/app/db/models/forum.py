@@ -90,6 +90,8 @@ class Post(Base):
 
 class SavedArticle(Base):
     __tablename__ = "saved_articles"
+    # Include the database's new revision in UPDATE ... RETURNING.
+    __mapper_args__ = {"eager_defaults": True}
     __table_args__ = (
         UniqueConstraint("user_id", "post_id", name="uq_saved_article_bookmark"),
         Index("ix_saved_articles_user_time", "user_id", "updated_at"),

@@ -118,7 +118,7 @@ async def create_post(*, db: AsyncSession, me: User | None, body: PostCreate) ->
         if me is None or category is not None:
             raise HTTPException(status_code=403, detail="Not allowed")
         # Publishing consumes only this user's manuscript, in the same transaction.
-        draft = await owned_draft(db, me, body.draft_id, lock=True)
+        draft = await owned_draft(db, me, body.draft_id, lock=True, expected=body.draft_updated_at)
         await db.delete(draft)
     try:
         validate_pgn_optional(body.pgn_text)

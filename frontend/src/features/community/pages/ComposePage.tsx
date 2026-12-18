@@ -44,19 +44,19 @@ export default function ComposePage({ board }: { board: boolean }) {
     enabled: status !== "loading", gcTime: 0, staleTime: Infinity, retry: false,
     queryFn: async () => {
       if (draft) return getArticleDraft(await requireToken(), draft);
-      if (study) return { draft: startArticle(await getMyStudy(await requireToken(), study)), share_token: null };
+      if (study) return { draft: startArticle(await getMyStudy(await requireToken(), study)), revision: undefined };
       if (lab || resume) {
         const value = loadTransfer(lab ? "compose" : "login", status === "authenticated" ? identity : null, lab || resume!);
         if (!value) throw new Error(language === "ko" ? "저장한 원고를 찾을 수 없습니다." : "This transfer has expired.");
         const article = lab ? startArticle(JSON.parse(value)) : JSON.parse(value);
-        return { draft: article, share_token: null };
+        return { draft: article, revision: undefined };
       }
       const ply = params.get("ply");
       const article = startArticle({ fen, pgn, ply: ply && /^\d+$/.test(ply) ? Math.min(10000, Number(ply)) : undefined });
-      return { draft: article, share_token: null };
+      return { draft: article, revision: undefined };
     },
   });
   if (error) return <div className={styles.status}><span role="alert" className={styles.error}>{apiErrorDetail(error)}</span><Link href={board ? "/board" : "/forum"}>{t("settings.cancel")}</Link></div>;
   if (!data) return <p role="status" className={styles.status}>{t("forum.loadingShort")}</p>;
-  return <PostComposer board={board} initial={data.draft} draftId={draft || undefined} shared={data.share_token} />;
+  return <PostComposer board={board} initial={data.draft} initialRevision={data.revision} />;
 }

@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 import logging
@@ -222,7 +223,7 @@ async def get_article_draft(
     me: User = Depends(get_current_user_completed),
 ):
     item = await saved_articles.owned_draft(db, me, draft_id)
-    return {"draft": item.draft, "share_token": item.share_token}
+    return {"draft": item.draft, "share_token": item.share_token, "updated_at": item.updated_at}
 
 
 @router.post("/saved/drafts")
@@ -231,10 +232,11 @@ async def save_article_draft(
     request: Request,
     body: ArticleDraft,
     draft_id: UUID | None = None,
+    draft_updated_at: datetime | None = None,
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user_completed),
 ):
-    return await saved_articles.save_draft(db, me, draft_id, body)
+    return await saved_articles.save_draft(db, me, draft_id, body, draft_updated_at)
 
 
 @router.put("/saved/drafts/{draft_id}/share")
@@ -243,10 +245,11 @@ async def share_article_draft(
     request: Request,
     draft_id: UUID,
     enabled: bool,
+    draft_updated_at: datetime | None = None,
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user_completed),
 ):
-    return await saved_articles.share_draft(db, me, draft_id, enabled)
+    return await saved_articles.share_draft(db, me, draft_id, enabled, draft_updated_at)
 
 
 @router.get("/shared/{token}")
@@ -262,10 +265,11 @@ async def get_shared_draft(
 @router.delete("/saved/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_saved_article(
     item_id: UUID,
+    draft_updated_at: datetime | None = None,
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user_completed),
 ):
-    await saved_articles.remove(db, me, item_id)
+    await saved_articles.remove(db, me, item_id, draft_updated_at)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

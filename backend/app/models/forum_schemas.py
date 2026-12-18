@@ -117,6 +117,7 @@ class ArticleDraft(PostAttachment):
 class PostCreate(ArticleDraft):
     body: str = Field(..., min_length=1, max_length=50_000)
     draft_id: uuid.UUID | None = None
+    draft_updated_at: datetime | None = None
 
 
 class BoardPostCreate(PostCreate):

@@ -81,7 +81,7 @@ async def test_only_question_author_can_accept_a_visible_root_answer_from_this_q
 @pytest.mark.asyncio
 async def test_saving_a_private_revision_revokes_previous_read_link():
     draft = ArticleDraft(title="Line", body="Public revision")
-    item = SimpleNamespace(id=uuid.uuid4(), draft=draft.model_dump(), share_token="old-link")
+    item = SimpleNamespace(id=uuid.uuid4(), draft=draft.model_dump(), share_token="old-link", updated_at=datetime.now(timezone.utc))
     db = AsyncMock()
     db.scalar.return_value = item
     draft.body = "Private replacement"
