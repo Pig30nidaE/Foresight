@@ -1,6 +1,8 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useSession } from "next-auth/react";
+import { sessionUserKey } from "@/shared/lib/sessionUserKey";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, Ellipsis, FilePlus2, FileText, Import, Pencil, Search, Share2, Trash2 } from "lucide-react";
 import PositionThumbnail from "@/shared/components/ui/PositionThumbnail";
@@ -142,6 +144,7 @@ function ShelfList({ userId }: { userId: string }) {
 }
 
 export default function Studies({ userId }: { userId: string }) {
+  const { data: session } = useSession();
   const ko = useTranslation().language === "ko";
   const router = useRouter();
   const [importing, setImporting] = useState(false);
@@ -163,7 +166,7 @@ export default function Studies({ userId }: { userId: string }) {
       <ShelfList userId={userId} />
       {importing && <ImportDialog game={fromFen()} onClose={() => setImporting(false)} onChange={(analysis) => {
         setImporting(false);
-        try { router.push(resumeAnalysisHref(analysis)); }
+        try { router.push(resumeAnalysisHref(analysis, sessionUserKey(session))); }
         catch (error) {
           if (!(error instanceof DOMException)) throw error;
           setFailed(true);

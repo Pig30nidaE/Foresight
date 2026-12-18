@@ -9,6 +9,8 @@ import {
   ReactNode,
 } from "react";
 import { useSession } from "next-auth/react";
+import { sessionUserKey } from "@/shared/lib/sessionUserKey";
+import { settingsKey } from "@/shared/lib/accountStorage";
 
 export type Language = "ko" | "en";
 export type Theme = "light" | "dark";
@@ -18,10 +20,6 @@ export interface Settings {
   theme: Theme;
   stockfishDepth: number;
 }
-
-/** 계정별 설정 저장 키 prefix (localStorage) */
-const USER_SETTINGS_KEY_PREFIX = "foresight.user.settings";
-const GUEST_SETTINGS_KEY = `${USER_SETTINGS_KEY_PREFIX}.guest`;
 
 const DEFAULT_SETTINGS: Settings = {
   language: "ko",
@@ -76,18 +74,19 @@ function readPersistedSettings(storageKey: string): Settings | null {
   }
 }
 
-function writePersistedSettings(storageKey: string, s: Settings) {
+function writePersistedSettings(storageKey: string, s: Settings, previousKey: string | null) {
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(storageKey, JSON.stringify(s));
+    if (previousKey) localStorage.removeItem(previousKey);
   } catch {
     /* quota / private mode */
   }
 }
 
-function resolveSettingsStorageKey(identity: string | null): string {
-  if (!identity) return GUEST_SETTINGS_KEY;
-  return `${USER_SETTINGS_KEY_PREFIX}.${encodeURIComponent(identity.trim().toLowerCase())}`;
+function legacySettingsKey(identity?: string | null) {
+  const name = identity?.trim().toLowerCase();
+  return name && name !== "guest" ? `foresight.user.settings.${encodeURIComponent(name)}` : null;
 }
 
 interface SettingsContextProps extends Settings {
@@ -111,12 +110,15 @@ export function useSettings() {
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
   const { status, data: session } = useSession();
-  const storageKey = status === "loading" ? null : resolveSettingsStorageKey(session?.user?.email ?? session?.user?.name ?? null);
+  const owner = sessionUserKey(session);
+  const storageKey = status === "loading" ? null : settingsKey(owner);
+  const legacyKey = owner ? legacySettingsKey(session?.user?.email ?? session?.user?.name) : null;
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   if (storageKey && storageKey !== loadedKey) {
     setLoadedKey(storageKey);
-    setSettings(readPersistedSettings(storageKey) ?? { ...DEFAULT_SETTINGS, language: inferLanguageFromNavigator() });
+    setSettings(readPersistedSettings(storageKey) ?? (legacyKey ? readPersistedSettings(legacyKey) : null)
+      ?? { ...DEFAULT_SETTINGS, language: inferLanguageFromNavigator() });
   }
   const { language, theme, stockfishDepth } = settings;
 
@@ -135,8 +137,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, [language]);
 
   useEffect(() => {
-    if (storageKey) writePersistedSettings(storageKey, settings);
-  }, [settings, storageKey]);
+    if (storageKey) writePersistedSettings(storageKey, settings, legacyKey);
+  }, [settings, storageKey, legacyKey]);
 
   return (
     <SettingsContext.Provider

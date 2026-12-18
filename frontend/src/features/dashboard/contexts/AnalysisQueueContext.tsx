@@ -6,6 +6,7 @@ import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { saveMyAnalyzedGame } from "@/features/user-profile/api";
 import { streamGameAnalysis } from "@/shared/lib/api";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
+import { clearTransfers, settingsKey } from "@/shared/lib/accountStorage";
 import type { AnalyzedMove, AnalysisSSEEvent, BothPlayersAnalysis, Platform, ReviewPhase } from "@/shared/types";
 
 export type QueueItemStatus = "queued" | "analyzing" | "complete" | "error";
@@ -253,11 +254,14 @@ function getOrCreateStore(userKey: string, client: QueryClient): AnalysisQueueSt
 export function disposeAnalysisQueueForUserKey(userKey: string, options?: { forget: boolean }) {
   stores.get(userKey)?.abortAllAndClear();
   stores.delete(userKey);
-  if (!options?.forget || typeof window === "undefined") return;
+  if (typeof window === "undefined") return;
+  clearTransfers(userKey);
+  if (!options?.forget) return;
   // Remove only this account's local data on withdrawal.
   try {
     const owner = encodeURIComponent(userKey);
     const storage = window.localStorage;
+    storage.removeItem(settingsKey(userKey));
     storage.removeItem(`foresight.saved-players.${owner}`);
     storage.removeItem(`foresight.lab.v1.${owner}`);
     for (let index = storage.length - 1; index >= 0; index--) {

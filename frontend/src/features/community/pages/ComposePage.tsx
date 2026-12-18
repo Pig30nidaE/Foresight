@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 import { apiErrorDetail } from "@/shared/lib/apiErrorDetail";
+import { loadTransfer } from "@/shared/lib/accountStorage";
 import { useTranslation } from "@/shared/lib/i18n";
 import { getMyStudy } from "@/features/lab/analysis/studies";
 import { getArticleDraft, getSharedDraft } from "../api";
@@ -40,11 +41,9 @@ export default function ComposePage({ board }: { board: boolean }) {
       if (draft) return getArticleDraft(await requireToken(), draft);
       if (study) return { draft: startArticle(await getMyStudy(await requireToken(), study)), share_token: null };
       if (lab || resume) {
-        const key = lab ? `foresight.lab.compose.${lab}` : `foresight.community.login.${resume}`;
-        const value = sessionStorage.getItem(key);
+        const value = loadTransfer(lab ? "compose" : "login", status === "authenticated" ? identity : null, lab || resume!);
         if (!value) throw new Error(language === "ko" ? "저장한 원고를 찾을 수 없습니다." : "This transfer has expired.");
         const article = lab ? startArticle(JSON.parse(value)) : JSON.parse(value);
-        sessionStorage.removeItem(key);
         return { draft: article, share_token: null };
       }
       const ply = params.get("ply");

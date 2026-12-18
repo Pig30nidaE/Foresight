@@ -6,6 +6,7 @@ import { useSession } from "next-auth/react";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { sessionUserKey } from "@/shared/lib/sessionUserKey";
+import { loadTransfer } from "@/shared/lib/accountStorage";
 import { getMyAnalyzedGame } from "@/features/user-profile/api";
 import { useSettings } from "@/shared/components/settings/SettingsContext";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
@@ -31,7 +32,7 @@ function publicBoard(params: URLSearchParams) {
   }
 }
 
-async function loadPrivate(params: URLSearchParams): Promise<Analysis> {
+async function loadPrivate(params: URLSearchParams, owner: string | null): Promise<Analysis> {
   const study = params.get("study");
   const review = params.get("review");
   if (study || review) {
@@ -45,7 +46,7 @@ async function loadPrivate(params: URLSearchParams): Promise<Analysis> {
     if (!saved.pgn) throw Error("No PGN for this game");
     return { ...fromPgn(saved.pgn, readPly(params)), title: saved.label };
   }
-  const saved = sessionStorage.getItem(`foresight.lab.resume.${params.get("resume")}`);
+  const saved = loadTransfer("resume", owner, params.get("resume") ?? "");
   if (!saved) throw Error("Missing session");
   const { pgn, path, ply, title } = JSON.parse(saved);
   return { ...fromPgn(pgn, ply, path), title };
@@ -54,9 +55,10 @@ async function loadPrivate(params: URLSearchParams): Promise<Analysis> {
 function PrivateBoard({ params }: { params: URLSearchParams }) {
   const { status, data } = useSession();
   const ko = useSettings().language === "ko";
+  const owner = sessionUserKey(data);
   const result = useQuery({
-    queryKey: ["lab-board", sessionUserKey(data), params.toString()], enabled: status === "authenticated",
-    queryFn: () => loadPrivate(params), gcTime: 0, staleTime: Infinity, retry: false,
+    queryKey: ["lab-board", owner, params.toString()], enabled: status === "authenticated",
+    queryFn: () => loadPrivate(params, owner), gcTime: 0, staleTime: Infinity, retry: false,
   });
   if (status === "unauthenticated") return <div className={styles.message}>
     <Link href={`/auth/signin?callbackUrl=${encodeURIComponent(`/lab/analysis?${params}`)}`}>

@@ -7,6 +7,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Check, Eye, Folder, Send } from "lucide-react";
 import PositionThumbnail from "@/shared/components/ui/PositionThumbnail";
 import { apiErrorDetail } from "@/shared/lib/apiErrorDetail";
+import { storeTransfer } from "@/shared/lib/accountStorage";
 import { useTranslation } from "@/shared/lib/i18n";
 import { forumPostHref } from "@/shared/lib/forumPostHref";
 import { createBoardPost, createForumPost, saveArticleDraft, shareArticleDraft, updateForumPost, type ArticleDraft, type BoardKind, type Paper } from "../api";
@@ -148,8 +149,7 @@ export default function PostComposer({ board, initial, draftId, shared, onClose 
   const publish = editing ? (ko ? "수정 완료" : "Update") : (ko ? "발행" : "Publish");
   function signIn() {
     try {
-      const id = crypto.randomUUID();
-      sessionStorage.setItem(`foresight.community.login.${id}`, JSON.stringify(draft));
+      const id = storeTransfer("login", null, draft);
       router.push(`/auth/signin?callbackUrl=${encodeURIComponent(`/forum?compose=1&resume=${id}`)}`);
     } catch (err) {
       setError(apiErrorDetail(err));
