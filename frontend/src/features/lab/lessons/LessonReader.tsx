@@ -22,8 +22,11 @@ function Chapter({ id, index }: { id: number; index: number }) {
   const final = index === steps.length - 1;
   const done = progress.lessons[id]?.done ?? [];
   function navigate(to: number, credit = false) {
-    const completed = credit && !done.includes(index) ? [...done, index] : done;
-    save(state => ({ ...state, lastLesson: id, lessons: { ...state.lessons, [id]: { step: to, done: completed } } }));
+    save(state => {
+      const saved = state.lessons[id]?.done ?? [];
+      const completed = credit && !saved.includes(index) ? [...saved, index] : saved;
+      return { ...state, lastLesson: id, lessons: { ...state.lessons, [id]: { step: to, done: completed } } };
+    });
   }
   const exercise = useExercise(chapter.line, result => {
     if (result === "solved" || result === "assisted") navigate(index, true);
@@ -89,8 +92,8 @@ function Reader({ id }: { id: number }) {
   const { progress, save } = usePractice();
   const index = progress.lessons[id]?.step ?? 0;
   useEffect(() => {
-    if (progress.lastLesson !== id) save(state => ({ ...state, lastLesson: id }));
-  }, [id, progress.lastLesson, save]);
+    save(state => state.lastLesson === id ? state : { ...state, lastLesson: id });
+  }, [id, save]);
   return <Chapter key={index} id={id} index={index} />;
 }
 

@@ -18,6 +18,9 @@ import common from "../practice.module.css";
 const SaveStudy = dynamic(() => import("../analysis/SaveStudy"));
 
 function record(progress: Progress, puzzle: Puzzle, result: Attempt["result"], timed?: TimedRun): Progress {
+  if (timed && (progress.timed?.deadline !== timed.deadline || progress.timed.cursor !== timed.cursor)) {
+    return progress; // Another tab already advanced or restarted the run.
+  }
   const attempt: Attempt = { id: puzzle.id, at: Date.now(), result };
   const next = { ...progress, attempts: [attempt, ...progress.attempts] };
   if (puzzle.id.startsWith("custom:") && !progress.custom[puzzle.id]) {
@@ -177,7 +180,8 @@ export function TimeAttack() {
   const remaining = Math.max(0, Math.ceil((run.deadline - now) / 1000));
   const done = remaining === 0 || run.cursor >= run.ids.length;
   useEffect(() => {
-    if (progress.timed !== run) save(state => ({ ...state, timed: run }));
+    if (progress.timed !== run) save(state =>
+      state.timed && state.timed.deadline >= run.deadline ? state : { ...state, timed: run });
   }, [progress.timed, run, save]);
   useEffect(() => {
     if (done) return;

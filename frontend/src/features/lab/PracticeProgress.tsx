@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useSession } from "next-auth/react";
 import { useSettings } from "@/shared/components/settings/SettingsContext";
 import { sessionUserKey } from "@/shared/lib/sessionUserKey";
@@ -23,14 +23,17 @@ export type Progress = {
 
 const initial: Progress = { lastLesson: 3, lessons: {}, attempts: [], custom: {}, best: 0 };
 
-function load(key: string): Progress {
+type Snapshot = { raw: string | null; progress: Progress };
+const empty: Snapshot = { raw: null, progress: initial };
+
+function load(key: string, previous: Snapshot): Snapshot {
   try {
     const raw = window.localStorage.getItem(key);
-    if (raw) return { ...initial, ...JSON.parse(raw) };
+    if (raw === previous.raw) return previous;
+    return raw ? { raw, progress: { ...initial, ...JSON.parse(raw) } } : empty;
   } catch {
-    // Private browsing can make local storage unavailable.
+    return previous;
   }
-  return initial;
 }
 
 type Store = {
@@ -43,19 +46,40 @@ const Context = createContext<Store | null>(null);
 
 function ScopedProgress({ children, scope }: { children: ReactNode; scope: string }) {
   const key = `foresight.lab.v1.${encodeURIComponent(scope)}`;
-  const [progress, setProgress] = useState(() => load(key));
-  const current = useRef(progress);
-  function save(update: (state: Progress) => Progress) {
-    const next = update(current.current);
-    current.current = next;
-    setProgress(next);
-    try {
-      window.localStorage.setItem(key, JSON.stringify(next));
-    } catch {
-      // Keep this session usable even when the browser cannot persist progress.
+  const [snapshot, setSnapshot] = useState(() => load(key, empty));
+  const current = useRef(snapshot);
+
+  useEffect(() => {
+    function sync(event?: StorageEvent) {
+      if (event && event.key !== key && event.key !== null) return;
+      current.current = load(key, current.current);
+      setSnapshot(current.current);
     }
-  }
-  return <Context.Provider value={{ progress, save, scope, signedIn: scope !== "guest" }}>{children}</Context.Provider>;
+    sync();
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, [key]);
+
+  const save = useCallback<Store["save"]>((update) => {
+    // The other tab's storage event may still be queued when this move lands.
+    const latest = load(key, current.current);
+    const next = update(latest.progress);
+    let updated = latest;
+    if (next !== latest.progress) {
+      let raw = latest.raw;
+      try {
+        const encoded = JSON.stringify(next);
+        window.localStorage.setItem(key, encoded);
+        raw = encoded;
+      } catch {
+        // Keep this session usable even when the browser cannot persist progress.
+      }
+      updated = { raw, progress: next };
+    }
+    current.current = updated;
+    setSnapshot(updated);
+  }, [key]);
+  return <Context.Provider value={{ progress: snapshot.progress, save, scope, signedIn: scope !== "guest" }}>{children}</Context.Provider>;
 }
 
 export function PracticeProgress({ children }: { children: ReactNode }) {
