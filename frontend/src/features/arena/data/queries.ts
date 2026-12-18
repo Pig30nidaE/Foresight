@@ -1,7 +1,30 @@
 "use client";
 import { useQuery } from "@tanstack/react-query";
+import { isAxiosError } from "axios";
 import api from "@/shared/lib/api";
-import type { ArenaConfig, ArenaModel, MatchPage, RulesDocument, SchedulePage } from "./types";
+import type { ArenaConfig, ArenaModel, MatchPage, RulesDocument, SchedulePage, Study } from "./types";
+
+function studyEnded(study?: Study) {
+  return study?.matches.every(m => m.status !== "running" && m.status !== "queued");
+}
+
+export function useArenaStudy(id: string) {
+  return useQuery({
+    queryKey: ["arena", "study", id],
+    enabled: !!id,
+    queryFn: async ({ signal }) => (await api.get<Study>(`/arena/studies/${encodeURIComponent(id)}`, { signal })).data,
+    gcTime: 0,
+    retry: false,
+    staleTime: query => studyEnded(query.state.data) ? Infinity : 0,
+    refetchInterval: ({ state: { data, error } }) => {
+      if (studyEnded(data)) return false;
+      if (!error) return 3_000;
+      const status = isAxiosError(error) ? error.response?.status : undefined;
+      if (status && status < 500 && status !== 408 && status !== 429) return false;
+      return status === 429 ? 60_000 : 10_000;
+    },
+  });
+}
 
 export function useArenaMatches({ limit = 40, offset = 0, active = false }: { limit?: number; offset?: number; active?: boolean | "all" } = {}) {
   return useQuery({ queryKey: ["arena", "matches", limit, offset, active], queryFn: async ({ signal }) => {
