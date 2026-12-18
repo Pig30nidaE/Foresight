@@ -1,5 +1,6 @@
 "use client";
 
+import { isAxiosError } from "axios";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Camera, Loader2, X } from "lucide-react";
@@ -137,6 +138,7 @@ export default function ForumBoardEditOverlay({
   const [recognizeError, setRecognizeError] = useState<string | null>(null);
   const [recognizeWarning, setRecognizeWarning] = useState<string | null>(null);
   const recognizeInputRef = useRef<HTMLInputElement>(null);
+  const recognition = useRef<AbortController | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
 
   const replacePosition = (fen: string) => {
@@ -147,23 +149,34 @@ export default function ForumBoardEditOverlay({
   };
 
   const handleRecognizeBoard = async (file: File) => {
+    if (recognition.current) return;
+    const controller = new AbortController();
+    recognition.current = controller;
+    closeButtonRef.current?.focus();
     setRecognizing(true);
     setRecognizeError(null);
     setRecognizeWarning(null);
     try {
       const token = await getBackendJwt();
       if (!token) throw new Error("No token");
-      const result = await recognizeBoardImage(token, file);
+      const result = await recognizeBoardImage(token, file, controller.signal);
+      if (controller.signal.aborted) return;
       replacePosition(result.fen);
       onAnnotationsChange(emptyBoardAnnotations());
-      if (result.confidence !== null && result.confidence < 0.7) {
+      if (result.confidence < 0.7) {
         setRecognizeWarning(t("forum.boardRecognition.lowConfidence"));
       }
-    } catch {
-      setRecognizeError(t("forum.boardRecognition.failed"));
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        const unavailable = isAxiosError(error) && error.response?.status === 503;
+        setRecognizeError(t(unavailable ? "forum.boardRecognition.unavailable" : "forum.boardRecognition.failed"));
+      }
     } finally {
-      setRecognizing(false);
-      if (recognizeInputRef.current) recognizeInputRef.current.value = "";
+      recognition.current = null;
+      if (!controller.signal.aborted) {
+        setRecognizing(false);
+        if (recognizeInputRef.current) recognizeInputRef.current.value = "";
+      }
     }
   };
 
@@ -198,6 +211,7 @@ export default function ForumBoardEditOverlay({
     document.body.style.overflow = "hidden";
     closeButtonRef.current?.focus();
     return () => {
+      recognition.current?.abort();
       document.body.style.overflow = prev;
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
     };
@@ -339,7 +353,7 @@ export default function ForumBoardEditOverlay({
         if (e.key !== "Tab") return;
         const targets = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(
           'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]',
-        )).filter((el) => el.tabIndex >= 0 && el.getClientRects().length);
+        )).filter((el) => el.tabIndex >= 0 && !el.closest("[inert]") && el.getClientRects().length);
         const first = targets[0];
         const last = targets.at(-1);
         if (e.shiftKey && document.activeElement === first) {
@@ -373,7 +387,8 @@ export default function ForumBoardEditOverlay({
             <X className="size-5" />
           </button>
         </div>
-        <div className="overflow-y-auto overscroll-contain p-3">
+        {recognizing && <span role="status" className="sr-only">{t("forum.boardRecognition.analyzing")}</span>}
+        <div className="overflow-y-auto overscroll-contain p-3" inert={recognizing} aria-busy={recognizing}>
           {importTools}
           <div className="space-y-1.5">
             <FenInput
@@ -413,8 +428,8 @@ export default function ForumBoardEditOverlay({
                 )}
               </button>
             </FenInput>
-            {recognizeError && <p className="mt-1 text-xs text-red-600 dark:text-red-400">{recognizeError}</p>}
-            {recognizeWarning && <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">{recognizeWarning}</p>}
+            {recognizeError && <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">{recognizeError}</p>}
+            {recognizeWarning && <p role="status" className="mt-1 text-xs text-amber-600 dark:text-amber-400">{recognizeWarning}</p>}
           </div>
 
           <div className="mt-3 flex flex-wrap gap-1.5 border-t border-chess-border/50 pt-3">
@@ -582,7 +597,7 @@ export default function ForumBoardEditOverlay({
           <button
             type="button"
             onClick={onDone}
-            disabled={recognizing}
+            disabled={busy || recognizing}
             className="w-full rounded-lg bg-chess-analysis py-2 text-sm font-medium text-chess-surface hover:brightness-105"
           >
             {t("forum.overlay.done")}

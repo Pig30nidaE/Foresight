@@ -173,6 +173,7 @@ export const ko = {
   "forum.boardRecognition.upload": "사진으로 보드 불러오기",
   "forum.boardRecognition.analyzing": "보드 인식 중…",
   "forum.boardRecognition.failed": "보드 인식에 실패했습니다. 다른 사진을 시도해 주세요.",
+  "forum.boardRecognition.unavailable": "지금은 사진 인식을 사용할 수 없습니다.",
   "forum.boardRecognition.lowConfidence": "인식 결과의 신뢰도가 낮습니다. 보드를 확인해 주세요.",
 
   // SettingsModal
@@ -807,6 +808,7 @@ export const en: typeof ko = {
   "forum.boardRecognition.upload": "Load board from photo",
   "forum.boardRecognition.analyzing": "Recognizing board…",
   "forum.boardRecognition.failed": "Board recognition failed. Try another photo.",
+  "forum.boardRecognition.unavailable": "Photo recognition is currently unavailable.",
   "forum.boardRecognition.lowConfidence": "Low confidence result. Please verify the board.",
 
   // SettingsModal

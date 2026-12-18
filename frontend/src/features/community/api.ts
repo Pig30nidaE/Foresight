@@ -266,16 +266,18 @@ export type UploadImageResponse = {
 
 export type RecognizeBoardResponse = {
   fen: string;
-  confidence: number | null;
+  confidence: number;
 };
 
 export const recognizeBoardImage = async (
   token: string,
   file: File,
+  signal: AbortSignal,
 ): Promise<RecognizeBoardResponse> => {
   const form = new FormData();
   form.append("file", file);
   const { data } = await api.post<RecognizeBoardResponse>("/forum/recognize-board", form, {
+    signal,
     headers: {
       ...authHeaders(token),
       "Content-Type": "multipart/form-data",
