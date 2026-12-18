@@ -1,5 +1,38 @@
+import type { Paper } from "../api";
+
 export const FORUM_TITLE_LIMIT = 200;
 export const FORUM_BODY_LIMIT = 50_000;
+export const PAPER_LIMITS = { opening: 150, note: 1000, notes: 400, variation: 2000 } as const;
+
+// Imported PGN metadata bypasses the editor's native maxlength constraints.
+// Count code points like the API, without splitting a potentially long note.
+function exceeds(value: string, limit: number) {
+  if (value.length <= limit) return false;
+  for (let i = 0; i < value.length; i++) {
+    if (--limit < 0) return true;
+    if (value.codePointAt(i)! > 0xffff) i++;
+  }
+  return false;
+}
+
+export function paperLimitError(paper: Paper, ko: boolean, position: (ply: number) => string) {
+  if (exceeds(paper.opening, PAPER_LIMITS.opening)) {
+    return ko ? "오프닝 이름은 150자까지 입력할 수 있습니다." : "Opening names can contain up to 150 characters.";
+  }
+  if (exceeds(paper.variation, PAPER_LIMITS.variation)) {
+    return ko ? "대안 수순은 2,000자까지 입력할 수 있습니다." : "The alternative line can contain up to 2,000 characters.";
+  }
+  let count = 0;
+  for (const key in paper.notes) {
+    if (++count > PAPER_LIMITS.notes) {
+      return ko ? "주석은 400개까지 입력할 수 있습니다." : "Use up to 400 move notes.";
+    }
+    if (exceeds(paper.notes[key], PAPER_LIMITS.note)) {
+      const move = position(Number(key));
+      return ko ? `${move} 주석은 1,000자까지 입력할 수 있습니다.` : `${move}: shorten this note to 1,000 characters.`;
+    }
+  }
+}
 
 export const topics = ["tactics", "strategy", "opening", "endgame"] as const;
 export const categories = ["notice", "patch", "question", "free"] as const;

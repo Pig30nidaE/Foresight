@@ -6,7 +6,7 @@ import { ChartNoAxesCombined, Import, RefreshCw, Send, Undo2, X } from "lucide-r
 import PositionThumbnail from "@/shared/components/ui/PositionThumbnail";
 import { useTranslation } from "@/shared/lib/i18n";
 import type { ArticleDraft, BoardKind, Paper } from "../api";
-import { analysisHref, categories, FORUM_BODY_LIMIT, FORUM_TITLE_LIMIT, label, topics } from "../lib/forumPaper";
+import { analysisHref, categories, FORUM_BODY_LIMIT, FORUM_TITLE_LIMIT, label, PAPER_LIMITS, topics } from "../lib/forumPaper";
 import { moveLabel, noPosition, positionLine, type Attachment } from "../lib/manuscript";
 import styles from "./forum-paper.module.css";
 
@@ -64,7 +64,7 @@ export default function BoardComposer({ draft, paper, kind, setKind, setTitle, s
       {attached ? <>
         <div><PositionThumbnail fen={fen} /></div>
         <div className="min-w-0 flex-1">
-          <input maxLength={150} value={paper.opening} placeholder={ko ? "오프닝" : "Opening"} aria-label={ko ? "오프닝" : "Opening"} onChange={e => changePaper({ opening: e.target.value })} />
+          <input maxLength={PAPER_LIMITS.opening} value={paper.opening} placeholder={ko ? "오프닝" : "Opening"} aria-label={ko ? "오프닝" : "Opening"} onChange={e => changePaper({ opening: e.target.value })} />
           <p>{positions.length > 1 ? positions.map((_, i) => i > 0 && <button type="button" key={i} aria-pressed={i === ply} className="mr-2 aria-pressed:font-bold aria-pressed:text-chess-accent" onClick={() => changePaper({ ply: i })}>{moveLabel(positions, i)}</button>) : (fen.split(" ")[1] === "w" ? (ko ? "백 차례" : "White to move") : (ko ? "흑 차례" : "Black to move"))}</p>
         </div>
         <div className={styles.actions}>

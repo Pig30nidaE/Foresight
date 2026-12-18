@@ -4,7 +4,7 @@ import { useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { Bold, Code2, Import, List, MoreHorizontal, PenLine } from "lucide-react";
 import { useTranslation } from "@/shared/lib/i18n";
 import { blankTable, paragraph, readBlocks, writeBlocks, type PaperBlock } from "../lib/paperBlocks";
-import { FORUM_BODY_LIMIT, FORUM_TITLE_LIMIT } from "../lib/forumPaper";
+import { FORUM_BODY_LIMIT, FORUM_TITLE_LIMIT, PAPER_LIMITS } from "../lib/forumPaper";
 import type { Paper } from "../api";
 import ForumImageUploadButton from "./ForumImageUploadButton";
 import CommunityDialog from "./CommunityDialog";
@@ -126,7 +126,7 @@ export default function ForumPaperEditor({ title, setTitle, blocks, setBlocks, p
         <img src={thumbnail} alt={t("forum.thumbnail.upload")} />
         <button type="button" className={styles.button} onClick={() => setThumbnail(null)}>{t("forum.thumbnail.remove")}</button>
       </>}
-      <input value={paper.opening} aria-label={ko ? "오프닝" : "Opening"} placeholder={ko ? "오프닝" : "Opening"} maxLength={150} onChange={e => changePaper({ opening: e.target.value })} />
+      <input value={paper.opening} aria-label={ko ? "오프닝" : "Opening"} placeholder={ko ? "오프닝" : "Opening"} maxLength={PAPER_LIMITS.opening} onChange={e => changePaper({ opening: e.target.value })} />
       <input value={paper.discussion} aria-label={ko ? "관련 토론" : "Related discussion"} placeholder={ko ? "관련 토론 · 게시글 링크" : "Board discussion URL"} onChange={e => changePaper({ discussion: e.target.value.replace(/^.*\/board\//, "").split(/[?#]/)[0] })} />
     </div>}
     <textarea className={styles.titleInput} rows={1} maxLength={FORUM_TITLE_LIMIT} aria-label={t("forum.titleLabel")} placeholder={t("forum.titleLabel")} value={title}
@@ -157,7 +157,7 @@ export default function ForumPaperEditor({ title, setTitle, blocks, setBlocks, p
       })}
     </div>}
     {move && <div className={styles.moveNote}>
-      <b>{move}</b><textarea rows={1} ref={note} value={paper.notes[ply] ?? ""} aria-label={ko ? "수 주석" : "Move note"} placeholder={ko ? "주석" : "Note"} maxLength={1000} onChange={e => {
+      <b>{move}</b><textarea rows={1} ref={note} value={paper.notes[ply] ?? ""} aria-label={ko ? "수 주석" : "Move note"} placeholder={ko ? "주석" : "Note"} maxLength={PAPER_LIMITS.note} onChange={e => {
         const notes = { ...paper.notes };
         if (e.target.value) notes[ply] = e.target.value; else delete notes[ply];
         changePaper({ notes });

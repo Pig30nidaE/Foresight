@@ -12,7 +12,7 @@ import { storeTransfer, transferStorageError } from "@/shared/lib/accountStorage
 import { useTranslation } from "@/shared/lib/i18n";
 import { forumPostHref } from "@/shared/lib/forumPostHref";
 import { createBoardPost, createForumPost, saveArticleDraft, shareArticleDraft, updateForumPost, type ArticleDraft, type BoardKind, type DraftRevision, type Paper } from "../api";
-import { articleKinds, FORUM_BODY_LIMIT, FORUM_TITLE_LIMIT, label, topics } from "../lib/forumPaper";
+import { articleKinds, FORUM_BODY_LIMIT, FORUM_TITLE_LIMIT, label, PAPER_LIMITS, paperLimitError, topics } from "../lib/forumPaper";
 import { emptyPaper, moveLabel, positionLine, variationLine, type Attachment, type Manuscript } from "../lib/manuscript";
 import { paragraph, readBlocks, writeBlocks } from "../lib/paperBlocks";
 import { useCommunityAccount } from "../lib/useCommunityAccount";
@@ -118,6 +118,9 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
     if (!title.trim() || (action === "publish" && !body.trim())) throw new Error(t("forum.error.titleBodyRequired"));
     if (title.length > FORUM_TITLE_LIMIT) throw new Error(t("forum.error.titleTooLong"));
     if (body.length > FORUM_BODY_LIMIT) throw new Error(ko ? "본문은 50,000자까지 입력할 수 있습니다." : "The body can contain up to 50,000 characters.");
+    const limitError = paperLimitError(paper, ko, ply =>
+      ply && positions[ply] ? moveLabel(positions, ply, true) : ko ? "시작 국면" : "Starting position");
+    if (limitError) throw new Error(limitError);
     if (!variationLine(positions[paper.variation_ply]?.fen, paper.variation)) throw new Error(ko ? "대안 수순을 확인하세요." : "Check the alternative line.");
     const payload = { ...draft, title: title.trim() };
     if (action === "save" || action === "share") {
@@ -205,7 +208,7 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
             <label>{ko ? "대안" : "Alternative"} <select aria-label={ko ? "시작 수" : "Branch from"} value={paper.variation_ply} onChange={e => changePaper({ variation_ply: Number(e.target.value) })}>
               {positions.map((_, i) => <option key={i} value={i}>{i ? moveLabel(positions, i, true) : ko ? "처음" : "Start"}</option>)}
             </select></label>
-            <input aria-label={ko ? "대안 수순" : "Alternative moves"} placeholder={ko ? "대안 수순 (SAN)" : "Alternative line (SAN)"} value={paper.variation} maxLength={2000} onChange={e => changePaper({ variation: e.target.value })} />
+            <input aria-label={ko ? "대안 수순" : "Alternative moves"} placeholder={ko ? "대안 수순 (SAN)" : "Alternative line (SAN)"} value={paper.variation} maxLength={PAPER_LIMITS.variation} onChange={e => changePaper({ variation: e.target.value })} />
           </div>
         </> : <div className={styles.figure}>
           <button type="button" className="w-full text-left font-medium text-chess-analysis" onClick={() => setBoardOpen(true)}>
@@ -222,7 +225,9 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
         <button type="button" disabled={busy} aria-pressed={dialog === "publish"} onClick={() => openDialog("publish")}>{ko ? "포럼 발행" : "Publish"}</button>
       </div>}
       <label>{t("forum.titleLabel")}<input disabled={busy} maxLength={FORUM_TITLE_LIMIT} value={title} onChange={e => setTitle(e.target.value)} /></label>
-      {dialog === "save" ? <p>{ko ? "비공개 원고" : "Private manuscript"}</p> : dialog === "publish" ? <p>{ko ? "글과 주석이 모두에게 공개됩니다." : "The article and its annotations will be public."}</p> : <>
+      {dialog === "save" ? <p>{ko ? "비공개 원고" : "Private manuscript"}</p> : dialog === "publish" ? <p>{attachment.pgn_text
+        ? ko ? "원본 PGN의 주석과 분기도 공개됩니다." : "The original PGN, including its notes and variations, will be public."
+        : ko ? "글과 주석이 모두에게 공개됩니다." : "The article and its annotations will be public."}</p> : <>
         <p>{ko ? "링크가 있는 사람만 읽을 수 있습니다." : "Only people with the link can read this draft."}</p>
         {shareUrl && <><input readOnly aria-label="URL" value={shareUrl} onFocus={e => e.target.select()} />
           <button type="button" className={styles.button} disabled={busy} onClick={() => void submit("revoke")}>{ko ? "링크 해제" : "Revoke link"}</button>
