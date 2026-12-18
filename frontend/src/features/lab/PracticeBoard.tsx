@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useMemo, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { Chess, SQUARES, type Move, type Square } from "chess.js";
 import { Chessboard } from "react-chessboard";
 import Link from "next/link";
@@ -37,6 +37,7 @@ export function PracticeBoard({ fen, last, pin, black, wrong, hint, expected, on
   const [from, setFrom] = useState<Square>();
   const [promotion, setPromotion] = useState<Move[]>();
   const [cursor, setCursor] = useState<number>();
+  const board = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ fen, black });
   if (position.fen !== fen || position.black !== black) {
     setPosition({ fen, black });
@@ -85,8 +86,17 @@ export function PracticeBoard({ fen, last, pin, black, wrong, hint, expected, on
     else if (selected) move(selected, square);
   }
 
+  function closePromotion(choice?: Move) {
+    setPromotion(undefined);
+    board.current?.focus({ preventScroll: true });
+    if (promotion && board.current?.matches(":focus-visible")) {
+      setCursor(SQUARES.indexOf(choice?.to ?? promotion[0].from));
+    }
+    if (choice) onMove?.(choice);
+  }
+
   function keyboard(event: KeyboardEvent<HTMLDivElement>) {
-    if (!onMove || promotion) return;
+    if (!onMove || promotion || event.ctrlKey || event.altKey || event.metaKey) return;
     const index = cursor ?? (black ? 4 : 60);
     const dir = black ? -1 : 1;
     let next = index;
@@ -107,8 +117,9 @@ export function PracticeBoard({ fen, last, pin, black, wrong, hint, expected, on
   return (
     <div className={styles.board}>
       <div role="group" aria-label={ko ? "체스판. 방향키로 이동, Enter로 선택, Esc로 취소" : "Chessboard. Arrow keys to move, Enter to select, Escape to cancel"}
-        tabIndex={onMove ? 0 : -1} onKeyDown={keyboard} onBlur={() => setCursor(undefined)}
-        onFocus={event => { if (event.target.matches(":focus-visible")) setCursor(black ? 4 : 60); }}>
+        ref={board} data-keyboard-board="" tabIndex={onMove && !promotion ? 0 : -1}
+        onKeyDown={keyboard} onBlur={() => setCursor(undefined)}
+        onFocus={event => { if (event.target === event.currentTarget && event.target.matches(":focus-visible")) setCursor(black ? 4 : 60); }}>
         <Chessboard options={{
           ...chessBoardTheme, id, position: fen, boardOrientation: black ? "black" : "white", squareStyles: highlights,
           allowDrawingArrows: false, showAnimations: !reducedMotion, animationDurationInMs: 160,
@@ -119,9 +130,17 @@ export function PracticeBoard({ fen, last, pin, black, wrong, hint, expected, on
         {pin && !selected && <span className={diagram.pin} />}
       </div>
       <span className="sr-only" aria-live="polite">{focus} {focusedPiece && `${focusedPiece.color === "w" ? (ko ? "백" : "White") : (ko ? "흑" : "Black")} ${pieces[focusedPiece.type][language]}`} {selected && `${ko ? "선택" : "Selected"}: ${selected}`}</span>
-      {promotion && onMove && <div className={styles.promotion} role="group" aria-label={ko ? "승진 기물" : "Promotion"}>
-        {promotion.map(m => <button key={m.promotion} onClick={() => { setPromotion(undefined); onMove(m); }}>{pieces[m.promotion!][language]}</button>)}
-        <button onClick={() => setPromotion(undefined)}>{ko ? "취소" : "Cancel"}</button>
+      {promotion && onMove && <div className={styles.promotion} role="group" aria-label={ko ? "승진 기물" : "Promotion"}
+        onKeyDown={event => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            closePromotion();
+          }
+          // Arrow keys in the chooser must not rewind the underlying study.
+          event.stopPropagation();
+        }}>
+        {promotion.map((m, index) => <button type="button" autoFocus={index === 0} key={m.promotion} onClick={() => closePromotion(m)}>{pieces[m.promotion!][language]}</button>)}
+        <button type="button" onClick={() => closePromotion()}>{ko ? "취소" : "Cancel"}</button>
       </div>}
     </div>
   );
