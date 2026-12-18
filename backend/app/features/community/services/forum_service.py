@@ -149,14 +149,20 @@ async def create_post(*, db: AsyncSession, me: User | None, body: PostCreate) ->
     }
 
 
-async def update_post(*, db: AsyncSession, me: User, post_id: str, body: PostUpdate) -> dict:
+async def _post_for_change(db: AsyncSession, me: User, post_id: str, expected: datetime | None) -> Post:
     pid = parse_uuid(post_id, field="post_id")
-    post = await db.get(Post, pid)
-    if post is None or post.deleted_at is not None:
+    post = await db.get(Post, pid, with_for_update=True)
+    if post is None or post.deleted_at is not None or post.is_hidden:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found")
     if not _can_edit_post(me, post):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed")
+    if expected is not None and post.updated_at != expected:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Post changed elsewhere. Reload before trying again.")
+    return post
 
+
+async def update_post(*, db: AsyncSession, me: User, post_id: str, body: PostUpdate) -> dict:
+    post = await _post_for_change(db, me, post_id, body.post_updated_at)
     patch = body.model_fields_set
     if body.kind is not None:
         if post.board_category not in ("question", "free"):
@@ -168,8 +174,8 @@ async def update_post(*, db: AsyncSession, me: User, post_id: str, body: PostUpd
         if post.board_category != "question" or me.id != post.author_id:
             raise HTTPException(status_code=403, detail="Only the question author can accept an answer")
         if body.accepted_comment_id is not None:
-            answer = await db.get(Comment, body.accepted_comment_id)
-            if (answer is None or answer.post_id != pid or answer.parent_comment_id is not None
+            answer = await db.get(Comment, body.accepted_comment_id, with_for_update=True)
+            if (answer is None or answer.post_id != post.id or answer.parent_comment_id is not None
                     or answer.deleted_at is not None or answer.is_hidden):
                 raise HTTPException(status_code=404, detail="Answer not found")
         post.accepted_comment_id = body.accepted_comment_id
@@ -204,14 +210,9 @@ async def update_post(*, db: AsyncSession, me: User, post_id: str, body: PostUpd
     return {"ok": True}
 
 
-async def delete_post(*, db: AsyncSession, me: User, post_id: str) -> None:
-    pid = parse_uuid(post_id, field="post_id")
-    post = await db.get(Post, pid)
-    if post is None or post.deleted_at is not None or post.is_hidden:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found")
+async def delete_post(*, db: AsyncSession, me: User, post_id: str, expected: datetime | None = None) -> None:
+    post = await _post_for_change(db, me, post_id, expected)
     await _assert_not_protected_content(db, actor=me, post=post)
-    if not _can_edit_post(me, post):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed")
     post.deleted_at = datetime.now(timezone.utc)
     await db.commit()
 

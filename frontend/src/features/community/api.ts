@@ -79,6 +79,7 @@ export type ForumPostDetail = {
   thumbnail_image_url?: string | null;
   author: CommunityAuthor;
   created_at: string;
+  updated_at: string;
   like_count: number;
   comment_count: number;
   liked_by_me: boolean;
@@ -252,16 +253,16 @@ export const createForumReport = async (token: string, payload: CreateForumRepor
 export const updateForumPost = async (
   postId: string,
   token: string,
-  payload: UpdateForumPostPayload,
+  payload: UpdateForumPostPayload & { post_updated_at: string },
 ): Promise<void> => {
   await api.patch(`/forum/posts/${postId}`, payload, {
     headers: authHeaders(token),
   });
 };
 
-export const deleteForumPost = async (postId: string, token: string): Promise<void> => {
+export const deleteForumPost = async (postId: string, token: string, updatedAt: string): Promise<void> => {
   await api.delete(`/forum/posts/${postId}`, {
-    headers: authHeaders(token),
+    headers: authHeaders(token), params: { post_updated_at: updatedAt },
   });
 };
 

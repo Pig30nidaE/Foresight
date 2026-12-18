@@ -42,6 +42,8 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
   const client = useQueryClient();
   const account = useCommunityAccount();
   const editing = "id" in initial;
+  // A refetch while typing must not advance the revision our local edits started from.
+  const [postUpdatedAt] = useState(editing ? initial.updated_at : null);
   const [title, setTitle] = useState(initial.title);
   const [blocks, setBlocks] = useState(() => board ? [paragraph(initial.body)] : readBlocks(initial.body));
   const body = useMemo(() => writeBlocks(blocks), [blocks]);
@@ -63,8 +65,8 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
   const submission = useMutation({
     mutationFn: write,
     onError: (err) => {
-      if (revision && isAxiosError(err) && err.response?.status === 409) {
-        setRevision({ ...revision, share_token: null });
+      if ((editing || revision) && isAxiosError(err) && err.response?.status === 409) {
+        if (revision) setRevision({ ...revision, share_token: null });
         setError(ko ? "원고가 다른 곳에서 변경됐습니다. 작성한 내용을 복사한 뒤 최신 원고를 열어 주세요."
           : "This draft changed elsewhere. Copy your edits before opening the latest version.");
       } else setError(apiErrorDetail(err));
@@ -135,9 +137,9 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
       }
       return;
     }
-    if (editing) {
+    if (editing && postUpdatedAt !== null) {
       await updateForumPost(initial.id, await account.requireToken(), {
-        ...payload, ...(board && (kind === "free" || kind === "question") && { kind }),
+        ...payload, post_updated_at: postUpdatedAt, ...(board && (kind === "free" || kind === "question") && { kind }),
       });
       await client.invalidateQueries({ queryKey: ["community", "post"] });
       refreshPublishedPosts(client, board);

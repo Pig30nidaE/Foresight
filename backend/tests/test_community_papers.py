@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from app.db.models.forum import Comment, Post, User
 from app.features.community.domain.chess import thumbnail_fen_for_post, validate_pgn_optional
 from app.features.community.services.forum_read_service import _decode_cursor, _encode_cursor, _ordered_threaded_comments
-from app.features.community.services.forum_service import update_post
+from app.features.community.services.forum_service import delete_post, update_post
 from app.features.community.services.saved_articles import save_draft
 from app.models.forum_schemas import ArticleDraft, PostUpdate
 
@@ -75,6 +75,28 @@ async def test_only_question_author_can_accept_a_visible_root_answer_from_this_q
         await update_post(db=db, me=me, post_id=str(post.id), body=PostUpdate(accepted_comment_id=answer.id))
     assert err.value.status_code == (403 if invalid == "moderator" else 404)
     assert post.accepted_comment_id is None
+    db.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["edit", "unaccept", "delete"])
+async def test_an_old_tab_cannot_replace_a_newer_publication(action):
+    me = User(id=uuid.uuid4(), role="user")
+    current = datetime(2026, 1, 1, 1, tzinfo=timezone.utc)
+    old = current.replace(hour=0)
+    accepted = uuid.uuid4()
+    post = Post(id=uuid.uuid4(), author_id=me.id, board_category="question", updated_at=current,
+                title="Newer title", accepted_comment_id=accepted)
+    db = AsyncMock()
+    db.get.return_value = post
+    with pytest.raises(HTTPException) as err:
+        if action == "delete":
+            await delete_post(db=db, me=me, post_id=str(post.id), expected=old)
+        else:
+            patch = {"accepted_comment_id": None} if action == "unaccept" else {"title": "Stale"}
+            await update_post(db=db, me=me, post_id=str(post.id), body=PostUpdate(post_updated_at=old, **patch))
+    assert err.value.status_code == 409
+    assert (post.title, post.accepted_comment_id, post.deleted_at) == ("Newer title", accepted, None)
     db.commit.assert_not_awaited()
 
 

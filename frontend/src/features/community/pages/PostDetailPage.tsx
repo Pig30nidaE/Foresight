@@ -94,7 +94,7 @@ export default function PostDetailPage() {
     {post.can_edit && <>
       <Link className={styles.iconButton} href={`${href}?edit=1`} title={t("forum.edit")} aria-label={t("forum.edit")}><PenLine size={19} /></Link>
       <button type="button" className={styles.iconButton} disabled={busy} aria-label={t("forum.deletePost")} title={t("forum.deletePost")} onClick={() => {
-        if (window.confirm(t("forum.deletePostConfirm"))) void mutate(token => deleteForumPost(post.id, token), true);
+        if (window.confirm(t("forum.deletePostConfirm"))) void mutate(token => deleteForumPost(post.id, token, post.updated_at), true);
       }}><Trash2 size={16} /></button>
     </>}
     {account.me?.id && account.me.id !== post.author.id && !isForumAdminAuthor(post.author.role) && <button type="button" className={styles.iconButton} disabled={busy} aria-label={t("forum.reportShort")} title={t("forum.reportShort")} onClick={() => setReport({ post_id: post.id })}><Flag size={16} /></button>}

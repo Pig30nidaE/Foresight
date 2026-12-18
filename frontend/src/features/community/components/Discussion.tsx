@@ -68,7 +68,9 @@ export default function Discussion({ post, refresh, report }: Props) {
           <time dateTime={c.created_at} className={post.board_category ? "sr-only" : "text-xs font-normal"}>{formatPostDateTime(c.created_at, language)}</time>
           {account.authenticated && edit?.id !== c.id && <div className={styles.actions}>
             {question && author && !c.parent_comment_id && <button type="button" className={styles.button} aria-pressed={accepted} disabled={busy} onClick={() => void run(async () => {
-              await updateForumPost(post.id, await account.requireToken(), { accepted_comment_id: accepted ? null : c.id });
+              await updateForumPost(post.id, await account.requireToken(), {
+                post_updated_at: post.updated_at, accepted_comment_id: accepted ? null : c.id,
+              });
               setPage(1);
             })}>{accepted ? (ko ? "채택 취소" : "Unaccept") : (ko ? "채택" : "Accept")}</button>}
             {!c.parent_comment_id && <button type="button" disabled={busy} className={styles.iconButton} aria-label={t("forum.reply")} title={t("forum.reply")} onClick={() => {

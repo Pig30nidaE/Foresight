@@ -399,11 +399,12 @@ async def update_post(
 async def delete_post(
     request: Request,
     post_id: str,
+    post_updated_at: datetime | None = None,
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user_completed),
 ):
     _ = request
-    await forum_service.delete_post(db=db, me=me, post_id=post_id)
+    await forum_service.delete_post(db=db, me=me, post_id=post_id, expected=post_updated_at)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

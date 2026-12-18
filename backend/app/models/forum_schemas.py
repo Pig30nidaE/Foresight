@@ -125,6 +125,7 @@ class BoardPostCreate(PostCreate):
 
 
 class PostUpdate(PostAttachment):
+    post_updated_at: datetime | None = None
     title: str | None = Field(None, min_length=1, max_length=200)
     body: str | None = Field(None, min_length=1, max_length=50_000)
     kind: Literal["free", "question"] | None = None
