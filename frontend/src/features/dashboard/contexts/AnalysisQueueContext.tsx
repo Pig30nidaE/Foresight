@@ -1,10 +1,8 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useRef, useSyncExternalStore } from "react";
+import { createContext, useCallback, useContext, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { useSession } from "next-auth/react";
-import { sessionUserKey } from "@/shared/lib/sessionUserKey";
 import { saveMyAnalyzedGame } from "@/features/user-profile/api";
 import { streamGameAnalysis } from "@/shared/lib/api";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
@@ -284,14 +282,7 @@ interface AnalysisQueueContextValue {
 }
 const AnalysisQueueContext = createContext<AnalysisQueueContextValue | null>(null);
 
-export function AnalysisQueueProvider({ children }: { children: ReactNode }) {
-  const { data: session, status } = useSession();
-  const userKey = status === "authenticated" ? sessionUserKey(session) : null;
-  const previous = useRef<string | null>(null);
-  useEffect(() => {
-    if (previous.current && previous.current !== userKey) disposeAnalysisQueueForUserKey(previous.current);
-    previous.current = userKey;
-  }, [userKey]);
+export function AnalysisQueueProvider({ children, userKey }: { children: ReactNode; userKey: string | null }) {
   const client = useQueryClient();
   const store = userKey ? getOrCreateStore(userKey, client) : null;
   const items = useSyncExternalStore(store ? store.subscribe : subscribeNothing, store ? store.getSnapshot : getEmptyItems, getEmptyItems);

@@ -1,11 +1,13 @@
 "use client";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { SessionProvider } from "next-auth/react";
-import { useState } from "react";
+import { SessionProvider, useSession } from "next-auth/react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { SettingsProvider } from "../settings/SettingsContext";
 import { setApiRuntimeBaseUrl } from "@/shared/lib/api";
-import { AnalysisQueueProvider } from "@/features/dashboard/contexts/AnalysisQueueContext";
+import { AnalysisQueueProvider, disposeAnalysisQueueForUserKey } from "@/features/dashboard/contexts/AnalysisQueueContext";
+import { setBackendJwtOwner } from "@/shared/lib/backendJwt";
+import { sessionUserKey } from "@/shared/lib/sessionUserKey";
 
 export default function Providers({
   children,
@@ -21,6 +23,31 @@ export default function Providers({
     setApiRuntimeBaseUrl(apiBaseUrl);
   }
 
+  if (adminHost) return <Queries>{children}</Queries>;
+  return <SessionProvider><AccountScope>{children}</AccountScope></SessionProvider>;
+}
+
+function AccountScope({ children }: { children: React.ReactNode }) {
+  const { data, status } = useSession();
+  const userKey = status === "authenticated" ? sessionUserKey(data) : null;
+  const previous = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    setBackendJwtOwner(userKey);
+    if (previous.current && previous.current !== userKey) disposeAnalysisQueueForUserKey(previous.current);
+    previous.current = userKey;
+  }, [userKey]);
+
+  // Account switches can arrive from another tab, without our local sign-out handler.
+  return (
+    <SettingsProvider>
+      <Queries key={userKey ?? "guest"}>
+        <AnalysisQueueProvider userKey={userKey}>{children}</AnalysisQueueProvider>
+      </Queries>
+    </SettingsProvider>
+  );
+}
+
+function Queries({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(
     () =>
       new QueryClient({
@@ -34,15 +61,5 @@ export default function Providers({
       })
   );
 
-  if (adminHost) return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
-
-  return (
-    <SessionProvider>
-      <QueryClientProvider client={queryClient}>
-        <SettingsProvider>
-          <AnalysisQueueProvider>{children}</AnalysisQueueProvider>
-        </SettingsProvider>
-      </QueryClientProvider>
-    </SessionProvider>
-  );
+  return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
 }

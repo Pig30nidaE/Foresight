@@ -8,7 +8,7 @@
 import axios, { type InternalAxiosRequestConfig } from "axios";
 import type { AnalysisSSEEvent, Platform } from "@/shared/types";
 import { resolveApiBaseUrl } from "@/shared/lib/apiBaseUrl";
-import { clearBackendJwtCache, getBackendJwt } from "@/shared/lib/backendJwt";
+import { getBackendJwt, refreshBackendJwt } from "@/shared/lib/backendJwt";
 
 /** 서버가 내려준 베이스 URL (클라이언트에서 Providers가 설정) */
 let runtimeApiBaseUrl: string | null = null;
@@ -49,8 +49,7 @@ api.interceptors.response.use(
       return Promise.reject(error);
     }
     original.__jwtRetried = true;
-    clearBackendJwtCache();
-    const token = await getBackendJwt();
+    const token = await refreshBackendJwt(authHeader.slice("Bearer ".length));
     if (!token) {
       return Promise.reject(error);
     }

@@ -1,54 +1,66 @@
-let cachedToken: string | null = null;
-/** epoch ms; cache invalidated slightly before JWT exp */
-let cachedExpiresAtMs: number | null = null;
+type Credential = { token: string; expiresAt: number };
 
-function jwtExpMs(token: string): number | null {
+let owner: string | null = null;
+let cached: Credential | null = null;
+let pending: Promise<string | null> | null = null;
+
+// The API verifies the signature. Here the subject only prevents client-side
+// cache reuse and 401 retries across a change of signed-in account.
+function claims(token: string) {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
   try {
-    const parts = token.split(".");
-    if (parts.length < 2) return null;
-    const payload = parts[1];
-    const b64 = payload.replace(/-/g, "+").replace(/_/g, "/");
-    const pad = b64.length % 4 === 0 ? "" : "=".repeat(4 - (b64.length % 4));
-    const json = JSON.parse(atob(b64 + pad)) as { exp?: number };
-    return typeof json.exp === "number" ? json.exp * 1000 : null;
+    const binary = atob(parts[1].replace(/-/g, "+").replace(/_/g, "/"));
+    const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
+    const { sub, exp } = JSON.parse(new TextDecoder().decode(bytes));
+    return typeof sub === "string" && Number.isSafeInteger(exp) ? { sub, expiresAt: exp * 1000 } : null;
   } catch {
     return null;
   }
 }
 
-export function clearBackendJwtCache(): void {
-  cachedToken = null;
-  cachedExpiresAtMs = null;
+export function clearBackendJwtCache() {
+  cached = null;
+  pending = null;
 }
 
-function isCacheValid(): boolean {
-  if (!cachedToken) return false;
-  const skewMs = 30_000;
-  if (cachedExpiresAtMs != null && Date.now() < cachedExpiresAtMs - skewMs) return true;
-  const exp = jwtExpMs(cachedToken);
-  if (exp == null) return false;
-  return Date.now() < exp - skewMs;
+export function setBackendJwtOwner(subject: string | null) {
+  if (subject === owner) return;
+  clearBackendJwtCache();
+  owner = subject;
 }
 
-/**
- * Fetches a short-lived API JWT. Cache respects JWT `exp` (with 30s skew).
- */
+async function issue(): Promise<Credential | null> {
+  try {
+    const response = await fetch("/api/backend-jwt", { credentials: "include", cache: "no-store" });
+    if (!response.ok) return null;
+    const data = await response.json();
+    const token = data.access_token ?? data.token;
+    const payload = typeof token === "string" ? claims(token) : null;
+    if (!payload || payload.sub !== owner || payload.expiresAt <= Date.now()) return null;
+    return { token, expiresAt: payload.expiresAt };
+  } catch {
+    return null;
+  }
+}
+
 export async function getBackendJwt(): Promise<string | null> {
-  if (cachedToken && isCacheValid()) return cachedToken;
-  cachedToken = null;
-  cachedExpiresAtMs = null;
-  try {
-    const res = await fetch("/api/backend-jwt", { credentials: "include" });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { access_token?: string; token?: string };
-    const t = data.access_token ?? data.token;
-    if (typeof t === "string" && t.length > 0) {
-      cachedToken = t;
-      cachedExpiresAtMs = jwtExpMs(t);
-      return cachedToken;
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  if (!owner) return null;
+  if (cached && Date.now() < cached.expiresAt - 30_000) return cached.token;
+  if (pending) return pending;
+  const request = issue().then(credential => {
+    if (pending !== request) return null;
+    pending = null;
+    cached = credential;
+    return credential?.token ?? null;
+  });
+  pending = request;
+  return request;
+}
+
+export async function refreshBackendJwt(rejected: string): Promise<string | null> {
+  if (!owner || claims(rejected)?.sub !== owner || (!cached && !pending)) return null;
+  if (cached?.token === rejected) cached = null;
+  const replacement = await getBackendJwt();
+  return replacement === rejected ? null : replacement;
 }
