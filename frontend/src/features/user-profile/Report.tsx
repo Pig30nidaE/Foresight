@@ -7,7 +7,8 @@ import { useTranslation } from "@/shared/lib/i18n";
 import type { Platform } from "@/shared/types";
 import { getMyAnalysisReport } from "./api";
 import { ErrorMessage, Loading, Pager, ProfileDialog, profileToken, shortDate } from "./controls";
-import type { AnalysisReport, MeProfile, ReportDrill } from "./types";
+import type { AnalysisReport, MeProfile } from "./types";
+import { drillId } from "./drillId";
 import styles from "./games.module.css";
 import ui from "./profile.module.css";
 
@@ -17,6 +18,10 @@ const bucketLabels = {
 };
 const platforms = { "chess.com": "Chess.com", lichess: "Lichess" };
 const drillSize = 3;
+
+function countLabel(count: number, noun: string) {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
 
 function ReportSummary({ report }: { report: AnalysisReport }) {
   const { language } = useTranslation();
@@ -30,7 +35,7 @@ function ReportSummary({ report }: { report: AnalysisReport }) {
           <b className="text-[46px] leading-tight">{rating?.toLocaleString(language) ?? "—"}</b>
           {change !== null && <span className={change < 0 ? "text-lg text-chess-accent" : "text-lg text-chess-analysis"}>{change > 0 ? "+" : ""}{change}</span>}
         </div>
-        <p className="mt-1 font-medium text-chess-muted">{ko ? `${games}판　 ${wins}승　${draws}무　${losses}패` : `${games} games　 ${wins} W　${draws} D　${losses} L`}</p>
+        <p className="mt-1 font-medium text-chess-muted">{ko ? `${games}판　 ${wins}승　${draws}무　${losses}패` : `${countLabel(games, "game")}　 ${wins} W　${draws} D　${losses} L`}</p>
       </section>
       <section>
         <header className={styles.subhead}><h3>{ko ? "남은 시간별 실수율" : "Errors by clock time"}</h3><span>{ko ? "실수 / 전체 착수" : "Errors / moves"}</span></header>
@@ -67,7 +72,7 @@ function Insight({ report }: { report: AnalysisReport }) {
     <section className={styles.insight}>
       {ratio === null ? (
         <>
-          <div><h2>{ko ? "놓친 체크" : "Missed checks"}</h2><p>{ko ? `최근 실수 ${report.mistakes}회 중` : `Out of ${report.mistakes} recent mistakes`}</p></div>
+          <div><h2>{ko ? "놓친 체크" : "Missed checks"}</h2><p>{ko ? `최근 실수 ${report.mistakes}회 중` : `Out of ${countLabel(report.mistakes, "recent mistake")}`}</p></div>
           <b>{report.missed_checks}</b>
         </>
       ) : (
@@ -83,9 +88,11 @@ function Insight({ report }: { report: AnalysisReport }) {
 function DrillList({ report, platform }: { report: AnalysisReport; platform?: Platform }) {
   const { language } = useTranslation();
   const ko = language === "ko";
-  const [page, setPage] = useState(1);
-  const [selected, setSelected] = useState<ReportDrill | null>(null);
+  const [requestedPage, setPage] = useState(1);
+  const [selection, setSelection] = useState<string | null>(null);
   const { drills, missed_checks: missed, mistakes } = report;
+  const selected = selection ? drills.find(drill => drillId(drill) === selection) : undefined;
+  const page = Math.min(requestedPage, Math.max(1, Math.ceil(drills.length / drillSize)));
   const start = (page - 1) * drillSize;
   const label = ko ? "복기" : "Review";
   return (
@@ -93,10 +100,10 @@ function DrillList({ report, platform }: { report: AnalysisReport; platform?: Pl
       <section>
         <header className={styles.subhead}>
           <h3>{ko ? "복기할 국면" : "Positions to review"}</h3>
-          <span>{ko ? `실수 ${mistakes}회 중 놓친 체크 ${missed}회` : `${missed} missed checks / ${mistakes} errors`}</span>
+          <span>{ko ? `실수 ${mistakes}회 중 놓친 체크 ${missed}회` : `${countLabel(missed, "missed check")} / ${countLabel(mistakes, "error")}`}</span>
         </header>
         {drills.slice(start, start + drillSize).map((drill) => (
-          <button key={`${drill.saved_game_id}:${drill.ply}`} className={styles.drill} onClick={() => setSelected(drill)} aria-haspopup="dialog">
+          <button key={drillId(drill)} className={styles.drill} onClick={() => setSelection(drillId(drill))} aria-haspopup="dialog">
             <time dateTime={drill.played_at}>{shortDate(drill.played_at)}</time><span>{drill.opponent}</span>
             <b>{drill.move_number}{drill.color === "white" ? "." : "..."}{drill.san}?</b>
             <span>{drill.missed_check ? (ko ? "놓친 체크" : "Missed check") : drill.tier[0].toUpperCase() + drill.tier.slice(1)}</span>
@@ -109,8 +116,8 @@ function DrillList({ report, platform }: { report: AnalysisReport; platform?: Pl
       <section className={styles.practice}>
         {drills.length > 0 && <Link className="flex items-center justify-between gap-4" href={`/lab/puzzles?mode=mine${platform ? `&platform=${platform}` : ""}`}>
           <div>
-            <h3 className="text-lg font-bold">{ko ? "잡기 전, 상대의 체크부터 확인하세요." : "Check your opponent’s threats before capturing."}</h3>
-            <p className="mt-2 text-sm text-chess-muted">{ko ? `내 경기로 연습　${drills.length}문제` : `Practice my games · ${drills.length} puzzles`}</p>
+            <h3 className="text-lg font-bold">{ko ? "상대의 위협을 먼저 확인하세요." : "Look for your opponent’s threats."}</h3>
+            <p className="mt-2 text-sm text-chess-muted">{ko ? `내 경기로 연습　${drills.length}문제` : `Practice my games · ${countLabel(drills.length, "puzzle")}`}</p>
           </div>
           <span className={ui.action}><Target size={22} /></span>
         </Link>}
@@ -120,12 +127,12 @@ function DrillList({ report, platform }: { report: AnalysisReport; platform?: Pl
         </div>
       </section>
       {selected && (
-        <ProfileDialog title={`${label} · ${selected.opponent}`} onClose={() => setSelected(null)} width={432}>
+        <ProfileDialog title={`${label} · ${selected.opponent}`} onClose={() => setSelection(null)} width={432}>
           <PositionThumbnail fen={selected.fen} orientation={selected.color} label={ko ? "실수 직전 국면" : "Position before the error"} />
           <p className="my-3 font-bold text-chess-accent">{selected.move_number}{selected.color === "white" ? "." : "..."}{selected.san}?</p>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Link href={`/lab/analysis?review=${encodeURIComponent(selected.saved_game_id)}&ply=${selected.ply - 1}`}>{ko ? "분석판에서 열기" : "Open analysis"}</Link>
-            <Link className={ui.primary} href={`/lab/puzzles?${new URLSearchParams({ fen: selected.fen, solution: selected.solution.join(" ") })}`}><Target size={17} />{ko ? "연습" : "Practice"}</Link>
+            <Link className={ui.primary} href={`/lab/puzzles?mode=mine&id=${encodeURIComponent(drillId(selected))}`}><Target size={17} />{ko ? "연습" : "Practice"}</Link>
           </div>
         </ProfileDialog>
       )}
@@ -135,11 +142,12 @@ function DrillList({ report, platform }: { report: AnalysisReport; platform?: Pl
 
 export default function Report({ profile }: { profile: MeProfile }) {
   const ko = useTranslation().language === "ko";
-  const [platform, setPlatform] = useState<Platform>();
+  const [filter, setPlatform] = useState<Platform>();
   const linked = profile.chesscom_username || profile.lichess_username;
+  const platform = profile.chesscom_username && profile.lichess_username ? filter : undefined;
   const report = useQuery({
     queryKey: ["analysis-report", profile.id, platform],
-    queryFn: async () => getMyAnalysisReport(await profileToken(), platform),
+    queryFn: async ({ signal }) => getMyAnalysisReport(await profileToken(), platform, signal),
     enabled: !!linked,
   });
   if (!linked) return <div className={ui.empty}>
@@ -167,7 +175,7 @@ export default function Report({ profile }: { profile: MeProfile }) {
         {!!data.games && <ReportSummary report={data} />}
       </div>
       {data.games ? (
-        <div><Insight report={data} /><DrillList report={data} platform={platform} /></div>
+        <div><Insight report={data} /><DrillList key={platform ?? "all"} report={data} platform={platform} /></div>
       ) : (
         <section className={ui.empty}>
           <p>{ko ? "최근 분석한 내 대국이 없습니다." : "No recently analyzed games for this account."}</p>

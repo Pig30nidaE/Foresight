@@ -10,7 +10,8 @@ import { getMyAnalysisReport } from "@/features/user-profile/api";
 import type { ReportDrill } from "@/features/user-profile/types";
 import { PracticeProgress, usePractice } from "../PracticeProgress";
 import { LabIcon } from "../LabIcon";
-import { byId, daily, drillId, fromInput, labels, missed, shuffledDeck, type Mode, type Puzzle } from "./catalog";
+import { drillId } from "@/features/user-profile/drillId";
+import { byId, daily, fromInput, labels, missed, shuffledDeck, type Mode, type Puzzle } from "./catalog";
 import PuzzleHome from "./PuzzleHome";
 import { PuzzleHistory, PuzzleInput } from "./PuzzleTools";
 import { PuzzleRound, TimeAttack } from "./PuzzleRound";
@@ -34,7 +35,10 @@ function Session({ mode, drills, input }: { mode: Mode; drills: ReportDrill[]; i
   // Keep this run fixed while new attempts change the review queue.
   const [ids] = useState(() => {
     switch (mode) {
-      case "mine": return drills.map(drillId);
+      case "mine": {
+        const id = params.get("id");
+        return id === null ? drills.map(drillId) : drills.some(d => drillId(d) === id) ? [id] : [];
+      }
       case "review": return missed(progress, drills);
       case "daily": return [daily(new Date()).id];
       case "custom": return input ? [input.id] : [];
@@ -49,11 +53,12 @@ function Session({ mode, drills, input }: { mode: Mode; drills: ReportDrill[]; i
     }
   });
   const [index, setIndex] = useState(0);
-  const [puzzle, setPuzzle] = useState(() => input ?? byId(ids[0] ?? "", drills, progress));
+  const id = ids[index] ?? "";
+  const { custom } = progress;
+  const puzzle = useMemo(() => input ?? byId(id, drills, { custom }), [input, id, drills, custom]);
   if (!puzzle) return <Notice message={ko ? "연습할 수 있는 퍼즐이 없습니다." : "No puzzles are available in this set."} />;
   function advance() {
     setIndex(index + 1);
-    setPuzzle(byId(ids[index + 1], drills, progress));
     window.scrollTo(0, 0);
   }
   return <PuzzleRound key={puzzle.id} puzzle={puzzle} mode={mode} count={ids.length} index={index} onNext={index + 1 < ids.length ? advance : undefined} />;
@@ -75,10 +80,10 @@ function PracticeRoutes() {
     queryKey: ["lab-drills", scope, platform],
     enabled: signedIn && (!mode || mode === "mine" || mode === "review" || mode === "history"),
     gcTime: 0, retry: false, refetchOnWindowFocus: false,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const token = await getBackendJwt();
       if (!token) throw new Error("Sign in required");
-      return (await getMyAnalysisReport(token, platform)).drills;
+      return (await getMyAnalysisReport(token, platform, signal)).drills;
     },
   });
   const input = useMemo(() => hasInput ? fromInput(params.get("fen") ?? "", params.get("solution") ?? "", params.get("before"), params.get("last")) : null, [hasInput, params]);

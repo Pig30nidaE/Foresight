@@ -118,9 +118,11 @@ export const getMyAnalyzedGame = async (
 export const getMyAnalysisReport = async (
   token: string,
   platform?: Platform,
+  signal?: AbortSignal,
 ): Promise<AnalysisReport> => {
   const { data } = await api.get<AnalysisReport>("/me/analysis-report", {
     params: { platform },
+    signal,
     headers: authHeaders(token),
   });
   return data;

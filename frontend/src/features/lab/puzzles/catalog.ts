@@ -1,5 +1,6 @@
 import { Chess, type Move } from "chess.js";
 import type { ReportDrill } from "@/features/user-profile/types";
+import { drillId } from "@/features/user-profile/drillId";
 import type { Progress, TimedRun } from "../PracticeProgress";
 import { lessons } from "../lessons/course";
 import { moveLabel, readLine, text, trap, type Copy } from "../practice";
@@ -81,7 +82,6 @@ export function fromInput(fen: string, solution: string, before?: string | null,
     goal: findMove, phase: text("사용자 퍼즐", "Custom puzzle"), topic: variation };
 }
 
-export const drillId = (drill: ReportDrill) => `mine:${drill.saved_game_id}:${drill.ply}`;
 function fromDrill(drill: ReportDrill): Puzzle | null {
   const line = readLine(drill.fen, drill.solution.join(" "));
   if (!line) return null;
@@ -89,12 +89,12 @@ function fromDrill(drill: ReportDrill): Puzzle | null {
   return {
     id: drillId(drill), line, lead: [], title: text(`${drill.opponent} 상대`, `vs. ${drill.opponent}`),
     note: text(`실전에서는 ${number} ${drill.san} 두었습니다.`, `In the game you played ${number} ${drill.san}.`),
-    goal: drill.missed_check ? text("놓친 체크를 찾아보세요.", "Find the check you missed.") : findMove,
+    goal: drill.missed_check ? text("상대의 체크를 고려해 최선의 수를 찾으세요.", "Watch for your opponent’s check. Find the best move.") : findMove,
     phase: labels.mine, topic: text("놓친 수", "Missed move"),
   };
 }
 
-export function byId(id: string, drills: ReportDrill[], progress: Progress): Puzzle | null {
+export function byId(id: string, drills: ReportDrill[], progress: Pick<Progress, "custom">): Puzzle | null {
   if (id === legalMate.id) return legalMate;
   const seed = library.get(id);
   if (seed) return fromSeed(seed);
