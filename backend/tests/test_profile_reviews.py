@@ -457,6 +457,64 @@ async def test_profile_activity_handles_ties_moderation_and_empty_later_pages(cl
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("moderation", ["hide", "delete"])
+async def test_removed_answers_and_threads_disappear_from_public_activity(client, moderation):
+    http, sessions = client
+    async with sessions.begin() as db:
+        author = await db.scalar(select(User).where(User.public_id == "first"))
+        responder = await db.scalar(select(User).where(User.public_id == "second"))
+        author.role = "admin"
+        post = Post(author_id=author.id, public_id="thread", board_category="question", title="Topic")
+        db.add(post)
+        await db.flush()
+        answer = Comment(post_id=post.id, author_id=responder.id, body="Accepted")
+        db.add(answer)
+        await db.flush()
+        post.accepted_comment_id = answer.id
+        db.add(Comment(post_id=post.id, author_id=responder.id, body="Reply", parent_comment_id=answer.id))
+
+    http.headers["x-account"] = "first"
+    detail = (await http.get("/forum/posts/thread")).json()
+    assert detail["accepted_comment_id"] == str(answer.id) and detail["comment_count"] == 1
+    for target in (f"comments/{answer.id}", f"posts/{post.id}"):
+        if moderation == "hide":
+            assert (await http.post(f"/forum/admin/{target}/hide", json={"reason": "removed"})).status_code == 200
+        else:
+            assert (await http.delete(f"/forum/{target}")).status_code == 204
+        if target.startswith("comments/"):
+            detail = (await http.get("/forum/posts/thread")).json()
+            assert detail["accepted_comment_id"] is None and detail["comment_count"] == 0
+            assert [c["body"] for c in detail["comments"]] == ["Reply"]
+            assert (await http.get("/forum/board/posts")).json()["items"][0]["comment_count"] == 0
+            assert (await http.get("/users/second")).json()["comments_total"] == 1
+
+    assert (await http.get("/forum/posts/thread")).status_code == 404
+    assert (await http.get("/forum/board/posts")).json()["items"] == []
+    http.headers["x-account"] = "second"
+    for url in ("/me/comments", "/forum/me/comments"):
+        assert (await http.get(url)).json() == {"total": 0, "items": []}
+    assert (await http.get("/users/second")).json()["comments_total"] == 0
+    assert (await http.get("/users/first")).json()["posts_total"] == 0
+
+
+@pytest.mark.anyio
+async def test_counts_and_search_exclude_moderated_articles(client):
+    http, sessions = client
+    http.headers["x-account"] = "first"
+    async with sessions.begin() as db:
+        author = await db.scalar(select(User).where(User.public_id == "first"))
+        for index, topic in enumerate(("tactics", "strategy", "endgame")):
+            db.add(Post(
+                author_id=author.id, public_id=topic, title="Pinned", body="Text", paper={"topic": topic},
+                is_hidden=index == 1, deleted_at=datetime.now(timezone.utc) if index == 2 else None,
+            ))
+    response = (await http.get("/forum/posts?q=Pinned&counts=true")).json()
+    assert [item["title"] for item in response["items"]] == ["Pinned"]
+    assert response["counts"] == {"all": 1, "research": 1, "tactics": 1}
+    assert (await http.get("/forum/posts?topic=strategy")).json()["items"] == []
+
+
+@pytest.mark.anyio
 async def test_history_search_treats_game_id_wildcards_as_text(client):
     http, _ = client
     http.headers["x-account"] = "first"

@@ -618,6 +618,8 @@ async def get_my_comments_handler(
         Comment.author_id == me.id,
         Comment.deleted_at.is_(None),
         Post.deleted_at.is_(None),
+        # Keep my moderated history without exposing someone else's hidden title.
+        or_(Post.is_hidden.is_(False), Post.author_id == me.id),
     )
     return await _comments_page(db, where_comments, page, page_size)
 
