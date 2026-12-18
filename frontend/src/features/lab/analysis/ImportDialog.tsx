@@ -43,7 +43,7 @@ export default function ImportDialog({ game, onChange, onClose }: {
   const isPgn = tab === "PGN";
   const search = useQuery({
     queryKey: ["lab", "forum", q], enabled: community, retry: false,
-    queryFn: () => getForumPosts({ positions: 1, limit: 30, q }),
+    queryFn: ({ signal }) => getForumPosts({ positions: 1, limit: 30, q }, signal),
   });
   useEffect(() => {
     const timer = setTimeout(() => setQuery(input.trim()), 250);

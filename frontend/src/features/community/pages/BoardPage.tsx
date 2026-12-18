@@ -40,7 +40,7 @@ function RecommendedArticle() {
   const ko = language === "ko";
   const { data } = useQuery({
     queryKey: ["community", "forum", "recommendation"],
-    queryFn: () => getForumPosts({ limit: 1, sort: "likes" }),
+    queryFn: ({ signal }) => getForumPosts({ limit: 1, sort: "likes" }, signal),
     staleTime: 60_000,
   });
   const post = data?.items[0];
@@ -67,7 +67,7 @@ function BoardIndex() {
   const ko = language === "ko";
   const pins = useQuery({
     queryKey: ["community", "board", "pinned"],
-    queryFn: () => getBoardPosts({ kind: "notice", limit: 5, sort: "new" }),
+    queryFn: ({ signal }) => getBoardPosts({ kind: "notice", limit: 5, sort: "new" }, signal),
     enabled: active === "free" && !listing.search,
   });
   return (

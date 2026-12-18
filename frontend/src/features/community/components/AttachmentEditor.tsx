@@ -28,9 +28,9 @@ function ImportGame({ onImport }: { onImport: (item: Attachment) => void }) {
   const [error, setError] = useState("");
   const community = useQuery({
     queryKey: ["community", "import", search], enabled: search !== undefined,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const params = { limit: 10, positions: 1, ...(search && { q: search }) };
-      const [board, forum] = await Promise.all([getBoardPosts(params), getForumPosts(params)]);
+      const [board, forum] = await Promise.all([getBoardPosts(params, signal), getForumPosts(params, signal)]);
       return [...board.items, ...forum.items];
     },
   });

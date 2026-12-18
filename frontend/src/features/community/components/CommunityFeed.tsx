@@ -15,10 +15,10 @@ export function useCommunityFeed(board: boolean, kind?: string, topic?: string) 
   const feed = useInfiniteQuery({
     queryKey: ["community", board ? "board" : "forum", kind, topic, sort, search],
     initialPageParam: null as Continuation | null,
-    queryFn: ({ pageParam }) => (board ? getBoardPosts : getForumPosts)({
+    queryFn: ({ pageParam, signal }) => (board ? getBoardPosts : getForumPosts)({
       sort, limit: board ? 14 : 10, ...(kind && { kind }), ...(topic && { topic }),
       ...(search && { q: search }), ...(!board && !pageParam && { counts: 1 }), ...pageParam,
-    }),
+    }, signal),
     getNextPageParam: ({ next_cursor, next_page }): Continuation | undefined =>
       next_cursor ? { cursor: next_cursor } : next_page ? { page: next_page } : undefined,
     refetchOnWindowFocus: false,

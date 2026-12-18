@@ -121,13 +121,13 @@ export type CreateForumReportPayload = {
   reason: string;
 };
 
-export const getForumPosts = async (params: Record<string, string | number>): Promise<ForumPostListResponse> => {
-  const { data } = await api.get<ForumPostListResponse>("/forum/posts", { params });
+export const getForumPosts = async (params: Record<string, string | number>, signal: AbortSignal): Promise<ForumPostListResponse> => {
+  const { data } = await api.get<ForumPostListResponse>("/forum/posts", { params, signal });
   return data;
 };
 
-export const getBoardPosts = async (params: Record<string, string | number>): Promise<ForumPostListResponse> => {
-  const { data } = await api.get<ForumPostListResponse>("/forum/board/posts", { params });
+export const getBoardPosts = async (params: Record<string, string | number>, signal: AbortSignal): Promise<ForumPostListResponse> => {
+  const { data } = await api.get<ForumPostListResponse>("/forum/board/posts", { params, signal });
   return data;
 };
 
@@ -191,9 +191,9 @@ export const createBoardPost = async (
   return data;
 };
 
-export const getForumPostDetail = async (postId: string, token?: string): Promise<ForumPostDetail> => {
+export const getForumPostDetail = async (postId: string, signal: AbortSignal, token?: string): Promise<ForumPostDetail> => {
   const { data } = await api.get<ForumPostDetail>(`/forum/posts/${encodeURIComponent(postId)}`, {
-    headers: authHeaders(token),
+    headers: authHeaders(token), signal,
   });
   return data;
 };

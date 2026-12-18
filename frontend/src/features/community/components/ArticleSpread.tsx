@@ -17,7 +17,7 @@ import styles from "./forum-paper.module.css";
 
 function RelatedDiscussion({ id }: { id: string }) {
   const { language, t } = useTranslation();
-  const { data } = useQuery({ queryKey: ["community", "related", id], queryFn: () => getForumPostDetail(id), retry: false });
+  const { data } = useQuery({ queryKey: ["community", "related", id], queryFn: ({ signal }) => getForumPostDetail(id, signal), retry: false });
   if (!data?.board_category) return null;
   return <Link href={forumPostHref(data)} className={styles.related}>
     <MessageSquare size={17} aria-hidden />{data.title}

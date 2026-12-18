@@ -53,7 +53,7 @@ export default function Discussion({ post, refresh, report }: Props) {
   return <section className={styles.responses} id="forum-comments" tabIndex={-1}>
     <header>
       <h2>{question ? (ko ? "답변" : "Answers") : t("forum.comments")} {post.comment_count}</h2>
-      <select value={sort} aria-label={t("board.sort.label")} onChange={e => { setSort(e.target.value); setPage(1); }}>
+      <select value={sort} disabled={busy} aria-label={t("board.sort.label")} onChange={e => { setSort(e.target.value); setPage(1); }}>
         {question && <option value="accepted">{ko ? "채택순" : "Accepted first"}</option>}
         <option value="new">{t("board.sort.new")}</option><option value="old">{t("board.sort.old")}</option>
       </select>
@@ -71,7 +71,7 @@ export default function Discussion({ post, refresh, report }: Props) {
               await updateForumPost(post.id, await account.requireToken(), { accepted_comment_id: accepted ? null : c.id });
               setPage(1);
             })}>{accepted ? (ko ? "채택 취소" : "Unaccept") : (ko ? "채택" : "Accept")}</button>}
-            {!c.parent_comment_id && <button type="button" className={styles.iconButton} aria-label={t("forum.reply")} title={t("forum.reply")} onClick={() => {
+            {!c.parent_comment_id && <button type="button" disabled={busy} className={styles.iconButton} aria-label={t("forum.reply")} title={t("forum.reply")} onClick={() => {
               setEdit(undefined); setReply(c); commentRef.current?.focus();
             }}><Reply size={15} /></button>}
             {c.can_edit && <>
@@ -85,21 +85,21 @@ export default function Discussion({ post, refresh, report }: Props) {
           e.preventDefault();
           void run(async () => { await updateForumComment(c.id, await account.requireToken(), edit.body.trim()); setEdit(undefined); });
         }}>
-          <textarea rows={2} aria-label={placeholder} required maxLength={10000} value={edit.body} onChange={e => setEdit({ ...edit, body: e.target.value })} />
+          <textarea rows={2} aria-label={placeholder} disabled={busy} required maxLength={10000} value={edit.body} onChange={e => setEdit({ ...edit, body: e.target.value })} />
           <button type="submit" disabled={busy || !edit.body.trim()} className={styles.button}>{t("forum.save")}</button>
           <button type="button" disabled={busy} className={styles.button} onClick={() => setEdit(undefined)}>{t("settings.cancel")}</button>
         </form> : <p>{c.body}</p>}
       </article>;
     })}
     {pageCount > 1 && <div className={`${styles.actions} justify-center text-sm`}>
-      <button type="button" className={styles.button} disabled={page === 1} onClick={() => setPage(page - 1)}>{t("forum.pagination.prev")}</button>
+      <button type="button" className={styles.button} disabled={busy || page === 1} onClick={() => setPage(page - 1)}>{t("forum.pagination.prev")}</button>
       {page} / {pageCount}
-      <button type="button" className={styles.button} disabled={page === pageCount} onClick={() => setPage(page + 1)}>{t("forum.pagination.next")}</button>
+      <button type="button" className={styles.button} disabled={busy || page === pageCount} onClick={() => setPage(page + 1)}>{t("forum.pagination.next")}</button>
     </div>}
     {error && <p role="alert" className={styles.error}>{error}</p>}
     {reply && <div className={styles.status}>
       {t("forum.replyingTo").replace("{name}", reply.author.display_name)}
-      <button type="button" className={styles.button} onClick={() => setReply(undefined)}>{t("forum.cancelReply")}</button>
+      <button type="button" className={styles.button} disabled={busy} onClick={() => setReply(undefined)}>{t("forum.cancelReply")}</button>
     </div>}
     <form className={styles.commentForm} onSubmit={e => {
       e.preventDefault();

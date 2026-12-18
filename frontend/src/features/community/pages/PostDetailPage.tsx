@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { isAxiosError } from "axios";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { notFound, useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -42,7 +43,7 @@ export default function PostDetailPage() {
   const detail = useQuery({
     queryKey: ["community", "post", postId, account.identity],
     enabled: account.status !== "loading",
-    queryFn: async () => getForumPostDetail(postId, account.authenticated ? await account.requireToken() : undefined),
+    queryFn: async ({ signal }) => getForumPostDetail(postId, signal, account.authenticated ? await account.requireToken() : undefined),
     gcTime: 0, refetchOnWindowFocus: false, retry: false,
   });
   const change = useMutation({
@@ -54,7 +55,12 @@ export default function PostDetailPage() {
     onError: (err) => setError(apiErrorDetail(err)),
   });
   const busy = change.isPending || (change.isSuccess && change.variables.deleted);
-  const post = detail.data;
+  const status = isAxiosError(detail.error) ? detail.error.response?.status : undefined;
+  const post = status === 401 || status === 403 || status === 404 || status === 410 ? undefined : detail.data;
+  const readError = detail.error && <>
+    <span role="alert" className={styles.error}>{apiErrorDetail(detail.error)}</span>
+    <button className={styles.button} type="button" disabled={detail.isFetching} onClick={() => void detail.refetch()}>{ko ? "다시 시도" : "Retry"}</button>
+  </>;
   const redirect = !board && post?.board_category ? forumPostHref(post) : null;
   useEffect(() => { if (redirect) router.replace(redirect); }, [redirect, router]);
   useEffect(() => {
@@ -64,8 +70,7 @@ export default function PostDetailPage() {
   }, [message]);
   if (!post || redirect) return <div className={styles.status}>
     <Link href={base}>{t(board ? "forum.backToBoard" : "forum.backToForum")}</Link>
-    {detail.error ? <><span role="alert" className={styles.error}>{apiErrorDetail(detail.error)}</span>
-      <button className={styles.button} type="button" onClick={() => void detail.refetch()}>{ko ? "다시 시도" : "Retry"}</button></> : <span role="status">{t("forum.loadingShort")}</span>}
+    {readError || <span role="status">{t("forum.loadingShort")}</span>}
   </div>;
   if (board && !post.board_category) notFound();
   const href = forumPostHref(post);
@@ -98,7 +103,7 @@ export default function PostDetailPage() {
   return <>
     {message && <p role="status" className={styles.status}>{message}</p>}
     {error && !save && <p role="alert" className={styles.error}>{error}</p>}
-    {detail.error && <p role="alert" className={styles.error}>{apiErrorDetail(detail.error)}</p>}
+    {readError && <div className={styles.status}>{readError}</div>}
     {post.board_category ? <section className={styles.thread}>
       <header className={styles.threadTools}>
         <Link href="/board" className={styles.iconButton} aria-label={t("forum.backToBoard")} title={t("forum.backToBoard")}><List size={20} /></Link>
