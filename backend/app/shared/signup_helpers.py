@@ -4,10 +4,20 @@ from __future__ import annotations
 
 import uuid
 
+from fastapi import HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.forum import User
+
+
+async def lock_profile(db: AsyncSession, me: User) -> User:
+    # A waiting request must re-read consent, avatar sync and cooldown flags,
+    # even when SQLAlchemy already has the user in its identity map.
+    current = await db.get(User, me.id, with_for_update=True, populate_existing=True)
+    if current is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account no longer available")
+    return current
 
 
 def normalize_email(value: str | None) -> str | None:

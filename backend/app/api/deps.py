@@ -11,7 +11,7 @@ from app.db.models.forum import User
 from app.db.session import get_async_session
 from app.shared.public_ids import next_unique_user_public_id
 from app.shared.protected_admin import is_protected_admin_email, protected_admin_display_name
-from app.shared.signup_helpers import mask_email_for_display
+from app.shared.signup_helpers import lock_profile, mask_email_for_display
 
 
 def _bearer_token(authorization: str | None) -> str | None:
@@ -112,14 +112,25 @@ async def upsert_user_from_claims(db: AsyncSession, claims: dict) -> User:
             if user is None:
                 user = (await db.execute(identity)).scalar_one()
 
-        user.email = email
-        if user.avatar_sync_oauth:
-            user.avatar_url = avatar
-        if not user.signup_completed:
-            user.display_name = display_name
-        if is_protected_admin_email(user.email):
-            user.role = "admin"
-            user.display_name = protected_admin_display_name()
+        # Most API calls carry the same claims. Lock only if the provider
+        # would write, then honor any signup or custom photo saved meanwhile.
+        protected = is_protected_admin_email(email)
+        if protected:
+            display_name = protected_admin_display_name()
+        if (
+            user.email != email
+            or (user.avatar_sync_oauth and user.avatar_url != avatar)
+            or ((protected or not user.signup_completed) and user.display_name != display_name)
+            or (protected and user.role != "admin")
+        ):
+            user = await lock_profile(db, user)
+            user.email = email
+            if user.avatar_sync_oauth:
+                user.avatar_url = avatar
+            if protected or not user.signup_completed:
+                user.display_name = display_name
+            if protected:
+                user.role = "admin"
 
         # The request session keeps loaded attributes after commit. Do not start
         # another transaction (and hold a connection through an SSE response).

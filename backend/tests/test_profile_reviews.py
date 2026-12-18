@@ -230,6 +230,47 @@ async def test_concurrent_first_session_requests_share_one_identity(client):
 
 
 @pytest.mark.anyio
+async def test_late_provider_refresh_preserves_consent_and_a_manual_photo(client):
+    _, sessions = client
+    claims = {"provider": "lichess", "provider_account_id": "in-flight", "name": "Old name"}
+    async with sessions() as late:
+        before = await upsert_user_from_claims(late, claims)
+        assert not before.signup_completed and before.avatar_sync_oauth
+        async with sessions.begin() as other:
+            current = await other.get(User, before.id)
+            current.signup_completed = True
+            current.display_name = "My nickname"
+            current.avatar_sync_oauth = False
+            current.avatar_url = "/chess/pieces/wN.svg"
+
+        refreshed = await upsert_user_from_claims(late, {
+            **claims, "name": "Provider name", "picture": "https://example.org/new.png",
+        })
+        assert refreshed.signup_completed
+        assert (refreshed.display_name, refreshed.avatar_url) == ("My nickname", "/chess/pieces/wN.svg")
+    async with sessions() as verify:
+        saved = await verify.get(User, before.id)
+        assert (saved.display_name, saved.avatar_url) == ("My nickname", "/chess/pieces/wN.svg")
+
+
+@pytest.mark.anyio
+async def test_unchanged_claims_do_not_wait_for_profile_writers(client):
+    _, sessions = client
+    claims = {"provider": "google", "provider_account_id": "first", "name": "Account name"}
+    async with sessions.begin() as writer, sessions() as reader:
+        await writer.scalar(select(User).where(User.public_id == "first").with_for_update())
+        await reader.execute(text("SET LOCAL lock_timeout = '200ms'"))
+        user = await upsert_user_from_claims(reader, claims)
+        assert user.display_name == "first"
+        assert not reader.in_transaction()
+
+    async with sessions() as reader:
+        claims["picture"] = "https://example.org/fresh.png"
+        synced = await upsert_user_from_claims(reader, claims)
+        assert (synced.display_name, synced.avatar_url) == ("first", claims["picture"])
+
+
+@pytest.mark.anyio
 async def test_concurrent_signup_and_lost_response_cannot_reset_a_completed_profile(client):
     http, sessions = client
     http.headers["x-account"] = "first"
