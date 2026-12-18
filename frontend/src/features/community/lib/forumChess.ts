@@ -11,17 +11,6 @@ export const EMPTY_BOARD_FEN: string = (() => {
   return c.fen();
 })();
 
-export function getFinalFenFromPgn(pgn: string | null | undefined): string | null {
-  if (!pgn?.trim()) return null;
-  try {
-    const chess = new Chess();
-    chess.loadPgn(pgn.trim(), { strict: false });
-    return chess.fen();
-  } catch {
-    return null;
-  }
-}
-
 /** 텍스트로 붙여 넣은 FEN을 보드에 반영할 수 있게 정규화. 실패 시 null */
 export function applyFenStringToBoard(raw: string): string | null {
   const t = raw.trim();
@@ -165,64 +154,58 @@ export function tryLegalMoveUci(fen: string, from: string, to: string): { fen: s
   }
 }
 
-function _uciToMove(uci: string): { from: Square; to: Square; promotion?: string } | null {
-  if (uci.length < 4) return null;
-  const from = uci.slice(0, 2) as Square;
-  const to = uci.slice(2, 4) as Square;
-  const promotion = uci.length > 4 ? uci[4] : undefined;
-  return { from, to, promotion };
-}
-
-/** 시작 FEN에 UCI 순서를 적용한 결과 FEN. (chess.js는 불합법 수에 예외를 던질 수 있어 전부 흡수) */
-export function fenAfterUcis(startFen: string, ucis: string[]): string | null {
-  const board = loadChessRelaxed(startFen);
+function playUcis(start: string, moves: string[], san?: string[]): Chess | null {
+  const board = loadChessRelaxed(start);
   if (!board) return null;
   try {
-    for (const uci of ucis) {
-      const m = _uciToMove(uci);
-      if (!m) return null;
-      let mv: ReturnType<Chess["move"]>;
-      try {
-        mv = board.move({
-          from: m.from,
-          to: m.to,
-          promotion: m.promotion as Move["promotion"],
-        });
-      } catch {
-        return null;
-      }
-      if (!mv) return null;
+    for (const uci of moves) {
+      const move = board.move({
+        from: uci.slice(0, 2) as Square,
+        to: uci.slice(2, 4) as Square,
+        promotion: uci[4] as Move["promotion"],
+      });
+      san?.push(move.san);
     }
-    return board.fen();
+    return board;
   } catch {
     return null;
   }
 }
 
-/** 수 기록 모드 저장용 PGN (비표준 시작이면 chess.js가 SetUp/FEN 헤더를 생성). */
-export function buildPgnFromStartAndUcis(startFen: string, ucis: string[]): string | null {
-  const board = loadChessRelaxed(startFen);
-  if (!board) return null;
+export function fenAfterUcis(start: string, moves: string[]) {
+  return playUcis(start, moves)?.fen() ?? null;
+}
+
+export function buildPgnFromStartAndUcis(start: string, moves: string[]) {
+  return playUcis(start, moves)?.pgn() ?? null;
+}
+
+export function recordedLine(start: string, moves: string[]) {
+  const san: string[] = [];
+  const board = playUcis(start, moves, san);
+  return { fen: board?.fen() ?? start, san };
+}
+
+export type PgnRecord = { pgn: string | null; start: string; fen: string; moves: string[]; san: string[] };
+
+export function readPgnRecord(text: string): PgnRecord | null {
+  const pgn = text.trim();
+  if (!pgn) return null;
   try {
-    for (const uci of ucis) {
-      const m = _uciToMove(uci);
-      if (!m) return null;
-      let mv: ReturnType<Chess["move"]>;
-      try {
-        mv = board.move({
-          from: m.from,
-          to: m.to,
-          promotion: m.promotion as Move["promotion"],
-        });
-      } catch {
-        return null;
-      }
-      if (!mv) return null;
+    const game = new Chess();
+    game.loadPgn(pgn, { strict: false });
+    const hist = game.history({ verbose: true });
+    const fen = hist.at(-1)?.after ?? game.fen();
+    const moves: string[] = [];
+    const san: string[] = [];
+    for (const move of hist) {
+      moves.push(move.lan);
+      san.push(move.san);
     }
+    return { pgn, start: hist[0]?.before ?? fen, fen, moves, san };
   } catch {
     return null;
   }
-  return board.pgn();
 }
 
 export type PgnReplayPosition = { fen: string; san: string; from?: string; to?: string };
@@ -244,65 +227,3 @@ export function positionsFromPgnText(pgn: string): PgnReplayPosition[] | null {
   }
 }
 
-/** PGN 본문에서 순서대로 UCI 문자열 배열 (편집 복원용). */
-export function ucisFromPgnText(pgn: string): string[] | null {
-  const trimmed = pgn?.trim();
-  if (!trimmed) return null;
-  try {
-    const loaded = new Chess();
-    loaded.loadPgn(trimmed, { strict: false });
-    const hist = loaded.history({ verbose: true });
-    if (hist.length === 0) return [];
-    return hist.map((m) => m.from + m.to + (m.promotion ?? ""));
-  } catch {
-    return null;
-  }
-}
-
-/** 시작 FEN + UCI로 SAN 배열 (작성 UI 수순 표시). */
-export function sanListFromStartAndUcis(startFen: string, ucis: string[]): string[] {
-  const board = loadChessRelaxed(startFen);
-  if (!board) return [];
-  const out: string[] = [];
-  try {
-    for (const uci of ucis) {
-      const m = _uciToMove(uci);
-      if (!m) break;
-      let mv: ReturnType<Chess["move"]>;
-      try {
-        mv = board.move({
-          from: m.from,
-          to: m.to,
-          promotion: m.promotion as Move["promotion"],
-        });
-      } catch {
-        break;
-      }
-      if (!mv) break;
-      out.push(mv.san);
-    }
-  } catch {
-    return out;
-  }
-  return out;
-}
-
-/**
- * PGN을 loadPgn한 뒤 되돌려, `ucisFromPgnText`와 동일한 기준의 시작 FEN을 얻습니다.
- * `fen_initial`과 헤더 FEN이 어긋난 경우에도 수 복원과 맞춥니다.
- */
-export function startFenMatchingPgnUcis(pgn: string): string | null {
-  const trimmed = pgn?.trim();
-  if (!trimmed) return null;
-  try {
-    const loaded = new Chess();
-    loaded.loadPgn(trimmed, { strict: false });
-    const g = loaded;
-    while (g.undo()) {
-      /* to start */
-    }
-    return g.fen();
-  } catch {
-    return null;
-  }
-}

@@ -12,7 +12,7 @@ import {
   DEFAULT_START_FEN,
   EMPTY_BOARD_FEN,
   fenAfterUcis,
-  sanListFromStartAndUcis,
+  recordedLine,
 } from "@/features/community/lib/forumChess";
 import {
   emptyBoardAnnotations,
@@ -49,10 +49,7 @@ type ForumBoardEditOverlayProps = {
   moveUcis: string[];
   onMoveUcisChange: (ucis: string[]) => void;
   onRecordStartFenChange: (fen: string) => void;
-  /** PGN 편집 등: 기록 켤 때 시작 FEN을 보드 FEN(종국) 대신 이 값으로 */
-  recordingStartHint?: string | null;
-  /** true면 기록 켤 때 기존 moveUcis 유지 (글 수정 + 기존 PGN) */
-  preserveMovesWhenEnteringRecord?: boolean;
+  originalLine?: { fen: string; san: string[] };
 };
 
 function FenInput({ fen, readOnly, busy, inputClassName, onApply, children }: {
@@ -126,8 +123,7 @@ export default function ForumBoardEditOverlay({
   moveUcis,
   onMoveUcisChange,
   onRecordStartFenChange,
-  recordingStartHint = null,
-  preserveMovesWhenEnteringRecord = false,
+  originalLine,
 }: ForumBoardEditOverlayProps) {
   const { t } = useTranslation();
   const inputFen = recordMoves ? recordStartFen : boardFen;
@@ -182,20 +178,13 @@ export default function ForumBoardEditOverlay({
     }
   };
 
-  const displayFen = useMemo(() => {
-    if (!recordMoves) return boardFen;
-    return fenAfterUcis(recordStartFen, moveUcis) ?? recordStartFen;
-  }, [recordMoves, boardFen, recordStartFen, moveUcis]);
+  const line = useMemo(() => originalLine ?? recordedLine(recordStartFen, moveUcis), [originalLine, recordStartFen, moveUcis]);
+  const displayFen = recordMoves ? line.fen : boardFen;
 
   const displayAnnotations = useMemo(() => {
     if (!recordMoves) return annotations;
     return mergeAnnotationsForReplayIndex(annotations, moveUcis.length);
   }, [annotations, recordMoves, moveUcis.length]);
-
-  const overlaySanList = useMemo(
-    () => sanListFromStartAndUcis(recordStartFen, moveUcis),
-    [recordStartFen, moveUcis]
-  );
 
   useEffect(() => () => recognition.current?.abort(), []);
 
@@ -206,27 +195,22 @@ export default function ForumBoardEditOverlay({
 
   const toggleRecord = (on: boolean) => {
     if (on) {
-      const hint = recordingStartHint?.trim();
-      const usePgnAlignedStart =
-        Boolean(preserveMovesWhenEnteringRecord && moveUcis.length > 0) && Boolean(hint);
-      const snap = usePgnAlignedStart && hint ? hint : boardFen.trim() || DEFAULT_START_FEN;
-      onRecordStartFenChange(snap);
-      if (!preserveMovesWhenEnteringRecord) onMoveUcisChange([]);
+      if (!moveUcis.length) onRecordStartFenChange(boardFen.trim() || DEFAULT_START_FEN);
       onRecordMovesChange(true);
       setAnnotationTool("none");
     } else {
-      const endFen = fenAfterUcis(recordStartFen, moveUcis) ?? recordStartFen;
-      onBoardFenChange(endFen);
-      onMoveUcisChange([]);
-      onAnnotationsChange(pruneAnnotationsBeyondPly(annotations, -1));
+      onBoardFenChange(line.fen);
+      if (!originalLine) {
+        onMoveUcisChange([]);
+        onAnnotationsChange(pruneAnnotationsBeyondPly(annotations, -1));
+      }
       onRecordMovesChange(false);
     }
   };
 
   const saveRecordedSequence = useCallback(() => {
     if (!recordMoves || moveUcis.length === 0) return;
-    const endFen = fenAfterUcis(recordStartFen, moveUcis) ?? recordStartFen;
-    onBoardFenChange(endFen);
+    onBoardFenChange(line.fen);
     onAnnotationsChange(pruneAnnotationsBeyondPly(annotations, moveUcis.length));
     onRecordMovesChange(false);
     setAnnotationTool("none");
@@ -237,7 +221,7 @@ export default function ForumBoardEditOverlay({
     onBoardFenChange,
     onRecordMovesChange,
     recordMoves,
-    recordStartFen,
+    line.fen,
   ]);
 
   const trimMovesToIndex = useCallback(
@@ -307,11 +291,10 @@ export default function ForumBoardEditOverlay({
     (uci: string) => {
       const t = uci?.trim();
       if (!t || t.length < 4) return;
-      const next = [...moveUcis, t];
-      if (fenAfterUcis(recordStartFen, next) == null) return;
-      onMoveUcisChange(next);
+      if (!fenAfterUcis(displayFen, [t])) return;
+      onMoveUcisChange([...moveUcis, t]);
     },
-    [moveUcis, onMoveUcisChange, recordStartFen]
+    [displayFen, moveUcis, onMoveUcisChange]
   );
 
   const undoLastMove = () => {
@@ -469,7 +452,7 @@ export default function ForumBoardEditOverlay({
           {moveUcis.length > 0 && (
             <div className="mt-3 flex flex-col gap-1 border-t border-chess-border/50 pt-3">
               <ForumRecordedMoveChips
-                sanList={overlaySanList}
+                sanList={line.san}
                 disabled={busy}
                 onDeleteFromChipIndex={trimMovesToIndex}
                 key={recordMoves ? "record" : "view"}
