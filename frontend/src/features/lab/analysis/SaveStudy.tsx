@@ -6,6 +6,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useSession } from "next-auth/react";
 import { useMemo, useState, type FormEvent } from "react";
 import { useSettings } from "@/shared/components/settings/SettingsContext";
+import { isNetworkFailure } from "@/shared/lib/apiErrorDetail";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
 import { exportPgn, pathToCursor, type Analysis } from "./game";
 import { saveMyStudy } from "./studies";
@@ -50,7 +51,9 @@ export default function SaveStudy({ game, title, onClose }: { game: Analysis; ti
       {tooLarge && <p className={styles.error} role="alert">{studySizeHint(ko)}</p>}
       {update.isError && <p className={styles.error} role="alert">{stale
         ? ko ? "다른 곳에서 수정한 연구입니다. 현재 보드의 변경은 저장되지 않았습니다." : "This study changed elsewhere. Your board edits were not saved."
-        : ko ? "저장하지 못했습니다. 로그인과 기보를 확인해 주세요." : "Save failed. Check your sign-in and notation."}</p>}
+        : isNetworkFailure(update.error)
+          ? ko ? "연결 후 내 연구에서 저장 여부를 확인해 주세요." : "Reconnect and check My studies to see if the study was saved."
+          : ko ? "저장하지 못했습니다. 로그인과 기보를 확인해 주세요." : "Save failed. Check your sign-in and notation."}</p>}
       <div className={styles.actions}>
         <Transfer action="forum" game={game} title={name} disabled={tooLarge} className={styles.manuscript}>
           <Glyph name="pen" />{ko ? "원고 편집" : "Edit article"}

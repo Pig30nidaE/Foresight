@@ -7,7 +7,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Check, Eye, Folder, Send } from "lucide-react";
 import PositionThumbnail from "@/shared/components/ui/PositionThumbnail";
-import { apiErrorDetail } from "@/shared/lib/apiErrorDetail";
+import { apiErrorDetail, isNetworkFailure } from "@/shared/lib/apiErrorDetail";
 import { storeTransfer, transferStorageError } from "@/shared/lib/accountStorage";
 import { useTranslation } from "@/shared/lib/i18n";
 import { forumPostHref } from "@/shared/lib/forumPostHref";
@@ -69,6 +69,9 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
         if (revision) setRevision({ ...revision, share_token: null });
         setError(ko ? "원고가 다른 곳에서 변경됐습니다. 작성한 내용을 복사한 뒤 최신 원고를 열어 주세요."
           : "This draft changed elsewhere. Copy your edits before opening the latest version.");
+      } else if (isNetworkFailure(err)) {
+        setError(ko ? "연결이 끊겼습니다. 다시 보내기 전에 처리 결과를 확인해 주세요."
+          : "Connection lost. Check whether the change went through before trying again.");
       } else setError(apiErrorDetail(err));
     },
   });

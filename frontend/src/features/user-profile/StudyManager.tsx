@@ -52,7 +52,9 @@ export default function StudyManager({ userId, study: initial, onClose }: { user
           </select>
         </label>
         {publish && <p className="mt-3 text-sm text-chess-muted">{ko ? "편집기에서 발행하면 사본이 공개됩니다. 원본은 비공개로 유지됩니다." : "Publish a copy from the editor. Your original study stays private."}</p>}
-        <ErrorMessage error={update.error} fallback={t("mypage.error.profileSave")} />
+        <ErrorMessage error={update.error} fallback={update.variables === "delete"
+          ? ko ? "연구 삭제 여부를 확인하지 못했습니다." : "Could not confirm study deletion."
+          : ko ? "연구 제목 변경 여부를 확인하지 못했습니다." : "Could not confirm the study title change."} />
         <footer className="mt-6 flex items-center gap-2">
           <Link href={`/lab/analysis?study=${encodeURIComponent(study.id)}`} className={ui.icon} aria-label={edit} title={edit}><Pencil size={18} /></Link>
           <button type="button" className={ui.icon} title={remove} aria-label={remove} disabled={update.isPending} onClick={() => {

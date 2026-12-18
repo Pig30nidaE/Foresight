@@ -83,7 +83,8 @@ export default function GameDialog({ userId, game, onClose, onDeleted }: {
         <span>{game.opening}</span><GameResult result={game.result} />
         <span>{game.time_control && `${game.time_control}　/　`}{shortDate(game.played_at ?? game.analyzed_at)}</span>
       </div>
-      {game.has_pgn && (detail.isPending ? <Loading /> : detail.isError ? <ErrorMessage error={detail.error} retry={detail.refetch} /> :
+      {game.has_pgn && (detail.isPending ? <Loading /> : detail.isError ? <ErrorMessage error={detail.error}
+        fallback={ko ? "기보를 불러오지 못했습니다." : "Could not load the game record."} retry={detail.refetch} /> :
         detail.data.pgn && <Replay game={game} pgn={detail.data.pgn} start={detail.data.highlight_ply} />)}
       {game.accuracy !== null && (
         <div className="flex min-h-[56px] flex-wrap items-center justify-between gap-3 text-sm">
@@ -93,7 +94,7 @@ export default function GameDialog({ userId, game, onClose, onDeleted }: {
         </div>
       )}
       <p className="mb-3 text-xs text-chess-muted">{t("mypage.analyzedGameDepth").replace("{depth}", String(game.depth))} · {formatPostDateTime(game.analyzed_at, language)}</p>
-      <ErrorMessage error={remove.error} />
+      <ErrorMessage error={remove.error} fallback={ko ? "분석 기록 삭제 여부를 확인하지 못했습니다." : "Could not confirm deletion of the analysis."} />
       <footer className="flex items-center justify-between gap-2">
         <button className={ui.icon} disabled={remove.isPending} onClick={() => { if (window.confirm(t("mypage.analyzedGameDeleteConfirm"))) remove.mutate(); }} aria-label={t("mypage.analyzedGameDelete")}><Trash2 size={17} /></button>
         <Link href={href} target="_blank" rel="noopener noreferrer" className={ui.primary}>{ko ? "분석 보기" : "Open review"}<ExternalLink size={16} /></Link>

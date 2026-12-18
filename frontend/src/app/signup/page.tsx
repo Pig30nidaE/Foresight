@@ -9,7 +9,7 @@ import { myProfileKey } from "@/features/user-profile/useMyProfile";
 import { completeSignup, SIGN_IN_URL } from "@/shared/components/signup/signupAccount";
 import { useSignupAccount } from "@/shared/components/signup/useSignupAccount";
 import styles from "@/shared/components/signup/auth.module.css";
-import { apiErrorDetail } from "@/shared/lib/apiErrorDetail";
+import { apiErrorDetail, isNetworkFailure } from "@/shared/lib/apiErrorDetail";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
 import { useTranslation } from "@/shared/lib/i18n";
 
@@ -34,7 +34,8 @@ export default function SignupPage() {
     },
   });
   const busy = signup.isPending || signup.isSuccess;
-  const error = invalidName ? t("signup.error.nicknameRule") : signup.error && apiErrorDetail(signup.error);
+  const error = invalidName ? t("signup.error.nicknameRule")
+    : isNetworkFailure(signup.error) ? t("signup.error.connection") : signup.error && apiErrorDetail(signup.error);
   const conflict = Boolean(account?.email_conflict);
   const disabled = !authenticated || busy || conflict || !agree;
 

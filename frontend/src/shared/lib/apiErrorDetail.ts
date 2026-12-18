@@ -16,6 +16,10 @@ export function rejectApiError(error: unknown): never {
   throw error;
 }
 
+export function isNetworkFailure(error: unknown): boolean {
+  return isAxiosError(error) && (error.code === "ERR_NETWORK" || error.code === "ECONNABORTED" || error.code === "ETIMEDOUT");
+}
+
 /** Normalize FastAPI `detail` (string | validation array | object) for UI. */
 export function apiErrorDetail(err: unknown): string {
   const d = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;

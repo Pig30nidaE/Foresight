@@ -4,6 +4,7 @@ import type { MeProfile } from "@/features/user-profile/types";
 import { myProfileKey } from "@/features/user-profile/useMyProfile";
 import api from "@/shared/lib/api";
 import { getMeProfile } from "@/features/user-profile/api";
+import { isNetworkFailure } from "@/shared/lib/apiErrorDetail";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
 
 export const SIGN_IN_URL = "/api/auth/signin?callbackUrl=%2Fpost-login";
@@ -41,7 +42,7 @@ export async function completeSignup(token: string, displayName: string, agreed:
     );
     return data;
   } catch (error) {
-    if (!isAxiosError(error) || (error.code !== "ERR_NETWORK" && error.code !== "ECONNABORTED")) throw error;
+    if (!isNetworkFailure(error)) throw error;
     // The commit may have succeeded before the connection dropped. Never resend consent.
     const profile = await getMeProfile(token);
     if (!profile.signup_completed) throw error;

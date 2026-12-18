@@ -86,7 +86,9 @@ function StudyCard({ entry, userId }: { entry: Entry; userId: string }) {
             </div>
           </>}
         </footer>
-        <ErrorMessage error={remove.error} />
+        <ErrorMessage error={remove.error} fallback={kind === "draft"
+          ? ko ? "원고 삭제 여부를 확인하지 못했습니다." : "Could not confirm draft deletion."
+          : ko ? "저장 취소 여부를 확인하지 못했습니다." : "Could not confirm bookmark removal."} />
       </div>
       {open && kind === "private" && <StudyManager study={data} userId={userId} onClose={() => setOpen(false)} />}
       {open && kind === "public" && href && <ShareDialog title={title} href={href} editHref={`${href}?edit=1`} onClose={() => setOpen(false)} />}

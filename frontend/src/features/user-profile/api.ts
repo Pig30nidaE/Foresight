@@ -1,5 +1,6 @@
 import { isAxiosError } from "axios";
 import api from "@/shared/lib/api";
+import { isNetworkFailure } from "@/shared/lib/apiErrorDetail";
 import type { Platform } from "@/shared/types";
 import type {
   AnalysisReport,
@@ -169,7 +170,7 @@ export const deleteMyAnalyzedGame = async (token: string, savedGameId: string): 
   } catch (error) {
     if (!isAxiosError(error)) throw error;
     if (error.response?.status === 404) return; // Already removed in another tab.
-    if (error.code !== "ERR_NETWORK" && error.code !== "ECONNABORTED") throw error;
+    if (!isNetworkFailure(error)) throw error;
     // The transaction can commit before the response connection is lost.
     // Check the owner-scoped resource once; never repeat a destructive request.
     try {
