@@ -9,6 +9,7 @@ import PositionThumbnail from "@/shared/components/ui/PositionThumbnail";
 import { useTranslation } from "@/shared/lib/i18n";
 import { forumPostHref } from "@/shared/lib/forumPostHref";
 import { deleteSavedArticle } from "@/features/community/api";
+import { refreshSavedArticles } from "@/features/community/lib/refreshPublishedPosts";
 import { fromFen } from "@/features/lab/analysis/game";
 import ImportDialog from "@/features/lab/analysis/ImportDialog";
 import { resumeAnalysisHref } from "@/features/lab/analysis/Transfer";
@@ -33,7 +34,7 @@ function StudyCard({ entry, userId }: { entry: Entry; userId: string }) {
   const remove = useMutation({
     mutationFn: async () => deleteSavedArticle(await profileToken(), entry.data.id,
       entry.kind === "draft" ? entry.data.updated_at : undefined),
-    onSettled: () => client.invalidateQueries({ queryKey: ["community", "saved"] }),
+    onSettled: () => refreshSavedArticles(client),
   });
   const { kind, data } = entry;
   const status = labels[language][kind];

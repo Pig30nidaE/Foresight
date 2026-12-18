@@ -13,7 +13,7 @@ import ShareDialog from "@/features/user-profile/ShareDialog";
 import { bookmarkArticle, createForumReport, deleteForumPost, deleteSavedArticle, getForumPostDetail, likeForumPost, unlikeForumPost, type CreateForumReportPayload } from "../api";
 import { label, shortDate } from "../lib/forumPaper";
 import { useCommunityAccount } from "../lib/useCommunityAccount";
-import { refreshPublishedPosts } from "../lib/refreshPublishedPosts";
+import { refreshPublishedPosts, refreshSavedArticles } from "../lib/refreshPublishedPosts";
 import { AuthorNameLink, isForumAdminAuthor } from "../components/AuthorName";
 import { ReportModal } from "../components/ReportModal";
 import { PaperBadge } from "../components/ForumIndexEntry";
@@ -140,7 +140,7 @@ export default function PostDetailPage() {
           <Link href="/mypage?tab=studies" className={styles.button}>{ko ? "내 연구" : "My studies"}</Link>
           {account.authenticated ? <button type="button" disabled={busy} className={styles.primary} onClick={() => void mutate(async token => {
             if (post.bookmark_id) await deleteSavedArticle(token, post.bookmark_id); else await bookmarkArticle(token, post.id);
-            void client.invalidateQueries({ queryKey: ["community", "saved"] });
+            void refreshSavedArticles(client);
             setSave(false);
           })}>{post.bookmark_id ? (ko ? "저장 취소" : "Remove") : t("forum.save")}</button> : <Link className={styles.primary} href={`/auth/signin?callbackUrl=${encodeURIComponent(href)}`}>{ko ? "로그인" : "Sign in"}</Link>}
         </footer>

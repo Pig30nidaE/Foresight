@@ -17,8 +17,12 @@ import styles from "./forum-paper.module.css";
 
 function RelatedDiscussion({ id }: { id: string }) {
   const { language, t } = useTranslation();
-  const { data } = useQuery({ queryKey: ["community", "related", id], queryFn: ({ signal }) => getForumPostDetail(id, signal), retry: false });
-  if (!data?.board_category) return null;
+  const { data, error } = useQuery({
+    queryKey: ["community", "related", id],
+    queryFn: ({ signal }) => getForumPostDetail(id, signal),
+    staleTime: 0, gcTime: 0, retry: false,
+  });
+  if (error || !data?.board_category) return null;
   return <Link href={forumPostHref(data)} className={styles.related}>
     <MessageSquare size={17} aria-hidden />{data.title}
     <span>{data.board_category === "question" ? (language === "ko" ? "답변" : "Answers") : t("forum.comments")} {data.comment_count}</span>

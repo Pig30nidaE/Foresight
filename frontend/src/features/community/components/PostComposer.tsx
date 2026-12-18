@@ -16,7 +16,7 @@ import { articleKinds, FORUM_BODY_LIMIT, FORUM_TITLE_LIMIT, label, PAPER_LIMITS,
 import { emptyPaper, moveLabel, positionLine, variationLine, type Attachment, type Manuscript } from "../lib/manuscript";
 import { paragraph, readBlocks, writeBlocks } from "../lib/paperBlocks";
 import { useCommunityAccount } from "../lib/useCommunityAccount";
-import { refreshPublishedPosts } from "../lib/refreshPublishedPosts";
+import { refreshPublishedPosts, refreshSavedArticles } from "../lib/refreshPublishedPosts";
 import ArticleSpread from "./ArticleSpread";
 import AttachmentEditor from "./AttachmentEditor";
 import BoardComposer from "./BoardComposer";
@@ -111,7 +111,7 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
   async function write(action: Dialog | "revoke") {
     if (action === "revoke" && revision) {
       setRevision(await shareArticleDraft(await account.requireToken(), revision, false));
-      void client.invalidateQueries({ queryKey: ["community", "saved"] });
+      void refreshSavedArticles(client);
       setMessage(ko ? "링크 공유를 중지했습니다." : "Link disabled.");
       return;
     }
@@ -136,7 +136,7 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
           setMessage(ko ? "내 연구에 저장했습니다." : "Saved to My studies.");
         }
       } finally {
-        void client.invalidateQueries({ queryKey: ["community", "saved"] });
+        void refreshSavedArticles(client);
       }
       return;
     }
