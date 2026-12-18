@@ -19,63 +19,27 @@ from app.models.forum_schemas import (
 )
 from app.features.community.domain.board_annotations import validate_board_annotations_payload
 from app.features.community.domain.chess import validate_fen_optional, validate_pgn_optional
+from app.features.community.domain.permissions import can_edit, can_moderate, is_admin, protected_from
 from app.features.community.services.saved_articles import owned_draft
 from app.shared.public_ids import new_post_public_id
-from app.shared.protected_admin import is_protected_admin_email
 
 _PREVIEW_LEN = 280
 _REPORTS_AUTO_THRESHOLD = 10
 
 
-def _is_admin_user(user: User) -> bool:
-    return (user.role or "").strip().lower() == "admin"
+async def _require_edit(db: AsyncSession, actor: User, item: Post | Comment) -> None:
+    author = None
+    if item.author_id and item.author_id != actor.id and can_moderate(actor):
+        author = await db.get(User, item.author_id)
+    if not can_edit(actor, item, author):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed")
 
 
-def _can_moderate_all_content(user: User) -> bool:
-    r = (user.role or "").strip().lower()
-    return r in ("admin", "moderator")
-
-
-def _can_edit_post(me: User, post: Post) -> bool:
-    if post.board_category in ("notice", "patch"):
-        return _is_admin_user(me)
-    return post.author_id == me.id or _can_moderate_all_content(me)
-
-
-def _is_protected_account(user: User) -> bool:
-    return is_protected_admin_email(user.email)
-
-
-async def _assert_not_protected_content(
-    db: AsyncSession,
-    *,
-    actor: User | None = None,
-    post: Post | None = None,
-    comment: Comment | None = None,
-) -> None:
-    can_manage_own_protected_content = actor is not None and _is_admin_user(actor)
-    if post is not None:
-        author = await db.get(User, post.author_id)
-        if (
-            author is not None
-            and _is_protected_account(author)
-            and not (can_manage_own_protected_content and post.author_id == actor.id)
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="보호 계정의 콘텐츠는 삭제/숨김할 수 없습니다.",
-            )
-    if comment is not None:
-        author = await db.get(User, comment.author_id)
-        if (
-            author is not None
-            and _is_protected_account(author)
-            and not (can_manage_own_protected_content and comment.author_id == actor.id)
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="보호 계정의 콘텐츠는 삭제/숨김할 수 없습니다.",
-            )
+async def _moderation_author(db: AsyncSession, item: Post | Comment, actor: User | None = None) -> User | None:
+    author = await db.get(User, item.author_id) if item.author_id else None
+    if protected_from(actor, author):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="보호 계정의 콘텐츠는 변경할 수 없습니다.")
+    return author
 
 
 async def _next_unique_public_id(db: AsyncSession) -> str:
@@ -112,7 +76,7 @@ async def _add_moderation_log(
 
 async def create_post(*, db: AsyncSession, me: User | None, body: PostCreate) -> dict:
     category = body.kind if isinstance(body, BoardPostCreate) else None
-    if category in ("notice", "patch") and (me is None or not _is_admin_user(me)):
+    if category in ("notice", "patch") and (me is None or not is_admin(me)):
         raise HTTPException(status_code=403, detail="공지·패치노트는 관리자만 작성할 수 있습니다.")
     if body.draft_id is not None:
         if me is None or category is not None:
@@ -154,8 +118,7 @@ async def _post_for_change(db: AsyncSession, me: User, post_id: str, expected: d
     post = await db.get(Post, pid, with_for_update=True)
     if post is None or post.deleted_at is not None or post.is_hidden:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found")
-    if not _can_edit_post(me, post):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed")
+    await _require_edit(db, me, post)
     if expected is not None and post.updated_at != expected:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Post changed elsewhere. Reload before trying again.")
     return post
@@ -212,7 +175,6 @@ async def update_post(*, db: AsyncSession, me: User, post_id: str, body: PostUpd
 
 async def delete_post(*, db: AsyncSession, me: User, post_id: str, expected: datetime | None = None) -> None:
     post = await _post_for_change(db, me, post_id, expected)
-    await _assert_not_protected_content(db, actor=me, post=post)
     post.deleted_at = datetime.now(timezone.utc)
     await db.commit()
 
@@ -299,8 +261,7 @@ async def _lock_visible_comment(db: AsyncSession, cid: uuid.UUID) -> Comment:
 
 async def _comment_for_change(db: AsyncSession, me: User, comment_id: str, expected: str | None) -> Comment:
     comment = await _lock_visible_comment(db, parse_uuid(comment_id, field="comment_id"))
-    if comment.author_id != me.id and not _can_moderate_all_content(me):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed")
+    await _require_edit(db, me, comment)
     if expected is not None and comment.revision != expected:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Comment changed elsewhere. Reload before trying again.")
     return comment
@@ -308,7 +269,6 @@ async def _comment_for_change(db: AsyncSession, me: User, comment_id: str, expec
 
 async def delete_comment(*, db: AsyncSession, me: User, comment_id: str, expected: str | None = None) -> None:
     c = await _comment_for_change(db, me, comment_id, expected)
-    await _assert_not_protected_content(db, actor=me, comment=c)
     c.deleted_at = datetime.now(timezone.utc)
     await db.commit()
 
@@ -330,9 +290,8 @@ async def create_report(*, db: AsyncSession, me: User, payload: ReportCreate) ->
         post = await db.get(Post, payload.post_id, with_for_update=True)
         if post is None or post.deleted_at is not None or post.is_hidden:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found")
-        await _assert_not_protected_content(db, post=post)
-        post_author = await db.get(User, post.author_id)
-        if post_author is not None and _is_admin_user(post_author):
+        post_author = await _moderation_author(db, post)
+        if post_author is not None and is_admin(post_author):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="관리자가 작성한 글은 신고할 수 없습니다.",
@@ -340,9 +299,8 @@ async def create_report(*, db: AsyncSession, me: User, payload: ReportCreate) ->
     else:
         assert payload.comment_id is not None
         comment_locked = await _lock_visible_comment(db, payload.comment_id)
-        await _assert_not_protected_content(db, comment=comment_locked)
-        comment_author = await db.get(User, comment_locked.author_id)
-        if comment_author is not None and _is_admin_user(comment_author):
+        comment_author = await _moderation_author(db, comment_locked)
+        if comment_author is not None and is_admin(comment_author):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="관리자가 작성한 댓글은 신고할 수 없습니다.",
@@ -434,7 +392,7 @@ async def admin_hide_post(*, db: AsyncSession, me: User, post_id: str, payload: 
     post = await db.get(Post, pid)
     if post is None or post.deleted_at is not None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found")
-    await _assert_not_protected_content(db, actor=me, post=post)
+    await _moderation_author(db, post, me)
     post.is_hidden = True
     post.hidden_reason = payload.reason.strip()
     await _add_moderation_log(
@@ -454,6 +412,7 @@ async def admin_restore_post(*, db: AsyncSession, me: User, post_id: str) -> dic
     post = await db.get(Post, pid)
     if post is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found")
+    await _moderation_author(db, post, me)
     post.is_hidden = False
     post.hidden_reason = None
     post.deleted_at = None
@@ -474,7 +433,7 @@ async def admin_hide_comment(*, db: AsyncSession, me: User, comment_id: str, pay
     comment = await db.get(Comment, cid)
     if comment is None or comment.deleted_at is not None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found")
-    await _assert_not_protected_content(db, actor=me, comment=comment)
+    await _moderation_author(db, comment, me)
     comment.is_hidden = True
     comment.hidden_reason = payload.reason.strip()
     await _add_moderation_log(

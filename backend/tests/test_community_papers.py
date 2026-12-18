@@ -70,7 +70,8 @@ async def test_only_question_author_can_accept_a_visible_root_answer_from_this_q
         parent_comment_id=uuid.uuid4() if invalid == "reply" else None, is_hidden=invalid == "hidden",
     )
     db = AsyncMock()
-    db.get.side_effect = [post, answer]
+    records = {(Post, post.id): post, (Comment, answer.id): answer, (User, post.author_id): User(id=post.author_id)}
+    db.get.side_effect = lambda model, key, **_: records[model, key]
     with pytest.raises(HTTPException) as err:
         await update_post(db=db, me=me, post_id=str(post.id), body=PostUpdate(accepted_comment_id=answer.id))
     assert err.value.status_code == (403 if invalid == "moderator" else 404)

@@ -24,7 +24,8 @@ from app.core.config import settings
 from app.core.limiter import limiter
 from app.db.base import Base
 from app.db.models.forum import (
-    AccountDeletionSurvey, BrilliantCard, Comment, Post, PostLike, SavedAnalyzedGame, SavedArticle, User,
+    AccountDeletionSurvey, BrilliantCard, Comment, ModerationLog, Post, PostLike, Report,
+    SavedAnalyzedGame, SavedArticle, User,
 )
 from app.db.models.study import Study
 from app.db.session import get_async_session
@@ -172,7 +173,8 @@ async def client(isolated_postgres, monkeypatch):
     monkeypatch.setattr(game_analysis, "analyze_game_streaming", _engine)
     monkeypatch.setattr(game_analysis, "_analysis_stream_cache", game_analysis.OrderedDict())
     tables = [model.__table__ for model in (
-        User, BrilliantCard, SavedAnalyzedGame, Post, SavedArticle, PostLike, Comment, AccountDeletionSurvey, Study,
+        User, BrilliantCard, SavedAnalyzedGame, Post, SavedArticle, PostLike, Comment, Report, ModerationLog,
+        AccountDeletionSurvey, Study,
     )]
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all, tables=tables)
@@ -227,6 +229,72 @@ async def test_concurrent_first_session_requests_share_one_identity(client):
     claims["picture"] = "https://example.org/changed.png"
     returning = await authenticate()
     assert (returning.display_name, returning.avatar_url) == ("Chosen nickname", "/chess/knight.png")
+
+
+@pytest.mark.anyio
+async def test_protected_author_permissions_match_detail_and_writes(client, monkeypatch):
+    http, sessions = client
+    monkeypatch.setattr(settings, "FORUM_PROTECTED_ADMIN_EMAIL", "owner@example.org")
+    async with sessions.begin() as db:
+        owner = await db.scalar(select(User).where(User.public_id == "first"))
+        owner.role, owner.email = "admin", "Owner@Example.org"
+        staff = await db.scalar(select(User).where(User.public_id == "second"))
+        staff.role = "admin"
+        post = Post(author_id=owner.id, public_id="policy", title="Protected", body="Original")
+        db.add(post)
+        await db.flush()
+        comment = Comment(post_id=post.id, author_id=owner.id, body="Answer")
+        db.add(comment)
+
+    http.headers["x-account"] = "second"
+    detail = (await http.get("/forum/posts/policy")).json()
+    assert not detail["can_edit"] and not detail["comments"][0]["can_edit"]
+    assert detail["comments"][0]["revision"] is None
+    assert "email" not in detail["author"] and "email" not in detail["comments"][0]["author"]
+    for path in (f"/forum/posts/{post.id}", f"/forum/comments/{comment.id}"):
+        assert (await http.patch(path, json={"body": "Other"})).status_code == 403
+        assert (await http.delete(path)).status_code == 403
+    assert (await http.post(f"/forum/admin/posts/{post.id}/hide", json={"reason": "test"})).status_code == 403
+    assert (await http.post(f"/forum/admin/posts/{post.id}/restore")).status_code == 403
+    assert (await http.post(f"/forum/admin/comments/{comment.id}/hide", json={"reason": "test"})).status_code == 403
+    for field, item in (("post_id", post), ("comment_id", comment)):
+        report = {field: str(item.id), "reason": "protected"}
+        assert (await http.post("/forum/reports", json=report)).status_code == 403
+
+    http.headers["x-account"] = "first"
+    detail = (await http.get("/forum/posts/policy")).json()
+    assert detail["can_edit"] and detail["body"] == "Original"
+    assert detail["comments"][0]["can_edit"] and detail["comments"][0]["body"] == "Answer"
+    assert (await http.patch(f"/forum/comments/{comment.id}", json={"body": "Revised"})).status_code == 200
+    assert (await http.patch(f"/forum/posts/{post.id}", json={"body": "New"})).status_code == 200
+    assert (await http.post(f"/forum/admin/posts/{post.id}/hide", json={"reason": "test"})).status_code == 200
+    assert (await http.get("/forum/posts/policy")).status_code == 404
+    assert (await http.post(f"/forum/admin/posts/{post.id}/restore")).status_code == 200
+    assert (await http.post(f"/forum/admin/comments/{comment.id}/hide", json={"reason": "test"})).status_code == 200
+    detail = (await http.get("/forum/posts/policy")).json()
+    assert detail["body"] == "New" and detail["comments"] == []
+
+
+@pytest.mark.anyio
+async def test_unauthored_content_can_still_be_reported_and_moderated(client):
+    http, sessions = client
+    async with sessions.begin() as db:
+        staff = await db.scalar(select(User).where(User.public_id == "second"))
+        staff.role = "moderator"
+        post = Post(public_id="guest", title="Guest", body="Post")
+        db.add(post)
+        await db.flush()
+        comment = Comment(post_id=post.id, body="Guest")
+        db.add(comment)
+    http.headers["x-account"] = "first"
+    for field, item in (("post_id", post), ("comment_id", comment)):
+        report = {field: str(item.id), "reason": "guest message"}
+        assert (await http.post("/forum/reports", json=report)).status_code == 201
+    http.headers["x-account"] = "second"
+    detail = (await http.get("/forum/posts/guest")).json()
+    assert detail["can_edit"] and detail["comments"][0]["can_edit"]
+    assert (await http.delete(f"/forum/comments/{comment.id}")).status_code == 204
+    assert (await http.delete(f"/forum/posts/{post.id}")).status_code == 204
 
 
 @pytest.mark.anyio

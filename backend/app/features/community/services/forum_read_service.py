@@ -11,6 +11,7 @@ from sqlalchemy.orm import contains_eager, defer, selectinload
 from app.db.models.forum import Comment, Post, PostLike, SavedArticle, User
 from app.models.forum_schemas import AuthorOut, CommentOut, PostDetail, PostListItem, PostListResponse
 from app.features.community.domain.chess import thumbnail_fen_for_post
+from app.features.community.domain.permissions import can_edit, can_moderate
 from app.features.community.services.paper_summary import paper_summary
 from app.shared.public_ids import try_parse_uuid
 
@@ -93,29 +94,16 @@ def _ordered_threaded_comments(comments: list[Comment]) -> list[Comment]:
     return ordered
 
 
-def _is_admin_user(user: User) -> bool:
-    return (user.role or "").strip().lower() == "admin"
-
-
-def _can_moderate_all_content(user: User) -> bool:
-    r = (user.role or "").strip().lower()
-    return r in ("admin", "moderator")
-
-
-def _can_edit_post(me: User, post: Post) -> bool:
-    if post.board_category in ("notice", "patch"):
-        return _is_admin_user(me)
-    return post.author_id == me.id or _can_moderate_all_content(me)
-
-
-async def _load_visible_post_by_route_key(db: AsyncSession, post_id: str) -> Post | None:
+async def _load_visible_post_by_route_key(db: AsyncSession, post_id: str, me: User | None) -> Post | None:
     pid_uuid = try_parse_uuid(post_id)
+    # Only staff can have edit rights on someone else's content.
+    fields = (*_AUTHOR_FIELDS, User.email) if me and can_moderate(me) else _AUTHOR_FIELDS
     stmt = (
         select(Post)
         .options(
-            selectinload(Post.author).load_only(*_AUTHOR_FIELDS),
+            selectinload(Post.author).load_only(*fields),
             selectinload(Post.comments.and_(Comment.deleted_at.is_(None), Comment.is_hidden.is_(False)))
-            .selectinload(Comment.author).load_only(*_AUTHOR_FIELDS),
+            .selectinload(Comment.author).load_only(*fields),
         )
         .where(Post.deleted_at.is_(None), Post.is_hidden.is_(False))
     )
@@ -344,7 +332,7 @@ async def list_board_posts(
 
 
 async def get_post_detail(*, db: AsyncSession, me: User | None, post_id: str) -> PostDetail:
-    post = await _load_visible_post_by_route_key(db, post_id)
+    post = await _load_visible_post_by_route_key(db, post_id, me)
     if post is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found")
 
@@ -361,7 +349,7 @@ async def get_post_detail(*, db: AsyncSession, me: User | None, post_id: str) ->
 
     comments_out = []
     for c in _ordered_threaded_comments(post.comments):
-        can_c = me is not None and (c.author_id == me.id or _can_moderate_all_content(me))
+        can_c = can_edit(me, c, c.author)
         comments_out.append(
             CommentOut(
                 id=c.id,
@@ -395,5 +383,5 @@ async def get_post_detail(*, db: AsyncSession, me: User | None, post_id: str) ->
         like_count=int(lc or 0),
         liked_by_me=bool(liked),
         comments=comments_out,
-        can_edit=me is not None and _can_edit_post(me, post),
+        can_edit=can_edit(me, post, post.author),
     )
