@@ -520,7 +520,8 @@ class OpeningTierService:
         # Both colors use the same observations. Keep temporary Explorer responses
         # only for this request's catalog/BFS pass, including on cancellation.
         try:
-            openings = await self._fetch_openings(rating, speed, since=window[0], until=window[1])
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                openings = await self._fetch_openings(rating, speed, client=client, since=window[0], until=window[1])
         finally:
             self._opening_fetch_memo.clear()
             self._disable_date_filter_for_fallback = False
@@ -634,17 +635,11 @@ class OpeningTierService:
         return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
 
     async def _fetch_openings(
-        self,
-        rating: int,
-        speed: str,
-        since: Optional[str] = None,
-        until: Optional[str] = None,
-        min_games: int = MIN_GAMES,
+        self, rating: int, speed: str, *, client: httpx.AsyncClient,
+        since: str, until: str, min_games: int = MIN_GAMES,
     ) -> Dict[str, "_OpeningNode"]:
-        if since is None or until is None:
-            since, until = _compute_date_range()
         # 1. 카탈로그 기반 병렬 탐색 (Primary)
-        openings = await self._catalog_explore(rating, speed, since, until, min_games=min_games)
+        openings = await self._catalog_explore(client, rating, speed, since, until, min_games=min_games)
 
         # 2. BFS 폴백 (카탈로그 결과 부족 시)
         if len(openings) < MIN_CATALOG_RESULTS:
@@ -652,7 +647,7 @@ class OpeningTierService:
                 "Catalog returned %d entries for rating=%s speed=%s, falling back to BFS",
                 len(openings), rating, speed,
             )
-            bfs_openings = await self._bfs_explore(rating, speed, since, until, min_games=min_games)
+            bfs_openings = await self._bfs_explore(client, rating, speed, since, until, min_games=min_games)
             for key, node in bfs_openings.items():
                 if key not in openings or node.depth > openings[key].depth:
                     openings[key] = node
@@ -663,7 +658,7 @@ class OpeningTierService:
     # ─────────────────────────────────────────────────
 
     async def _catalog_explore(
-        self, rating: int, speed: str, since: str, until: str, *, min_games: int = MIN_GAMES
+        self, client: httpx.AsyncClient, rating: int, speed: str, since: str, until: str, *, min_games: int = MIN_GAMES
     ) -> Dict[str, "_OpeningNode"]:
         """OPENINGS_CATALOG 기반 FEN 생성 후 Lichess Explorer 병렬 조회.
 
@@ -691,7 +686,7 @@ class OpeningTierService:
 
             async with semaphore:
                 await asyncio.sleep(CATALOG_REQUEST_DELAY)
-                data = await self._fetch_position(fen, rating, speed, since, until)
+                data = await self._fetch_position(client, fen, rating, speed, since, until)
 
             if not data:
                 return None
@@ -747,7 +742,7 @@ class OpeningTierService:
     # ─────────────────────────────────────────────────
 
     async def _bfs_explore(
-        self, rating: int, speed: str, since: str, until: str, *, min_games: int = MIN_GAMES
+        self, client: httpx.AsyncClient, rating: int, speed: str, since: str, until: str, *, min_games: int = MIN_GAMES
     ) -> Dict[str, "_OpeningNode"]:
         """Lichess Explorer API를 BFS로 탐색 (카탈로그 부족 시 폴백)."""
         board = chess.Board()
@@ -766,7 +761,7 @@ class OpeningTierService:
             visited.add(fen_key)
 
             await asyncio.sleep(REQUEST_DELAY)
-            data = await self._fetch_position(fen, rating, speed, since, until)
+            data = await self._fetch_position(client, fen, rating, speed, since, until)
             if not data:
                 logger.warning(
                     "_fetch_position no data: fen=%s rating=%s speed=%s",
@@ -836,7 +831,7 @@ class OpeningTierService:
     # ─────────────────────────────────────────────────
 
     async def _fetch_position(
-        self, fen: str, rating: int, speed: str, since: str, until: str
+        self, client: httpx.AsyncClient, fen: str, rating: int, speed: str, since: str, until: str
     ) -> Optional[Dict[str, Any]]:
         """레이팅 구간에 해당하는 Lichess bucket ID들을 단일 요청으로 전송합니다.
 
@@ -845,10 +840,10 @@ class OpeningTierService:
         """
         lichess_ids = _LICHESS_RATINGS_PARAMS.get(rating, [rating])
         ratings_str = ",".join(str(r) for r in lichess_ids)
-        return await self._fetch_single(fen, ratings_str, speed, since, until)
+        return await self._fetch_single(client, fen, ratings_str, speed, since, until)
 
     async def _fetch_single(
-        self, fen: str, ratings_str: str, speed: str, since: str, until: str
+        self, client: httpx.AsyncClient, fen: str, ratings_str: str, speed: str, since: str, until: str
     ) -> Optional[Dict[str, Any]]:
         """Lichess Explorer API 단건 호출.
 
@@ -891,15 +886,14 @@ class OpeningTierService:
                 return self._opening_fetch_memo[memo_key]
                 
             try:
-                async with httpx.AsyncClient(timeout=10.0) as client:
-                    for attempt in range(3):
-                        try:
-                            resp = await _EXPLORER.get(client, EXPLORER_URL, params=params, headers=_explorer_headers())
-                            break
-                        except httpx.TransportError:
-                            if attempt == 2:
-                                raise
-                            await asyncio.sleep(0.35 * (attempt + 1))
+                for attempt in range(3):
+                    try:
+                        resp = await _EXPLORER.get(client, EXPLORER_URL, params=params, headers=_explorer_headers())
+                        break
+                    except httpx.TransportError:
+                        if attempt == 2:
+                            raise
+                        await asyncio.sleep(0.35 * (attempt + 1))
                 data = resp.json()
                 self._opening_fetch_memo[memo_key] = data
                 return data

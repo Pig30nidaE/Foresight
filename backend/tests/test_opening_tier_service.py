@@ -3,6 +3,8 @@ import csv
 import io
 import json
 from datetime import date, timedelta
+
+import httpx
 import pytest
 
 import app.features.opening_tier.services.opening_tier_service as opening_tier_service
@@ -167,7 +169,7 @@ async def test_assign_tiers_no_cache(monkeypatch):
     )
     monkeypatch.setattr(opening_tier_service, "MIN_CATALOG_RESULTS", 1)
 
-    async def fake_fetch(fen, rating, speed, since, until):
+    async def fake_fetch(client, fen, rating, speed, since, until):
         # always return a single opening entry for the starting position
         return {
             "opening": {"eco": "A00", "name": "Fake Opening"},
@@ -189,9 +191,9 @@ async def test_assign_tiers_no_cache(monkeypatch):
     # 동일 인자 재호출 시 추가 fetch 없이 캐시를 반환해야 함
     called = {"count": 0}
 
-    async def counting_fetch(fen, rating, speed, since, until):
+    async def counting_fetch(client, fen, rating, speed, since, until):
         called["count"] += 1
-        return await fake_fetch(fen, rating, speed, since, until)
+        return await fake_fetch(client, fen, rating, speed, since, until)
 
     monkeypatch.setattr(svc, "_fetch_position", counting_fetch)
     tiers2, _, _ = await svc.get_opening_tiers(1400, "blitz", "white", allow_fetch_if_missing=True)
@@ -218,7 +220,7 @@ def test_csv_keeps_provider_names_literal_without_changing_cached_or_json_values
 @pytest.mark.asyncio
 async def test_fetch_failure_propagates(monkeypatch):
     svc = OpeningTierService()
-    async def none_fetch(fen, rating, speed, since, until):
+    async def none_fetch(client, fen, rating, speed, since, until):
         return None
 
     monkeypatch.setattr(svc, "_fetch_position", none_fetch)
@@ -344,7 +346,7 @@ async def test_catalog_uses_eco_range_for_opening_side(monkeypatch):
         [{"eco": "A46", "name": "Indian Game", "moves": ["d2d4", "g8f6", "g1f3"]}],
     )
 
-    async def fake_fetch(fen, rating, speed, since, until):
+    async def fake_fetch(client, fen, rating, speed, since, until):
         return {
             "opening": {"eco": "A46", "name": "Indian Defense: Knights Variation"},
             "white": 500,
@@ -354,7 +356,8 @@ async def test_catalog_uses_eco_range_for_opening_side(monkeypatch):
         }
 
     monkeypatch.setattr(svc, "_fetch_position", fake_fetch)
-    result = await svc._catalog_explore(1400, "blitz", "2026-02-01", "2026-02-28", min_games=100)
+    async with httpx.AsyncClient() as client:
+        result = await svc._catalog_explore(client, 1400, "blitz", "2026-02-01", "2026-02-28", min_games=100)
     assert "A46" in result
     # 이름에 Defense가 있어도 A46은 white 대역 규칙을 우선 적용
     assert result["A46"].opening_side == "white"
@@ -365,114 +368,38 @@ async def test_fetch_position_uses_redesigned_rating_bucket_mapping(monkeypatch)
     svc = OpeningTierService()
     captured: list[str] = []
 
-    async def fake_fetch_single(fen, ratings_str, speed, since, until):
+    async def fake_fetch_single(client, fen, ratings_str, speed, since, until):
         captured.append(ratings_str)
         return {}
 
     monkeypatch.setattr(svc, "_fetch_single", fake_fetch_single)
     fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
-    for rating in [1000, 1400, 1800, 2200, 2500]:
-        await svc._fetch_position(fen, rating, "blitz", "2026-02-01", "2026-02-28")
+    async with httpx.AsyncClient() as client:
+        for rating in [1000, 1400, 1800, 2200, 2500]:
+            await svc._fetch_position(client, fen, rating, "blitz", "2026-02-01", "2026-02-28")
 
     assert captured == ["1000,1200", "1400,1600", "1800,2000", "2200", "2500"]
 
 
 @pytest.mark.asyncio
-async def test_fetch_single_falls_back_to_previous_month_when_current_month_empty(monkeypatch):
+@pytest.mark.parametrize("available, white", [("2025-02", 10), (None, 3)])
+async def test_empty_month_tries_previous_month_before_all_time(available, white):
     svc = OpeningTierService()
+    months = []
 
-    class DummyResp:
-        status_code = 200
+    async def respond(request):
+        month = request.url.params.get("since")
+        months.append(month)
+        wins = white if month == available else 0
+        return httpx.Response(200, json={"white": wins, "draws": 0, "black": 0, "moves": []})
 
-        def __init__(self, payload):
-            self._payload = payload
-
-        def raise_for_status(self):
-            return None
-
-        def json(self):
-            return self._payload
-
-    class DummyClient:
-        calls = []
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type, exc, tb):
-            return False
-
-        async def get(self, _url, params=None, headers=None):
-            DummyClient.calls.append(list(params or []))
-            q = dict(params or [])
-            # 첫 달(요청 월)은 0건, 이전 달은 데이터 존재
-            if q.get("since") == "2026-03":
-                return DummyResp({"white": 0, "draws": 0, "black": 0, "moves": []})
-            if q.get("since") == "2026-02":
-                return DummyResp({"white": 10, "draws": 5, "black": 5, "moves": []})
-            return DummyResp({"white": 0, "draws": 0, "black": 0, "moves": []})
-
-    monkeypatch.setattr(opening_tier_service.httpx, "AsyncClient", lambda timeout=10.0: DummyClient())
-
-    data = await svc._fetch_single(
-        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-        "1400,1600",
-        "blitz",
-        "2026-03-01",
-        "2026-03-31",
-    )
-
-    assert data is not None
-    assert data.get("white") == 10
-    months = [dict(c).get("since") for c in DummyClient.calls if dict(c).get("since")]
-    assert "2026-03" in months
-    assert "2026-02" in months
-
-
-@pytest.mark.asyncio
-async def test_fetch_single_uses_all_time_after_month_backoff_exhausted(monkeypatch):
-    svc = OpeningTierService()
-
-    class DummyResp:
-        status_code = 200
-
-        def __init__(self, payload):
-            self._payload = payload
-
-        def raise_for_status(self):
-            return None
-
-        def json(self):
-            return self._payload
-
-    class DummyClient:
-        calls = []
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type, exc, tb):
-            return False
-
-        async def get(self, _url, params=None, headers=None):
-            DummyClient.calls.append(list(params or []))
-            q = dict(params or [])
-            # 월 단위 조회는 항상 0건, all-time(날짜 파라미터 없음)에서만 데이터 제공
-            if "since" in q:
-                return DummyResp({"white": 0, "draws": 0, "black": 0, "moves": []})
-            return DummyResp({"white": 3, "draws": 1, "black": 2, "moves": []})
-
-    monkeypatch.setattr(opening_tier_service.httpx, "AsyncClient", lambda timeout=10.0: DummyClient())
-
-    data = await svc._fetch_single(
-        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-        "1400,1600",
-        "blitz",
-        "2026-03-01",
-        "2026-03-31",
-    )
-
-    assert data is not None
-    assert data.get("white") == 3
-    assert any("since" in dict(c) for c in DummyClient.calls)
-    assert any("since" not in dict(c) for c in DummyClient.calls)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        data = await svc._fetch_single(
+            client, "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "1400,1600", "blitz", "2025-03-01", "2025-03-31",
+        )
+    assert data["white"] == white
+    assert months[:2] == ["2025-03", "2025-02"]
+    assert months[-1] == available
+    if available is None:
+        assert len(months) == opening_tier_service._MONTH_FALLBACK_STEPS + 2
