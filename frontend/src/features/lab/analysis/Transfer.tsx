@@ -1,7 +1,7 @@
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { sessionUserKey } from "@/shared/lib/sessionUserKey";
-import { storeTransfer } from "@/shared/lib/accountStorage";
+import { storeTransfer, transferStorageError } from "@/shared/lib/accountStorage";
 import { useState, type ReactNode } from "react";
 import { useSettings } from "@/shared/components/settings/SettingsContext";
 import { exportPgn, pathToCursor, type Analysis } from "./game";
@@ -29,20 +29,19 @@ export function Transfer({ game, title, action, children, className, label }: {
   const router = useRouter();
   const { data, status } = useSession();
   const ko = useSettings().language === "ko";
-  const [failed, setFailed] = useState(false);
+  const [error, setError] = useState("");
   function open() {
     try {
       const owner = sessionUserKey(data);
       const href = action === "signin" ? `/auth/signin?callbackUrl=${encodeURIComponent(resumeAnalysisHref(game, owner, title))}`
         : `/forum?compose=1&lab=${storeGame(game, owner, "compose", title)}`;
       router.push(href);
-    } catch (error) {
-      if (!(error instanceof DOMException)) throw error;
-      setFailed(true);
+    } catch (err) {
+      setError(transferStorageError(err, ko));
     }
   }
   return <>
     <button type="button" className={className} title={label} aria-label={label} disabled={status === "loading"} onClick={open}>{children}</button>
-    {failed && <span role="alert">{ko ? "브라우저 저장소를 허용해 주세요." : "Please allow browser storage."}</span>}
+    {error && <span role="alert">{error}</span>}
   </>;
 }

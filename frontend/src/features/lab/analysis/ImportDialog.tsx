@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useSettings } from "@/shared/components/settings/SettingsContext";
+import { transferStorageError } from "@/shared/lib/accountStorage";
 import PositionThumbnail from "@/shared/components/ui/PositionThumbnail";
 import { getForumPosts } from "@/features/community/api";
 import { exportPgn, fromFen, fromPgn, MAX_PGN, type Analysis } from "./game";
@@ -33,6 +34,7 @@ export default function ImportDialog({ game, onChange, onClose }: {
   const [pgn, setPgn] = useState(() => exportPgn(game).pgn);
   const [fen, setFen] = useState(game.line[game.ply].fen);
   const [fileError, setFileError] = useState(false);
+  const [openError, setOpenError] = useState("");
   const [input, setInput] = useState("");
   const [q, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
@@ -72,6 +74,14 @@ export default function ImportDialog({ game, onChange, onClose }: {
       setFileError(false);
     } catch {
       setFileError(true);
+    }
+  }
+
+  function open(next: Analysis) {
+    try {
+      onChange(next);
+    } catch (error) {
+      setOpenError(transferStorageError(error, ko));
     }
   }
 
@@ -116,11 +126,12 @@ export default function ImportDialog({ game, onChange, onClose }: {
     {isPgn && fileError ? <p role="alert" className={styles.error}>{ko ? "파일을 읽을 수 없거나 20만 자를 초과합니다." : "Unreadable file or over 200,000 characters."}</p>
       : parsed ? <p className={styles.detail} role="status">{preview(parsed, ko, tab)}</p>
       : (!community || (!waiting && post)) && <p className={styles.error} role="alert">{ko ? "유효한 기보 또는 국면을 입력하세요." : "Enter a valid game or position."}</p>}
+    {openError && <p className={styles.error} role="alert">{openError}</p>}
     <div className={styles.actions}>
       <button type="button" onClick={onClose} title={cancel} aria-label={cancel}><Glyph name="cancel" /></button>
-      <button type="button" className={styles.text} onClick={() => onChange(fromFen())}>{ko ? "새 기보" : "New game"}</button>
+      <button type="button" className={styles.text} onClick={() => open(fromFen())}>{ko ? "새 기보" : "New game"}</button>
       <button type="button" className={styles.primary} disabled={!parsed || (isPgn && fileError)} title={importLabel} aria-label={importLabel}
-        onClick={() => parsed && onChange(parsed)}><Glyph name="analyse" /></button>
+        onClick={() => parsed && open(parsed)}><Glyph name="analyse" /></button>
     </div>
   </Dialog>;
 }

@@ -149,7 +149,6 @@ export default function Studies({ userId }: { userId: string }) {
   const ko = useTranslation().language === "ko";
   const router = useRouter();
   const [importing, setImporting] = useState(false);
-  const [failed, setFailed] = useState(false);
   const importTitle = ko ? "분석에서 가져오기" : "Import for analysis";
   const publicTitle = ko ? "공개 연구 보기" : "Browse published studies";
   const create = ko ? "새 연구" : "New study";
@@ -158,20 +157,15 @@ export default function Studies({ userId }: { userId: string }) {
       <header className="mb-4 flex min-h-14 items-center justify-between gap-2">
         <h2 className="text-2xl font-bold tracking-tight sm:text-[35px]">{ko ? "내 연구" : "My studies"}</h2>
         <div className="flex items-center gap-3 sm:gap-5">
-          <button className={ui.icon} aria-label={importTitle} title={importTitle} aria-haspopup="dialog" onClick={() => { setFailed(false); setImporting(true); }}><Import size={19} /></button>
+          <button className={ui.icon} aria-label={importTitle} title={importTitle} aria-haspopup="dialog" onClick={() => setImporting(true)}><Import size={19} /></button>
           <Link href="/forum" className={ui.icon} aria-label={publicTitle} title={publicTitle}><BookOpen size={20} /></Link>
           <Link href="/forum?compose=1" className={ui.action} aria-label={create} title={create}><FilePlus2 size={19} /></Link>
         </div>
       </header>
-      {failed && <p role="alert">{ko ? "브라우저 저장소를 허용해 주세요." : "Please allow browser storage to import a study."}</p>}
       <ShelfList userId={userId} />
       {importing && <ImportDialog game={fromFen()} onClose={() => setImporting(false)} onChange={(analysis) => {
+        router.push(resumeAnalysisHref(analysis, sessionUserKey(session)));
         setImporting(false);
-        try { router.push(resumeAnalysisHref(analysis, sessionUserKey(session))); }
-        catch (error) {
-          if (!(error instanceof DOMException)) throw error;
-          setFailed(true);
-        }
       }} />}
     </section>
   );

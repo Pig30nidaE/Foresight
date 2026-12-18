@@ -8,6 +8,18 @@ function prefix(owner: string | null) {
   return `foresight.transfer.${owner ? encodeURIComponent(owner) : "guest"}:`;
 }
 
+export function transferStorageError(error: unknown, ko: boolean): string {
+  if (!(error instanceof DOMException)) throw error;
+  if (error.name === "QuotaExceededError") {
+    return ko ? "브라우저 저장 공간이 부족합니다. 내용을 복사한 뒤 공간을 확보해 주세요."
+      : "Browser storage is full. Copy your work before freeing up space.";
+  }
+  if (error.name === "SecurityError") {
+    return ko ? "브라우저 저장소를 허용한 뒤 다시 시도해 주세요." : "Allow browser storage and try again.";
+  }
+  throw error;
+}
+
 export function storeTransfer(kind: Transfer, owner: string | null, payload: unknown) {
   const id = crypto.randomUUID();
   sessionStorage.setItem(`${prefix(owner)}${kind}:${id}`, JSON.stringify(payload));
