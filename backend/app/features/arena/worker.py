@@ -229,9 +229,13 @@ async def _coordinate(conn, concurrency):
                     row = await claim(conn)
             for task in stopped:
                 task.cancel()
-                del active[task]
             if stopped:
-                await asyncio.gather(*stopped, return_exceptions=True)
+                # Shutdown can arrive while a cancelled match is waiting for
+                # its engine operation to finish. Do not cancel it a second
+                # time or forget it before its cleanup has completed.
+                await asyncio.shield(asyncio.gather(*stopped, return_exceptions=True))
+                for task in stopped:
+                    del active[task]
             if row is not None:
                 active[asyncio.create_task(_run_match(row, ownership))] = row.id
                 continue
@@ -241,7 +245,8 @@ async def _coordinate(conn, concurrency):
             await asyncio.sleep(.5)
     finally:
         for task in active:
-            task.cancel()
+            if not task.cancelling():
+                task.cancel()
         await asyncio.gather(*active, return_exceptions=True)
         await ownership.reviews.close()
 
