@@ -144,6 +144,8 @@ export async function getSavedArticles(
 export async function deleteSavedArticle(token: string, id: string, draftUpdatedAt?: string): Promise<void> {
   await api.delete(`/forum/saved/${encodeURIComponent(id)}`, {
     headers: authHeaders(token), params: { draft_updated_at: draftUpdatedAt },
+    // A bookmark removed in another tab is already gone. Draft conflicts must remain visible.
+    validateStatus: status => status === 204 || (draftUpdatedAt === undefined && status === 404),
   });
 }
 

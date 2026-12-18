@@ -78,7 +78,7 @@ async def list_saved(
 async def bookmark(db: AsyncSession, me: User, post_id: UUID) -> dict:
     visible = select(literal(me.id), Post.id).where(
         Post.id == post_id, Post.is_hidden.is_(False), Post.deleted_at.is_(None), Post.board_category.is_(None),
-    )
+    ).with_for_update(read=True)
     stmt = insert(SavedArticle).from_select(["user_id", "post_id"], visible).on_conflict_do_update(
         constraint="uq_saved_article_bookmark", set_={"updated_at": func.now()},
     ).returning(SavedArticle.id)

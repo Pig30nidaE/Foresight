@@ -922,6 +922,39 @@ async def test_two_editors_cannot_share_publish_or_remove_a_newer_private_revisi
 
 
 @pytest.mark.anyio
+async def test_concurrent_reactions_are_unique_and_scoped_to_the_reader(client):
+    http, sessions = client
+    async with sessions.begin() as db:
+        post = Post(public_id="reactions", title="Entry", body="Article")
+        db.add(post)
+    url = f"/forum/posts/{post.id}"
+    mark = f"/forum/saved/bookmarks/{post.id}"
+    first, second = ({"x-account": name} for name in ("first", "second"))
+    likes = await asyncio.gather(*(http.post(f"{url}/like", headers=h) for h in (first, first, second)))
+    assert all(r.status_code == 200 for r in likes)
+    saved = await asyncio.gather(*(http.post(mark, headers=h) for h in (first, first, second)))
+    a, duplicate, b = (r.json()["id"] for r in saved)
+    assert a == duplicate and a != b
+    for headers, bookmark in ((first, a), (second, b)):
+        detail = (await http.get(url, headers=headers)).json()
+        assert detail["like_count"] == 2 and detail["liked_by_me"] and detail["bookmark_id"] == bookmark
+
+    removed = await asyncio.gather(*(http.delete(f"{url}/like", headers=first) for _ in range(2)))
+    assert [r.status_code for r in removed] == [204, 204]
+    assert (await http.delete(f"/forum/saved/{b}", headers=first)).status_code == 404
+    removed = await asyncio.gather(*(http.delete(f"/forum/saved/{a}", headers=first) for _ in range(2)))
+    assert sorted(r.status_code for r in removed) == [204, 404]
+    for headers, liked, bookmark in ((first, False, None), (second, True, b)):
+        detail = (await http.get(url, headers=headers)).json()
+        assert detail["like_count"] == 1 and detail["liked_by_me"] is liked and detail["bookmark_id"] == bookmark
+
+    async with sessions.begin() as db:
+        (await db.get(Post, post.id)).is_hidden = True
+    for action in (f"{url}/like", mark):
+        assert (await http.post(action, headers=first)).status_code == 404
+
+
+@pytest.mark.anyio
 async def test_manuscript_lists_preserve_diagrams_and_hide_unpublished_bookmarks(client):
     _, sessions = client
     paper = {"opening": "Amar", "ply": 1, "notes": {"1": "First move"}, "variation": "1... e5"}

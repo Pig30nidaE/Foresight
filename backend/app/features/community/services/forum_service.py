@@ -2,7 +2,8 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -181,28 +182,24 @@ async def delete_post(*, db: AsyncSession, me: User, post_id: str, expected: dat
 
 async def like_post(*, db: AsyncSession, me: User, post_id: str) -> dict:
     pid = parse_uuid(post_id, field="post_id")
-    post = await db.get(Post, pid)
-    if post is None or post.deleted_at is not None or post.is_hidden:
+    visible = await db.scalar(
+        select(Post.id).where(Post.id == pid, Post.deleted_at.is_(None), Post.is_hidden.is_(False))
+        .with_for_update(read=True)
+    )
+    if visible is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found")
-    existing = (
-        await db.execute(select(PostLike).where(PostLike.user_id == me.id, PostLike.post_id == pid))
-    ).scalar_one_or_none()
-    if existing is None:
-        db.add(PostLike(user_id=me.id, post_id=pid))
-        try:
-            await db.commit()
-        except IntegrityError:
-            await db.rollback()
+    await db.execute(
+        insert(PostLike).values(user_id=me.id, post_id=pid)
+        .on_conflict_do_nothing(index_elements=[PostLike.user_id, PostLike.post_id])
+    )
+    await db.commit()
     return {"ok": True}
 
 
 async def unlike_post(*, db: AsyncSession, me: User, post_id: str) -> None:
     pid = parse_uuid(post_id, field="post_id")
-    res = await db.execute(select(PostLike).where(PostLike.user_id == me.id, PostLike.post_id == pid))
-    like = res.scalar_one_or_none()
-    if like is not None:
-        await db.delete(like)
-        await db.commit()
+    await db.execute(delete(PostLike).where(PostLike.user_id == me.id, PostLike.post_id == pid))
+    await db.commit()
 
 
 async def add_comment(*, db: AsyncSession, me: User | None, post_id: str, body: CommentCreate) -> dict:
