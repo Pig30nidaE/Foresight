@@ -60,9 +60,8 @@ export type ForumCommentItem = {
   body: string;
   created_at: string;
   parent_comment_id?: string | null;
-  can_edit?: boolean;
   author: CommunityAuthor;
-};
+} & ({ can_edit: true; revision: string } | { can_edit: false; revision: null });
 
 export type ForumPostDetail = {
   id: string;
@@ -228,19 +227,19 @@ export const createForumComment = async (
   return data;
 };
 
-export const updateForumComment = async (commentId: string, token: string, body: string): Promise<void> => {
+export const updateForumComment = async (commentId: string, token: string, body: string, revision: string): Promise<void> => {
   await api.patch(
     `/forum/comments/${commentId}`,
-    { body },
+    { body, revision },
     {
       headers: authHeaders(token),
     },
   );
 };
 
-export const deleteForumComment = async (commentId: string, token: string): Promise<void> => {
+export const deleteForumComment = async (commentId: string, token: string, revision: string): Promise<void> => {
   await api.delete(`/forum/comments/${commentId}`, {
-    headers: authHeaders(token),
+    headers: authHeaders(token), params: { revision },
   });
 };
 

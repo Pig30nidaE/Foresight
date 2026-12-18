@@ -370,6 +370,7 @@ async def get_post_detail(*, db: AsyncSession, me: User | None, post_id: str) ->
                 parent_comment_id=c.parent_comment_id,
                 author=_author_out(c.author),
                 can_edit=can_c,
+                revision=c.revision if can_c else None,
             )
         )
 

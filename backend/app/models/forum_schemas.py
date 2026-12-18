@@ -70,6 +70,7 @@ class PostListResponse(BaseModel):
 class CommentOut(BaseModel):
     id: uuid.UUID
     body: str
+    revision: str | None = None
     created_at: datetime
     parent_comment_id: uuid.UUID | None = None
     author: AuthorOut
@@ -146,12 +147,13 @@ class SavedArticleOut(BaseModel):
 
 
 class CommentCreate(BaseModel):
-    body: str = Field(..., min_length=1, max_length=10_000)
+    body: str = Field(..., min_length=1, max_length=10_000, pattern=r"\S")
     parent_comment_id: uuid.UUID | None = None
 
 
 class CommentUpdate(BaseModel):
-    body: str = Field(..., min_length=1, max_length=10_000)
+    body: str = Field(..., min_length=1, max_length=10_000, pattern=r"\S")
+    revision: str | None = Field(None, max_length=64)
 
 
 class UploadResponse(BaseModel):

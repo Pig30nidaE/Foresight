@@ -451,11 +451,12 @@ async def add_comment(
 async def delete_comment(
     request: Request,
     comment_id: str,
+    revision: str | None = Query(None, max_length=64),
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user_completed),
 ):
     _ = request
-    await forum_service.delete_comment(db=db, me=me, comment_id=comment_id)
+    await forum_service.delete_comment(db=db, me=me, comment_id=comment_id, expected=revision)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

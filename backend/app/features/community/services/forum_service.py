@@ -245,13 +245,13 @@ async def unlike_post(*, db: AsyncSession, me: User, post_id: str) -> None:
 
 async def add_comment(*, db: AsyncSession, me: User | None, post_id: str, body: CommentCreate) -> dict:
     pid = parse_uuid(post_id, field="post_id")
-    post = await db.get(Post, pid)
+    post = await db.get(Post, pid, with_for_update={"read": True})
     if post is None or post.deleted_at is not None or post.is_hidden:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found")
 
     parent_id = body.parent_comment_id
     if parent_id is not None:
-        parent = await db.get(Comment, parent_id)
+        parent = await db.get(Comment, parent_id, with_for_update={"read": True})
         if (
             parent is None
             or parent.post_id != pid
@@ -282,28 +282,39 @@ async def add_comment(*, db: AsyncSession, me: User | None, post_id: str, body: 
     }
 
 
-async def delete_comment(*, db: AsyncSession, me: User, comment_id: str) -> None:
-    cid = parse_uuid(comment_id, field="comment_id")
-    c = await db.get(Comment, cid)
-    if c is None or c.deleted_at is not None:
+async def _lock_visible_comment(db: AsyncSession, cid: uuid.UUID) -> Comment:
+    # Same lock order as accepting an answer. Do not cache the comment before acquiring its lock.
+    pid = await db.scalar(
+        select(Post.id).join(Comment, Comment.post_id == Post.id)
+        .where(Comment.id == cid, Post.deleted_at.is_(None), Post.is_hidden.is_(False))
+        .with_for_update(read=True, of=Post)
+    )
+    if pid is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found")
-    await _assert_not_protected_content(db, actor=me, comment=c)
-    if c.author_id != me.id and not _can_moderate_all_content(me):
+    comment = await db.get(Comment, cid, with_for_update=True)
+    if comment is None or comment.deleted_at is not None or comment.is_hidden:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found")
+    return comment
+
+
+async def _comment_for_change(db: AsyncSession, me: User, comment_id: str, expected: str | None) -> Comment:
+    comment = await _lock_visible_comment(db, parse_uuid(comment_id, field="comment_id"))
+    if comment.author_id != me.id and not _can_moderate_all_content(me):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed")
+    if expected is not None and comment.revision != expected:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Comment changed elsewhere. Reload before trying again.")
+    return comment
+
+
+async def delete_comment(*, db: AsyncSession, me: User, comment_id: str, expected: str | None = None) -> None:
+    c = await _comment_for_change(db, me, comment_id, expected)
+    await _assert_not_protected_content(db, actor=me, comment=c)
     c.deleted_at = datetime.now(timezone.utc)
     await db.commit()
 
 
 async def update_comment(*, db: AsyncSession, me: User, comment_id: str, body: CommentUpdate) -> dict:
-    cid = parse_uuid(comment_id, field="comment_id")
-    c = await db.get(Comment, cid)
-    if c is None or c.deleted_at is not None or c.is_hidden:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found")
-    post = await db.get(Post, c.post_id)
-    if post is None or post.deleted_at is not None or post.is_hidden:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found")
-    if c.author_id != me.id and not _can_moderate_all_content(me):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed")
+    c = await _comment_for_change(db, me, comment_id, body.revision)
     c.body = body.body.strip()
     await db.commit()
     return {"ok": True}
@@ -327,15 +338,8 @@ async def create_report(*, db: AsyncSession, me: User, payload: ReportCreate) ->
                 detail="관리자가 작성한 글은 신고할 수 없습니다.",
             )
     else:
-        c0 = await db.get(Comment, payload.comment_id)
-        if c0 is None or c0.deleted_at is not None or c0.is_hidden:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found")
-        post = await db.get(Post, c0.post_id, with_for_update=True)
-        if post is None or post.deleted_at is not None or post.is_hidden:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found")
-        comment_locked = await db.get(Comment, payload.comment_id, with_for_update=True)
-        if comment_locked is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found")
+        assert payload.comment_id is not None
+        comment_locked = await _lock_visible_comment(db, payload.comment_id)
         await _assert_not_protected_content(db, comment=comment_locked)
         comment_author = await db.get(User, comment_locked.author_id)
         if comment_author is not None and _is_admin_user(comment_author):

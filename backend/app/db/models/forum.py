@@ -1,3 +1,4 @@
+import hashlib
 import uuid
 from datetime import datetime
 
@@ -133,6 +134,11 @@ class Comment(Base):
 
     post: Mapped["Post"] = relationship(back_populates="comments")
     author: Mapped[User | None] = relationship(back_populates="comments")
+
+    @property
+    def revision(self) -> str:
+        # Comments have no modification timestamp. Compare the text the editor actually saw.
+        return hashlib.sha256(self.body.encode()).hexdigest()
 
 
 class PostLike(Base):

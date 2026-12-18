@@ -22,7 +22,7 @@ export default function Discussion({ post, refresh, report }: Props) {
   const [requestedPage, setPage] = useState(1);
   const [reply, setReply] = useState<ForumCommentItem>();
   const [body, setBody] = useState("");
-  const [edit, setEdit] = useState<ForumCommentItem>();
+  const [edit, setEdit] = useState<Extract<ForumCommentItem, { can_edit: true }>>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const commentRef = useRef<HTMLTextAreaElement>(null);
@@ -78,14 +78,14 @@ export default function Discussion({ post, refresh, report }: Props) {
             }}><Reply size={15} /></button>}
             {c.can_edit && <>
               <button type="button" className={styles.iconButton} aria-label={t("forum.edit")} title={t("forum.edit")} disabled={busy} onClick={() => { setReply(undefined); setEdit(c); }}><PenLine size={14} /></button>
-              <button type="button" className={styles.iconButton} aria-label={t("forum.delete")} title={t("forum.delete")} disabled={busy} onClick={() => void run(async () => deleteForumComment(c.id, await account.requireToken()))}><Trash2 size={14} /></button>
+              <button type="button" className={styles.iconButton} aria-label={t("forum.delete")} title={t("forum.delete")} disabled={busy} onClick={() => void run(async () => deleteForumComment(c.id, await account.requireToken(), c.revision))}><Trash2 size={14} /></button>
             </>}
             {account.me?.id && account.me.id !== c.author.id && !isForumAdminAuthor(c.author.role) && <button type="button" aria-label={t("forum.reportShort")} title={t("forum.reportShort")} className={styles.iconButton} onClick={() => report(c.id)}><Flag size={15} /></button>}
           </div>}
         </div>
         {edit?.id === c.id ? <form className={styles.commentForm} onSubmit={e => {
           e.preventDefault();
-          void run(async () => { await updateForumComment(c.id, await account.requireToken(), edit.body.trim()); setEdit(undefined); });
+          void run(async () => { await updateForumComment(c.id, await account.requireToken(), edit.body.trim(), edit.revision); setEdit(undefined); });
         }}>
           <textarea rows={2} aria-label={placeholder} disabled={busy} required maxLength={10000} value={edit.body} onChange={e => setEdit({ ...edit, body: e.target.value })} />
           <button type="submit" disabled={busy || !edit.body.trim()} className={styles.button}>{t("forum.save")}</button>

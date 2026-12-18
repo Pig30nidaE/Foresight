@@ -11,9 +11,9 @@ from fastapi import HTTPException
 from app.db.models.forum import Comment, Post, User
 from app.features.community.domain.chess import thumbnail_fen_for_post, validate_pgn_optional
 from app.features.community.services.forum_read_service import _decode_cursor, _encode_cursor, _ordered_threaded_comments
-from app.features.community.services.forum_service import delete_post, update_post
+from app.features.community.services.forum_service import delete_comment, delete_post, update_comment, update_post
 from app.features.community.services.saved_articles import save_draft
-from app.models.forum_schemas import ArticleDraft, PostUpdate
+from app.models.forum_schemas import ArticleDraft, CommentCreate, CommentUpdate, PostUpdate
 
 
 def test_cursor_round_trip_keeps_tie_breaker_and_rejects_invalid_shapes():
@@ -98,6 +98,37 @@ async def test_an_old_tab_cannot_replace_a_newer_publication(action):
     assert err.value.status_code == 409
     assert (post.title, post.accepted_comment_id, post.deleted_at) == ("Newer title", accepted, None)
     db.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["edit", "delete"])
+@pytest.mark.parametrize(("case", "expected"), [
+    ("post_hidden", 404), ("comment_hidden", 404), ("deleted", 404), ("other_author", 403), ("stale", 409),
+])
+async def test_comment_change_requires_a_visible_current_revision(action, case, expected):
+    me = User(id=uuid.uuid4(), role="user")
+    comment = Comment(id=uuid.uuid4(), author_id=uuid.uuid4() if case == "other_author" else me.id,
+                      body="갱신된 댓글", is_hidden=case == "comment_hidden",
+                      deleted_at=datetime.now(timezone.utc) if case == "deleted" else None)
+    deleted_at = comment.deleted_at
+    db = AsyncMock()
+    db.scalar.return_value = None if case == "post_hidden" else uuid.uuid4()
+    db.get.return_value = comment
+    stale = Comment(body="이전 댓글").revision
+    with pytest.raises(HTTPException) as err:
+        if action == "delete":
+            await delete_comment(db=db, me=me, comment_id=str(comment.id), expected=stale)
+        else:
+            await update_comment(db=db, me=me, comment_id=str(comment.id), body=CommentUpdate(body="수정", revision=stale))
+    assert err.value.status_code == expected
+    assert (comment.body, comment.deleted_at) == ("갱신된 댓글", deleted_at)
+    db.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("schema", [CommentCreate, CommentUpdate])
+def test_whitespace_cannot_be_published_as_an_empty_comment(schema):
+    with pytest.raises(ValueError):
+        schema(body=" \n　\t")
 
 
 @pytest.mark.asyncio
