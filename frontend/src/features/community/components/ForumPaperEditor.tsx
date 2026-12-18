@@ -1,217 +1,189 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type Dispatch, type FormEventHandler, type ReactNode, type SetStateAction } from "react";
-import { Bold, Code2, Grid3X3, Heading2, List, Loader2, Quote } from "lucide-react";
-
-import ForumImageUploadButton from "@/features/community/components/ForumImageUploadButton";
-import ForumPostThumbnail from "@/features/community/components/ForumPostThumbnail";
-import MarkdownBody from "@/features/community/components/MarkdownBody";
-import { FORUM_BODY_LIMIT, FORUM_TITLE_LIMIT } from "@/features/community/lib/forumPaper";
+import { useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { Bold, Code2, Import, List, MoreHorizontal, PenLine } from "lucide-react";
 import { useTranslation } from "@/shared/lib/i18n";
+import { blankTable, paragraph, readBlocks, writeBlocks, type PaperBlock } from "../lib/paperBlocks";
+import { FORUM_BODY_LIMIT, FORUM_TITLE_LIMIT } from "../lib/forumPaper";
+import type { Paper } from "../api";
+import ForumImageUploadButton from "./ForumImageUploadButton";
+import CommunityDialog from "./CommunityDialog";
+import PaperTable from "./PaperTable";
 import styles from "./forum-paper.module.css";
 
-const formatTools = [
-  { icon: Heading2, ko: "소제목", en: "Heading", before: "## ", line: true },
-  { icon: Bold, ko: "굵게", en: "Bold", before: "**", after: "**" },
-  { icon: List, ko: "목록", en: "List", before: "- ", line: true },
-  { icon: Quote, ko: "인용", en: "Quote", before: "> ", line: true },
-  { icon: Code2, ko: "수순 표기", en: "Move notation", before: "`", after: "`", example: "1. e4 e5" },
-];
-
-type EditorProps = {
-  mode: "create" | "edit";
+type Props = {
   title: string;
-  body: string;
-  onTitleChange: (value: string) => void;
-  onBodyChange: Dispatch<SetStateAction<string>>;
-  onSave: FormEventHandler<HTMLFormElement>;
-  onCancel: () => void;
-  busy: boolean;
-  error: string | null;
-  setError: (value: string | null) => void;
+  setTitle: (value: string) => void;
+  blocks: PaperBlock[];
+  setBlocks: Dispatch<SetStateAction<PaperBlock[]>>;
+  paper: Paper;
+  changePaper: (changes: Partial<Paper>) => void;
+  move: string;
   canUpload: boolean;
-  boardAttached: boolean;
-  boardFen: string | null;
+  onUploadChange: (active: boolean) => void;
+  setError: (value: string) => void;
   onBoardOpen: () => void;
-  onBoardRemove: () => void;
-  boardMoves?: ReactNode;
-  boardPreview?: ReactNode;
   thumbnail: string | null;
-  onThumbnailChange: (url: string | null) => void;
+  setThumbnail: (url: string | null) => void;
 };
 
-export default function ForumPaperEditor({
-  mode, title, body, onTitleChange, onBodyChange, onSave, onCancel, busy, error, setError, canUpload,
-  boardAttached, boardFen, onBoardOpen, onBoardRemove, boardMoves, boardPreview, thumbnail, onThumbnailChange,
-}: EditorProps) {
-  const { language, t } = useTranslation();
+export default function ForumPaperEditor({ title, setTitle, blocks, setBlocks, paper, changePaper, move, canUpload, onUploadChange, setError, onBoardOpen, thumbnail, setThumbnail }: Props) {
+  const { t, language } = useTranslation();
   const ko = language === "ko";
-  const [preview, setPreview] = useState(false);
-  const [uploadCount, setUploadCount] = useState(0);
-  const uploading = uploadCount > 0;
-  const titleRef = useRef<HTMLTextAreaElement>(null);
-  const bodyRef = useRef<HTMLTextAreaElement>(null);
-  const titleId = useId();
-  const bodyId = useId();
-  const contentId = useId();
+  const [more, setMore] = useState(false);
+  const [source, setSource] = useState(false);
+  const [reference, setReference] = useState<number>();
+  const selected = reference !== undefined ? blocks[reference] : undefined;
+  const citation = selected?.type === "reference" ? selected : undefined;
+  const fields = useRef(new Map<number, HTMLTextAreaElement>());
+  const active = useRef(0);
+  const note = useRef<HTMLTextAreaElement>(null);
+  const summary = useRef<HTMLTextAreaElement>(null);
+  const ply = paper.ply ?? 0;
+  const uploadProps = { onError: setError, onUploadChange, className: styles.button, onUnavailable: canUpload ? undefined : () => setError(t("forum.error.loginRequired")) };
 
-  useEffect(() => { titleRef.current?.focus(); }, []);
-
-  const writeAtSelection = (before: string, after = "", placeholder = "", line = false) => {
-    const field = bodyRef.current;
-    if (!field) return;
-    const value = field.value;
-    const start = line && field.selectionStart > 0
-      ? value.lastIndexOf("\n", field.selectionStart - 1) + 1
-      : field.selectionStart;
-    const end = field.selectionEnd;
-    const selection = value.slice(start, end) || placeholder;
-    const insertion = line ? before + selection.replaceAll("\n", `\n${before}`) : before + selection + after;
-    const next = value.slice(0, start) + insertion + value.slice(end);
-    if (next.length > FORUM_BODY_LIMIT) return;
-    onBodyChange(next);
+  function focus(index: number, start?: number, end = start) {
     requestAnimationFrame(() => {
-      if (bodyRef.current !== field) return;
-      field.focus();
-      field.setSelectionRange(start + before.length, start + insertion.length - after.length);
+      const field = fields.current.get(index);
+      field?.focus();
+      if (field && start !== undefined) field.setSelectionRange(start, end ?? start);
     });
-  };
-
-  const insertImage = (url: string) => {
-    const field = bodyRef.current;
-    const alt = ko ? "이미지 설명" : "Image description";
-    const escapedUrl = url.replace(/[()\s]/g, (char) => char === "(" ? "%28" : char === ")" ? "%29" : encodeURIComponent(char));
-    const image = `![${alt}](${escapedUrl})`;
-    const value = field?.value;
-    if (!field || value === undefined) return;
-    const cursor = field.selectionStart;
-    const start = cursor === 0 ? 0 : value.lastIndexOf("\n", cursor - 1) + 1;
-    const before = value.slice(0, start);
-    const prefix = `${before}${before && !before.endsWith("\n\n") ? "\n" : ""}`;
-    const remaining = value.slice(start);
-    const next = `${prefix}${image}${remaining ? "\n\n" : "\n"}${remaining}`;
-    if (next.length > FORUM_BODY_LIMIT) {
-      setError(ko ? "본문은 50,000자까지 입력할 수 있습니다." : "The body can contain up to 50,000 characters.");
+  }
+  function insert(block: PaperBlock) {
+    const i = Math.min(active.current, blocks.length - 1);
+    const current = blocks[i];
+    const field = fields.current.get(i);
+    const cursor = field?.selectionStart;
+    const span = cursor != null && current.type === "prose";
+    const left = span ? current.text.slice(0, cursor) : "";
+    const right = span ? current.text.slice(block.type === "table" ? cursor : field?.selectionEnd) : "";
+    const index = span && !left ? i : i + 1;
+    const inserted = [block, paragraph(right)];
+    if (span && left) inserted.unshift(paragraph(left));
+    setBlocks(blocks.toSpliced(span ? i : i + 1, span ? 1 : 0, ...inserted));
+    focus(block.type === "table" ? index + 1 : index);
+  }
+  function format(type: "heading" | "quote" | "bold" | "list" | "code" | "footnote") {
+    const i = fields.current.has(active.current) ? active.current : blocks.findIndex(item => item.type === "prose");
+    const block = blocks[i];
+    const field = fields.current.get(i);
+    if (!field || !("text" in block)) {
+      setBlocks([...blocks, paragraph()]);
+      focus(blocks.length);
       return;
     }
-    onBodyChange(next);
-    requestAnimationFrame(() => {
-      if (bodyRef.current !== field) return;
-      field.focus();
-      field.setSelectionRange(prefix.length + 2, prefix.length + 2 + alt.length);
-    });
-  };
-
-  const trackUpload = (active: boolean) => setUploadCount((count) => count + (active ? 1 : -1));
-  const uploadUnavailable = canUpload ? undefined : () => setError(ko ? "이미지를 첨부하려면 로그인하세요." : "Sign in to attach an image.");
-
-  return (
-    <form onSubmit={(e) => {
-      if (busy || uploading) e.preventDefault();
-      else onSave(e);
-    }} className={styles.editor}>
-      {preview ? (
-        <h2 className={`${styles.headline} pb-4`}>{title.trim() || t("forum.titleLabel")}</h2>
-      ) : (
-        <>
-          <label className="sr-only" htmlFor={titleId}>{t("forum.titleLabel")}</label>
-          <textarea
-            ref={titleRef}
-            id={titleId}
-            className={styles.titleInput}
-            placeholder={t("forum.titleLabel")}
-            rows={1}
-            readOnly={busy}
-            maxLength={FORUM_TITLE_LIMIT}
-            value={title}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                bodyRef.current?.focus();
-              }
-            }}
-            onChange={(e) => onTitleChange(e.target.value.replace(/[\r\n]+/g, " "))}
-          />
-        </>
-      )}
-      <div className={styles.editorBar}>
-        <div role="group" aria-label={ko ? "보기" : "View"}>
-          <button type="button" className={styles.button} aria-controls={contentId} aria-pressed={!preview} disabled={busy} onClick={() => setPreview(false)}>{t("forum.markdown.edit")}</button>
-          <button type="button" className={styles.button} aria-controls={contentId} aria-pressed={preview} disabled={busy || uploading} onClick={() => setPreview(true)}>{t("forum.markdown.preview")}</button>
-        </div>
-        {!preview && (
-          <div role="group" aria-label={ko ? "Markdown 서식" : "Markdown formatting"}>
-            {formatTools.map(({ icon: Icon, ko: korean, en, before, after, example, line }) => {
-              const label = ko ? korean : en;
-              return (
-                <button
-                  key={en} type="button" className={styles.iconButton} title={label} aria-label={label} disabled={busy}
-                  onClick={() => writeAtSelection(before, after, example ?? label, line)}
-                >
-                  <Icon size={17} aria-hidden />
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-      <div id={contentId}>
-        {preview ? (
-          <div className={styles.preview} aria-label={t("forum.markdown.preview")}>
-            {body.trim() ? <MarkdownBody paper>{body}</MarkdownBody> : <p className="text-chess-muted">{t("forum.body")}</p>}
-            {boardPreview}
-          </div>
-        ) : (
-          <>
-            <label className="sr-only" htmlFor={bodyId}>{t("forum.body")}</label>
-            <textarea
-              ref={bodyRef}
-              id={bodyId}
-              rows={12}
-              readOnly={busy}
-              className={`${styles.prose} ${styles.bodyInput}`}
-              maxLength={FORUM_BODY_LIMIT}
-              value={body}
-              onChange={(e) => onBodyChange(e.target.value)}
-              placeholder={t("forum.body")}
-            />
-          </>
-        )}
-      </div>
-      {!preview && (
-        <>
-          <div className={styles.attachments}>
-            <button type="button" className={styles.button} onClick={onBoardOpen} disabled={busy}>
-              <Grid3X3 size={16} aria-hidden />
-              {boardAttached ? (ko ? "보드 편집" : "Edit board") : (ko ? "보드 첨부" : "Attach board")}
-            </button>
-            {boardAttached && (
-              <>
-                {boardFen && <span className="relative size-10 overflow-hidden" aria-hidden><ForumPostThumbnail thumbnailFen={boardFen} nonInteractive paper /></span>}
-                <button type="button" className={`${styles.button} ${styles.danger}`} onClick={onBoardRemove} disabled={busy}>{t("forum.removeBoard")}</button>
-              </>
-            )}
-            <ForumImageUploadButton className={styles.button} onUploaded={insertImage} onError={setError} onUnavailable={uploadUnavailable} onUploadChange={trackUpload} disabled={busy} />
-            <ForumImageUploadButton className={styles.button} onUploaded={onThumbnailChange} onError={setError} onUnavailable={uploadUnavailable} onUploadChange={trackUpload} disabled={busy} label={t("forum.thumbnail.upload")} />
-            {thumbnail && (
-              <>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img className={styles.attachmentThumb} src={thumbnail} alt={t("forum.thumbnail.upload")} />
-                <button type="button" className={`${styles.button} ${styles.danger}`} onClick={() => onThumbnailChange(null)} disabled={busy || uploading}>{t("forum.thumbnail.remove")}</button>
-              </>
-            )}
-          </div>
-          {boardMoves}
-        </>
-      )}
-      {error && <p className={`${styles.status} ${styles.error}`} role="alert">{error}</p>}
-      <div className={styles.actions}>
-        <button className={styles.button} type="button" onClick={onCancel} disabled={busy || uploading}>{t("settings.cancel")}</button>
-        <button className={styles.primary} type="submit" disabled={busy || uploading}>
-          {busy && <Loader2 size={16} className="motion-safe:animate-spin" aria-hidden />}
-          {mode === "edit" ? t(busy ? "forum.saving" : "forum.save") : t(busy ? "forum.publishing" : "forum.publishDone")}
-        </button>
-      </div>
-    </form>
-  );
+    const { selectionStart: a, selectionEnd: b } = field;
+    const selected = block.text.slice(a, b);
+    if (type === "heading" || type === "quote") {
+      if (block.type === type) { setBlocks(blocks.with(i, paragraph(block.text))); focus(i); }
+      else {
+        active.current = i;
+        insert({ type, text: selected });
+      }
+      return;
+    }
+    if (type === "footnote") {
+      const number = 1 + blocks.reduce((max, item) => item.type === "footnote" ? Math.max(max, item.number ?? 0) : max, 0);
+      setBlocks([...blocks.with(i, { ...block, text: `${block.text.slice(0,b)}[^${number}]${block.text.slice(b)}` }), { type, number, text: "" }]);
+      focus(blocks.length);
+      return;
+    }
+    const marker = type === "bold" ? "**" : type === "code" ? "`" : "- ";
+    const start = type === "list" && a ? block.text.lastIndexOf("\n", a - 1) + 1 : a;
+    const text = block.text.slice(start, b);
+    const wrapped = type === "list" ? marker + text.replaceAll("\n", "\n- ") : marker + text + marker;
+    setBlocks(blocks.with(i, { ...block, text: block.text.slice(0, start) + wrapped + block.text.slice(b) }));
+    focus(i, start + marker.length, start + marker.length + text.length);
+  }
+  function remove(index: number) {
+    const next = blocks.toSpliced(index, 1);
+    setBlocks(next.length ? next : [paragraph()]);
+    focus(Math.max(0, index - 1));
+  }
+  function appendImage(url: string) {
+    const image = `![${ko ? "이미지 설명" : "Image description"}](${url.replace(/[()\s]/g, c => c === "(" ? "%28" : c === ")" ? "%29" : encodeURIComponent(c))})`;
+    setBlocks(current => [...current, paragraph(image), paragraph()]);
+  }
+  return <article className={styles.paper}>
+    <div className={styles.format} role="group" aria-label={ko ? "서식" : "Formatting"}>
+      <button type="button" disabled={source} onClick={() => format("heading")}>{ko ? "소제목" : "Heading"}</button><i aria-hidden />
+      <button type="button" disabled={source} aria-label={ko ? "굵게" : "Bold"} onClick={() => format("bold")}><Bold size={15} strokeWidth={3} /></button>
+      <button type="button" disabled={source} onClick={() => format("quote")}>{ko ? "인용" : "Quote"}</button>
+      <button type="button" disabled={source} onClick={() => insert(blankTable())}>{ko ? "표" : "Table"}</button><i aria-hidden />
+      <button type="button" disabled={source} onClick={() => format("footnote")}>{ko ? "각주" : "Footnote"}</button>
+      <button type="button" disabled={source} onClick={() => setReference(blocks.length)}>{ko ? "참고문헌" : "Reference"}</button>
+      <button type="button" aria-expanded={more} onClick={() => setMore(!more)} aria-label={ko ? "추가 도구" : "More tools"}><MoreHorizontal size={17} /></button>
+      <button type="button" className={styles.insert} onClick={onBoardOpen}><Import size={15} />{ko ? "국면 삽입" : "Insert position"}</button>
+    </div>
+    {more && <div className={styles.metadata}>
+      <button type="button" className={styles.iconButton} disabled={source} title={ko ? "목록" : "List"} aria-label={ko ? "목록" : "List"} onClick={() => format("list")}><List size={16} /></button>
+      <button type="button" className={styles.iconButton} disabled={source} aria-label={ko ? "수순 표기" : "Move notation"} onClick={() => format("code")}><Code2 size={16} /></button>
+      <button type="button" className={styles.button} aria-pressed={source} onClick={() => { if (source) setBlocks(readBlocks(writeBlocks(blocks))); setSource(!source); }}>{source ? (ko ? "문단 편집" : "Blocks") : "Markdown"}</button>
+      <ForumImageUploadButton {...uploadProps} onUploaded={appendImage} />
+      <ForumImageUploadButton {...uploadProps} label={t("forum.thumbnail.upload")} onUploaded={setThumbnail} />
+      {thumbnail && <>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={thumbnail} alt={t("forum.thumbnail.upload")} />
+        <button type="button" className={styles.button} onClick={() => setThumbnail(null)}>{t("forum.thumbnail.remove")}</button>
+      </>}
+      <input value={paper.opening} aria-label={ko ? "오프닝" : "Opening"} placeholder={ko ? "오프닝" : "Opening"} maxLength={150} onChange={e => changePaper({ opening: e.target.value })} />
+      <input value={paper.discussion} aria-label={ko ? "관련 토론" : "Related discussion"} placeholder={ko ? "관련 토론 · 게시글 링크" : "Board discussion URL"} onChange={e => changePaper({ discussion: e.target.value.replace(/^.*\/board\//, "").split(/[?#]/)[0] })} />
+    </div>}
+    <textarea className={styles.titleInput} rows={1} maxLength={FORUM_TITLE_LIMIT} aria-label={t("forum.titleLabel")} placeholder={t("forum.titleLabel")} value={title}
+      onChange={e => setTitle(e.target.value.replace(/[\r\n]+/g, " "))} onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); summary.current?.focus(); } }} />
+    <label className={styles.abstract}><b>{ko ? "초록" : "Abstract"}</b><textarea ref={summary} rows={1} maxLength={2000} placeholder={ko ? "요약" : "Summary"} value={paper.abstract} onChange={e => changePaper({ abstract: e.target.value })} /></label>
+    {source ? <textarea rows={12} aria-label="Markdown" maxLength={FORUM_BODY_LIMIT} value={writeBlocks(blocks)} onChange={e => setBlocks([paragraph(e.target.value)])} /> : <div className={styles.blocks}>
+      {blocks.map((block, i) => {
+        if (block.type === "table") return <PaperTable key={i} rows={block.rows} onChange={rows => setBlocks(blocks.with(i, { type: "table", rows }))} onRemove={() => remove(i)} />;
+        if (block.type === "reference") return <div key={i} className={styles.footnote}>
+          <b>{block.label}</b><a target="_blank" rel="noopener noreferrer" href={block.url} className="text-chess-analysis underline">{[block.publisher, block.title].filter(Boolean).join(" · ")}</a>
+          <button type="button" className={styles.iconButton} aria-label={ko ? "참고문헌 편집" : "Edit reference"} onClick={() => setReference(i)}><PenLine size={15} /></button>
+        </div>;
+        const hint = block.type === "heading" ? (ko ? "소제목" : "Heading") : block.type === "quote" ? (ko ? "인용" : "Quote") : block.type === "footnote" ? `${ko ? "각주" : "Note"} ${block.number}` : t("forum.body");
+        const field = <textarea key={i} ref={el => { if (el) fields.current.set(i, el); else fields.current.delete(i); }}
+          className={block.type === "heading" ? styles.subheading : block.type === "quote" ? styles.quote : undefined}
+          aria-label={hint} placeholder={!i || block.type !== "prose" ? hint : undefined} rows={1} value={block.text}
+          onFocus={() => { active.current = i; }} onChange={e => setBlocks(blocks.with(i, { ...block, text: e.target.value }))}
+          onKeyDown={e => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Enter" && !e.shiftKey && block.type === "heading") {
+              e.preventDefault();
+              if (blocks[i + 1]?.type !== "prose") setBlocks(blocks.toSpliced(i + 1, 0, paragraph()));
+              focus(i + 1, 0);
+            }
+            if (e.key === "Backspace" && !block.text && blocks.length > 1) { e.preventDefault(); remove(i); }
+          }} />;
+        return block.type === "footnote" ? <label key={i} className={styles.footnote}><b>{hint}</b>{field}</label> : field;
+      })}
+    </div>}
+    {move && <div className={styles.moveNote}>
+      <b>{move}</b><textarea rows={1} ref={note} value={paper.notes[ply] ?? ""} aria-label={ko ? "수 주석" : "Move note"} placeholder={ko ? "주석" : "Note"} maxLength={1000} onChange={e => {
+        const notes = { ...paper.notes };
+        if (e.target.value) notes[ply] = e.target.value; else delete notes[ply];
+        changePaper({ notes });
+      }} />
+      <button type="button" aria-label={ko ? "주석 편집" : "Edit note"} className={styles.iconButton} onClick={() => note.current?.focus()}><PenLine size={18} /></button>
+    </div>}
+    {reference !== undefined && <CommunityDialog title={ko ? "참고문헌" : "Reference"} onClose={() => setReference(undefined)}>
+      <form onSubmit={e => {
+        e.preventDefault();
+        const data = new FormData(e.currentTarget);
+        const href = String(data.get("url")).replaceAll("(", "%28").replaceAll(")", "%29");
+        setBlocks(blocks.toSpliced(reference, citation ? 1 : 0, {
+          type: "reference", label: ko ? "참고문헌" : "Reference", url: href,
+          title: String(data.get("title")).trim(), publisher: String(data.get("publisher")).trim(),
+        }));
+        setReference(undefined);
+      }}>
+        <label>{ko ? "자료명" : "Title"}<input name="title" defaultValue={citation?.title} required /></label>
+        <label>{ko ? "저자·발행처" : "Author or publisher"}<input name="publisher" defaultValue={citation?.publisher} /></label>
+        <label>{ko ? "링크" : "URL"}<input type="url" name="url" defaultValue={citation?.url} pattern="https?://.+" required /></label>
+        <footer>
+          {citation && <button type="button" className={styles.button} onClick={() => { remove(reference); setReference(undefined); }}>{ko ? "제거" : "Remove"}</button>}
+          <button type="button" className={styles.button} onClick={() => setReference(undefined)}>{t("settings.cancel")}</button>
+          <button className={styles.primary}>{ko ? "적용" : "Apply"}</button>
+        </footer>
+      </form>
+    </CommunityDialog>}
+  </article>;
 }

@@ -1,0 +1,41 @@
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 600px) minmax(340px, 1fr);
+  gap: clamp(24px, 4.4vw, 56px);
+  padding: 12px 0 11px clamp(0px, 50vw - 520px, 40px);
+  align-items: start;
+}
+.workspace > * { min-width: 0; }
+.board { position: relative; aspect-ratio: 1; }
+.board > div:first-child { outline-offset: 3px; }
+.promotion { position: absolute; z-index: 5; inset: 0; background: #1c1c1780; display: flex; flex-wrap: wrap; align-content: center; justify-content: center; gap: 4px; }
+.promotion button { padding: 12px; border-radius: 8px; background: var(--color-chess-surface); }
+.promotion button:hover { background: var(--color-chess-elevated); }
+.above, .below, .heading { display: flex; gap: 12px; align-items: center; justify-content: space-between; min-height: 40px; font-weight: 500; }
+.below { min-height: 36px; }
+.above span, .muted { color: var(--color-chess-muted); }
+.above b { margin-left: 8px; font: 700 20px/28px var(--font-display); color: var(--color-chess-accent); }
+.above small { color: var(--color-chess-muted); font-size: 15px; }
+.heading { color: var(--color-chess-accent); }
+.iconLink, .action, .iconButton { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 12px; }
+.action, .iconButton { min-width: 44px; height: 44px; gap: 8px; padding: 0 12px; font-weight: 600; font-size: 15px; }
+.action { width: auto; border-radius: 4px; background-color: #6d2417; color: #fdf9f1; }
+.iconButton, .iconLink:hover { background-color: var(--color-chess-elevated); }
+.iconButton[aria-pressed="true"], .iconButton:hover, .action:hover { box-shadow: inset 0 0 0 2px var(--color-chess-accent); filter: brightness(.92); }
+.panel { margin-top: 40px; padding: 20px 24px; background: var(--color-chess-surface); border: 1px solid var(--color-chess-border); border-radius: 16px; }
+.panel h1 { font-weight: 700; font-size: 26px; line-height: 38px; letter-spacing: -.75px; }
+.panel p { line-height: 26px; letter-spacing: -.25px; }
+.panel, .workspace { word-break: keep-all; overflow-wrap: anywhere; }
+.feedback { color: var(--color-chess-analysis); font-weight: 600; }
+.error { color: var(--color-chess-accent); font-weight: 600; }
+@media (max-width: 850px) {
+  .workspace { max-width: 600px; margin: auto; grid-template-columns: 1fr; gap: 8px; padding-bottom: 24px; }
+  .panel { margin-top: 0; }
+}
+@media (max-width: 540px) {
+  .panel { padding: 14px 16px; }
+  .panel h1 { font-size: 23px; line-height: 32px; }
+  .above, .below { font-size: 14px; }
+  .above b { font-size: 17px; margin-left: 4px; }
+  .above small { font-size: 13px; }
+}

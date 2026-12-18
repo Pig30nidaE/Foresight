@@ -1,0 +1,58 @@
+"use client";
+
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { useQuery } from "@tanstack/react-query";
+import { ArrowLeft } from "lucide-react";
+import { apiErrorDetail } from "@/shared/lib/apiErrorDetail";
+import { useTranslation } from "@/shared/lib/i18n";
+import { getMyStudy } from "@/features/lab/analysis/studies";
+import { getArticleDraft, getSharedDraft } from "../api";
+import { startArticle } from "../lib/manuscript";
+import { useCommunityAccount } from "../lib/useCommunityAccount";
+import ArticleSpread from "../components/ArticleSpread";
+import PostComposer from "../components/PostComposer";
+import styles from "../components/forum-paper.module.css";
+
+export function SharedArticle({ token }: { token: string }) {
+  const { t, language } = useTranslation();
+  const { data, error } = useQuery({ queryKey: ["community", "shared", token], queryFn: () => getSharedDraft(token), gcTime: 0, retry: false });
+  return <>
+    <div className={styles.bar}><Link href="/forum" className={styles.button}><ArrowLeft size={15} />{language === "ko" ? "목록" : "List"}</Link></div>
+    {error ? <p className={styles.error} role="alert">{t("forum.error.loadPost")}</p> : data ? <ArticleSpread article={data.draft} author={data.author} /> : <p role="status" className={styles.status}>{t("forum.loadingShort")}</p>}
+  </>;
+}
+
+export default function ComposePage({ board }: { board: boolean }) {
+  const params = useSearchParams();
+  const { t, language } = useTranslation();
+  const { identity, status, requireToken } = useCommunityAccount();
+  const draft = !board ? params.get("draft") : null;
+  const study = params.get("study");
+  const lab = params.get("lab");
+  const resume = !board ? params.get("resume") : null;
+  const pgn = params.get("pgn") || undefined;
+  const fen = params.get("fen") || undefined;
+  const { data, error } = useQuery({
+    queryKey: ["community", "compose", draft || study ? identity : null, draft, study, lab, resume, fen, pgn, params.get("ply")],
+    enabled: status !== "loading", gcTime: 0, staleTime: Infinity, retry: false,
+    queryFn: async () => {
+      if (draft) return getArticleDraft(await requireToken(), draft);
+      if (study) return { draft: startArticle(await getMyStudy(await requireToken(), study)), share_token: null };
+      if (lab || resume) {
+        const key = lab ? `foresight.lab.compose.${lab}` : `foresight.community.login.${resume}`;
+        const value = sessionStorage.getItem(key);
+        if (!value) throw new Error(language === "ko" ? "저장한 원고를 찾을 수 없습니다." : "This transfer has expired.");
+        const article = lab ? startArticle(JSON.parse(value)) : JSON.parse(value);
+        sessionStorage.removeItem(key);
+        return { draft: article, share_token: null };
+      }
+      const ply = params.get("ply");
+      const article = startArticle({ fen, pgn, ply: ply && /^\d+$/.test(ply) ? Math.min(10000, Number(ply)) : undefined });
+      return { draft: article, share_token: null };
+    },
+  });
+  if (error) return <div className={styles.status}><span role="alert" className={styles.error}>{apiErrorDetail(error)}</span><Link href={board ? "/board" : "/forum"}>{t("settings.cancel")}</Link></div>;
+  if (!data) return <p role="status" className={styles.status}>{t("forum.loadingShort")}</p>;
+  return <PostComposer board={board} initial={data.draft} draftId={draft || undefined} shared={data.share_token} />;
+}

@@ -1,50 +1,27 @@
 "use client";
 
 import { useMemo } from "react";
-
-import ForumPgnReplay from "@/features/community/components/ForumPgnReplay";
-import ForumPostThumbnail from "@/features/community/components/ForumPostThumbnail";
-import { getFinalFenFromPgn, positionsFromPgnText } from "@/features/community/lib/forumChess";
-import { useTranslation } from "@/shared/lib/i18n";
+import { positionLine } from "../lib/manuscript";
+import type { Paper } from "../api";
+import ForumPgnReplay from "./ForumPgnReplay";
 import styles from "./forum-paper.module.css";
 
-export default function ForumPositionFigure({
-  fen,
-  pgn,
-  annotations,
-  id,
-}: {
+type Props = {
   fen?: string | null;
   pgn?: string | null;
   annotations?: unknown;
-  id?: string;
-}) {
-  const { t, language } = useTranslation();
-  const positions = useMemo(() => pgn ? positionsFromPgnText(pgn) : null, [pgn]);
-  const displayFen = useMemo(() => positions ? null : getFinalFenFromPgn(pgn) ?? fen, [positions, pgn, fen]);
-  const moves = Boolean(positions);
-  const caption = language === "ko"
-    ? moves ? "첨부 기보" : displayFen ? "첨부 국면" : "첨부 PGN"
-    : moves ? "Annotated game" : displayFen ? "Position diagram" : "Attached PGN";
+  paper?: Paper | null;
+  board?: boolean;
+  published?: boolean;
+  onPly?: (index: number) => void;
+};
 
-  if (!pgn?.trim() && !displayFen) return null;
-
+export default function ForumPositionFigure({ fen, pgn, board, ...props }: Props) {
+  const positions = useMemo(() => positionLine(fen, pgn), [fen, pgn]);
+  if (!pgn?.trim() && !fen) return null;
   return (
-    <figure id={id} tabIndex={id ? -1 : undefined} className={styles.figure}>
-      <figcaption className={styles.figureCaption}>{caption}</figcaption>
-      {positions ? (
-        <ForumPgnReplay key={pgn} positions={positions} boardAnnotations={annotations} />
-      ) : displayFen ? (
-        <div className={styles.stillBoard} aria-label={caption} role="img">
-          <ForumPostThumbnail thumbnailFen={displayFen} boardAnnotations={annotations} nonInteractive paper />
-        </div>
-      ) : null}
-      {pgn?.trim() && (
-        <details className={styles.rawPgn}>
-          <summary>{t("forum.replay.rawPgn")}</summary>
-          <pre>{pgn.trim()}</pre>
-        </details>
-      )}
+    <figure className={board ? "min-w-0" : styles.figure}>
+      <ForumPgnReplay key={pgn || fen} positions={positions} pgn={pgn} board={board} {...props} />
     </figure>
   );
 }

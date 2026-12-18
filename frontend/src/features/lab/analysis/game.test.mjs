@@ -1,0 +1,63 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { Chess } from "chess.js";
+import { TRAP, exportPgn, follow, fromFen, fromPgn, pathToCursor, play, positionPgn, removeMove, threefold, updateNote } from "./game.ts";
+
+test("nested sidelines retain their notes, selection and original main line", () => {
+  const main = fromPgn('1.e4 e5 (1...c5 $1 {Sicilian} 2.Nf3 (2.Nc3 Nc6)) 2.Nf3 *');
+  const sicilian = follow(main, 1, main.line[1].next[1]);
+  const alternative = follow(sicilian, 2, sicilian.line[2].next[1]);
+  const edited = updateNote(alternative, "Closed");
+  const saved = exportPgn(edited);
+  const restored = fromPgn(saved.pgn, edited.ply, pathToCursor(edited));
+  assert.equal(saved.variations, 2);
+  assert.equal(saved.annotations, 3);
+  assert.equal(restored.line[restored.ply].move.san, "Nc3");
+  assert.equal(restored.line[restored.ply].comment, "Closed");
+  assert.equal(restored.line[2].comment, "Sicilian");
+  assert.equal(restored.line.at(-1).move.san, "Nc6");
+  assert.equal(fromPgn(saved.pgn).line.at(-1).fen, main.line.at(-1).fen);
+});
+
+test("a played side line can be removed without destroying the mate or disclosing private information", () => {
+  const main = fromPgn(TRAP, 10);
+  const played = play(main, ["Nxf7", "Qf6"]);
+  assert.equal(played.line[played.ply].move.san, "Nxf7");
+  assert.equal(played.line.at(-1).move.san, "Qf6");
+  const shared = positionPgn(updateNote(played, "private"));
+  assert.doesNotMatch(shared, /private|Qf6|Opening|Nd5|dxe5/);
+  assert.equal(fromPgn(shared).line.at(-1).fen, played.line[played.ply].fen);
+  assert.equal(exportPgn(removeMove(played)).pgn, exportPgn(main).pgn);
+  assert.equal(new Chess(main.line.at(-1).fen).isCheckmate(), true);
+});
+
+test("FEN, black move numbers, underpromotion and a zero-ply cursor round trip", () => {
+  const position = fromFen("4k3/8/8/8/8/8/p7/4K3 b - - 0 34");
+  const edited = play(position, ["a1=N"]);
+  const saved = exportPgn(edited);
+  assert.match(saved.pgn, /34\.\.\. a1=N/);
+  const imported = fromPgn(saved.pgn, 0);
+  assert.equal(imported.line[imported.ply].fen, position.line[0].fen);
+  assert.equal(imported.line[1].fen, edited.line[1].fen);
+});
+
+test("a repeated position includes only moves on the chosen branch", () => {
+  const main = fromPgn("1. Nf3 Nf6 2. Ng1 Ng8 3. Nf3 Nf6 4. Ng1 Ng8 ({not repeated} 4... e5)");
+  assert.equal(threefold(main), true);
+  assert.equal(main.line[7].comment, "");
+  const alternative = follow(main, 7, main.line[7].next[1]);
+  assert.equal(threefold(alternative), false);
+  assert.equal(alternative.line[8].comment, "not repeated");
+});
+
+test("reject invalid positions, illegal continuations and concatenated games", () => {
+  assert.throws(() => fromFen("4k3/8/8/8/8/4R3/8/4K3 w - - 0 1"));
+  assert.throws(() => fromFen("4k3/8/8/8/8/8/8/4K3 w KQ - 0 1"));
+  assert.throws(() => fromFen("4k3/8/8/8/8/8/8/4K2R w KK - 0 1"));
+  assert.throws(() => fromFen("4k3/8/8/4P3/8/8/8/4K3 w - d6 0 32"));
+  const ep = fromFen("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 32");
+  assert.equal(play(ep, ["exd6"]).line[1].fen, "4k3/8/3P4/8/8/8/8/4K3 b - - 0 32");
+  assert.throws(() => fromPgn("1. e4 e5 (1... d6 2. d5)"));
+  assert.throws(() => fromPgn("1. d4 * 1. e4 *"));
+  assert.throws(() => fromPgn("1. e4 e5 (1... c5"));
+});

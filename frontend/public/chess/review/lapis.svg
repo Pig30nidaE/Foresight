@@ -1,0 +1,44 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="93.6" height="126" viewBox="0 0 93.6 126" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="&#236;&#178;&#173;&#234;&#184;&#136;&#236;&#132;&#157;   /   &#237;&#153;&#169;&#235;&#143;&#153; &#237;&#142;&#156;&#236;&#180;&#137;">
+<path id="Outer vane" d="M25.3797 84.6C24.2997 73.8 25.7397 65.7 28.9797 58.5C28.8597 62.7 29.3997 66.12 30.5997 68.76C29.3997 61.32 31.4397 53.58 36.7197 45.54L34.9197 55.8C36.8397 48.96 39.1197 43.56 41.7597 39.6C48.1197 30 55.4997 22.26 63.8997 16.38L58.4997 25.2C67.0197 14.88 77.5797 7.08 90.1797 1.8C86.5797 12.96 81.7197 22.32 75.5997 29.88C60.1197 46.8 42.2997 65.7 25.3797 84.6Z" fill="url(#paint0_linear_0_4)"/>
+<path id="Inner vane" d="M25.3802 84.6C44.7002 49.44 66.3002 21.84 90.1802 1.8C89.7002 12.36 86.8202 22.26 81.5402 31.5L73.0802 36.18L79.5602 35.46C73.8002 47.7 67.1402 54.9 55.8002 62.28L62.6402 60.48C56.0402 67.08 48.9602 71.7 41.4002 74.34L44.8202 74.88C39.9002 78.72 33.4202 81.96 25.3802 84.6Z" fill="url(#paint1_linear_0_4)"/>
+<path id="Barbs" opacity="0.95" d="M45.36 52.74C47.04 44.46 50.1 37.32 54.54 31.32M36.9 64.98L40.32 52.2M58.86 36.36L65.34 24.84M43.92 61.92C48.96 60.36 53.16 58.08 56.52 55.08M54.18 49.5C61.62 45.54 66.48 42.12 68.76 39.24M66.24 33.84C74.88 28.56 80.4 23.88 82.8 19.8" stroke-width="1.008" stroke-linecap="round" stroke="white"/>
+<path id="Spine" d="M12.6 104.4C34.2 62.52 59.97 28.47 89.91 2.25C50.94 42.12 32.22 78.84 16.2 106.38L12.6 104.4Z" fill="#182C56"/>
+<path id="Rachis" d="M13.1396 103.86C33.7796 63.78 58.3196 30.96 86.7597 5.4C60.5996 30.96 36.5396 63.96 14.5796 104.4L13.1396 103.86Z" fill="#C5FAFF"/>
+<path id="Nib" d="M3.6 122.4L7.92 104.22L12.6 99L20.7 104.4L17.46 110.88L3.6 122.4Z" fill="url(#paint2_linear_0_4)" stroke-width="1.152" stroke-linejoin="round" stroke="#674016"/>
+<g id="Ink slit">
+<path d="M3.6 122.4L11.34 110.16Z" fill="black"/>
+<path d="M3.6 122.4L11.34 110.16" stroke-width="1.404" stroke="#412814"/>
+</g>
+<path id="Breather" d="M11.3402 111.87C12.2846 111.87 13.0502 111.104 13.0502 110.16C13.0502 109.216 12.2846 108.45 11.3402 108.45C10.3958 108.45 9.63018 109.216 9.63018 110.16C9.63018 111.104 10.3958 111.87 11.3402 111.87Z" fill="#59330D"/>
+<path id="Socket" d="M11.1604 100.26L15.4804 93.9604L24.1204 99.3603L20.1604 105.84L11.1604 100.26Z" fill="#1A3428"/>
+<path id="Ferrule" d="M13.68 96.3002L15.66 92.8802L25.11 99.0002L23.13 102.42L13.68 96.3002ZM10.8 100.8L11.97 98.6402L21.42 104.58L20.16 106.56L10.8 100.8Z" fill="url(#paint3_linear_0_4)" stroke-width="0.81" stroke="#805A24"/>
+</g>
+<defs>
+<linearGradient id="paint0_linear_0_4" x1="25.0251" y1="1.8" x2="84.9289" y2="71.1202" gradientUnits="userSpaceOnUse">
+<stop stop-color="#367DC1"/>
+<stop offset="0.36" stop-color="#85E6FD"/>
+<stop offset="0.72" stop-color="#4EAEE6"/>
+<stop offset="1" stop-color="#364DA8"/>
+</linearGradient>
+<linearGradient id="paint1_linear_0_4" x1="25.3802" y1="68.04" x2="91.1829" y2="34.8525" gradientUnits="userSpaceOnUse">
+<stop stop-color="#224A97"/>
+<stop offset="0.53" stop-color="#0B3B6A"/>
+<stop offset="1" stop-color="#2778BD"/>
+</linearGradient>
+<linearGradient id="paint2_linear_0_4" x1="3.6" y1="103.68" x2="23.106" y2="112.233" gradientUnits="userSpaceOnUse">
+<stop stop-color="#5B310C"/>
+<stop offset="0.27" stop-color="#D69739"/>
+<stop offset="0.45" stop-color="#FEE5A0"/>
+<stop offset="0.64" stop-color="#CF8C20"/>
+<stop offset="1" stop-color="#76420C"/>
+</linearGradient>
+<linearGradient id="paint3_linear_0_4" x1="10.8" y1="95.6162" x2="24.7618" y2="104.379" gradientUnits="userSpaceOnUse">
+<stop stop-color="#5B310C"/>
+<stop offset="0.27" stop-color="#D69739"/>
+<stop offset="0.45" stop-color="#FEE5A0"/>
+<stop offset="0.64" stop-color="#CF8C20"/>
+<stop offset="1" stop-color="#76420C"/>
+</linearGradient>
+</defs>
+</svg>

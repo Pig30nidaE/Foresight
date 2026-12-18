@@ -110,21 +110,7 @@ export function mergeAnnotationsForReplayIndex(ann: BoardAnnotations, replayInde
   return { highlights, emojis };
 }
 
-/** 편집기 미리보기 등: 전역 + 특정 반수 byPly 한 겹만 */
-export function mergeAnnotationsForEditPly(ann: BoardAnnotations, ply: number): BoardAnnotations {
-  return mergeAnnotationsForReplayIndex(ann, ply);
-}
-
-/** 수 기록 중: 레이아웃용 전역 + 해당 반수(`moveCount`)에만 찍은 byPly만 (이전 수의 마크는 숨김) */
-export function mergeAnnotationsForRecordCurrentPly(ann: BoardAnnotations, moveCount: number): BoardAnnotations {
-  const layer = ann.byPly?.[String(moveCount)];
-  return {
-    highlights: { ...ann.highlights, ...(layer?.highlights ?? {}) },
-    emojis: { ...ann.emojis, ...(layer?.emojis ?? {}) },
-  };
-}
-
-export function isBoardAnnotationsEmpty(a: BoardAnnotations): boolean {
+function isBoardAnnotationsEmpty(a: BoardAnnotations): boolean {
   if (Object.keys(a.highlights).length > 0 || Object.keys(a.emojis).length > 0) return false;
   const bp = a.byPly ?? {};
   for (const layer of Object.values(bp)) {
@@ -146,23 +132,6 @@ export function boardAnnotationsToPayload(a: BoardAnnotations): {
   } = { highlights: { ...a.highlights }, emojis: { ...a.emojis } };
   if (a.byPly && Object.keys(a.byPly).length > 0) out.byPly = { ...a.byPly };
   return out;
-}
-
-function stripForCompare(a: BoardAnnotations): unknown {
-  const bp = a.byPly ?? {};
-  const cleaned: Record<string, PlyAnnotationLayer> = {};
-  for (const [k, v] of Object.entries(bp)) {
-    if (Object.keys(v.highlights).length || Object.keys(v.emojis).length) cleaned[k] = v;
-  }
-  return {
-    highlights: a.highlights,
-    emojis: a.emojis,
-    byPly: Object.keys(cleaned).length ? cleaned : undefined,
-  };
-}
-
-export function boardAnnotationsEqual(a: BoardAnnotations, b: BoardAnnotations): boolean {
-  return JSON.stringify(stripForCompare(a)) === JSON.stringify(stripForCompare(b));
 }
 
 export function highlightsToSquareStyles(highlights: Record<string, string>): Record<string, CSSProperties> {

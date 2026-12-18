@@ -1,0 +1,59 @@
+.labels, .row { display: grid; grid-template-columns: minmax(0, 116fr) minmax(0, 280fr) minmax(0, 344fr) minmax(0, 128fr) minmax(0, 104fr) minmax(0, 136fr) 44px; align-items: center; width: 100%; text-align: left; }
+.labels { border-bottom: 1px solid var(--color-chess-primary); min-height: 40px; font-size: 13px; font-weight: 500; color: var(--color-chess-muted); }
+.row { border-bottom: 1px solid var(--color-chess-border); min-height: 68px; font-family: var(--font-display); font-size: 15px; font-weight: 500; }
+button.row:enabled:hover, button.drill:enabled:hover { text-decoration: none; background: var(--color-chess-elevated); }
+.row strong { display: flex; align-items: center; gap: 10px; padding-right: 12px; font-size: 16px; }
+.row time, .row svg, .row > :nth-child(3), .drill time { color: var(--color-chess-muted); }
+.row > :nth-child(3) { font-weight: 400; }
+.row strong span, .row > :nth-child(3), .drill span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:is(.labels,.row) > :is(:nth-child(4),:nth-child(5)) { text-align: center; }
+:is(.labels,.row) > :nth-child(6) { text-align: right; }
+.row > :nth-child(6) { font-size: 16px; }
+.row svg { justify-self: end; margin-right: 7px; }
+.result { color: var(--color-chess-muted); }
+.result[data-result=win] { color: var(--color-chess-analysis); }
+.result[data-result=loss] { color: var(--color-chess-accent); }
+.report { display: grid; grid-template-columns: minmax(0,398fr) minmax(0,688fr); gap: min(5.6vw, 66px); padding-block: 43px 16px; font-family: var(--font-display); }
+.report > div { display: flex; flex-direction: column; justify-content: space-between; gap: 28px; min-height: 608px; }
+.subhead { display: flex; align-items: center; justify-content: space-between; min-height: 46px; gap: 8px; border-bottom: 1px solid var(--color-chess-primary); }
+.subhead h3 { font-size: 17px; font-weight: 700; }
+.subhead > span { color: var(--color-chess-muted); font-size: 13px; font-weight: 500; text-align: right; }
+.clock { display: grid; grid-template-columns: minmax(0, 88fr) minmax(0,124fr) minmax(0,84fr) minmax(0,56fr); gap: 3.5%; text-align: right; align-items: center; min-height: 48px; font-weight: 500; font-size: 14px; }
+.clock > :first-child { text-align: left; }
+.clock > :nth-child(3) { color: var(--color-chess-muted); }
+.clock b { font-size: 17px; }
+.meter { height: 6px; background-color: var(--color-chess-border); }
+.meter span { display: block; height: 100%; background-color: var(--color-chess-analysis); }
+.clock[data-low=true] .meter span { background: var(--color-chess-accent); }
+.clock[data-low=true] b { color: var(--color-chess-accent); }
+.opening { display: grid; align-items: center; grid-template-columns: minmax(0,1fr) 17% 21%; gap: 12px; min-height: 43px; font-weight: 500; text-align: right; }
+.opening > :first-child { text-align: left; font-size: 16px; }
+.insight { display: flex; align-items: center; justify-content: space-between; min-height: 172px; border-radius: 16px; background: #254235; color: #fdf9f1; padding: 26px clamp(18px, 3vw, 36px); gap: 12px; }
+.insight h2 { font-size: clamp(22px, 2.4vw, 29px); line-height: 1.45; font-weight: 700; letter-spacing: -.02em; }
+.insight p { color: #c9d9ce; font-size: 16px; margin-top: 10px; }
+.insight b { font-size: clamp(48px, 6vw, 74px); line-height: 1; color: #ffdb8e; white-space: nowrap; }
+.insight small { margin-left: 6px; font-size: .45em; }
+.drill { display: grid; align-items: center; grid-template-columns: 52px minmax(0,146fr) minmax(0,116fr) minmax(0,270fr) 44px; gap: 12px; text-align: left; width: 100%; min-height: 52px; }
+.drill time { font-size: 14px; }
+.drill b, .drill svg { color: var(--color-chess-accent); }
+.practice { display: grid; gap: 40px; padding-top: 38px; border-top: 1px solid var(--color-chess-primary); }
+@media (max-width: 940px) {
+  .report { grid-template-columns: minmax(0,1fr); gap: 26px; padding-top: 22px; }
+  .report > div { min-height: 0; gap: 18px; }
+  .practice { padding-top: 18px; gap: 16px; }
+}
+@media (max-width: 720px) {
+  .row, .labels { grid-template-columns: 52px minmax(0,1fr) 46px 62px 18px; font-size: 13px; }
+  .row { padding: 10px 0; }
+  .row strong { font-size: 14px; gap: 4px; }
+  .row > :nth-child(6) { font-size: 14px; }
+  .row svg { margin: 0; }
+  .row > :nth-child(3) { grid-column: 2/4; grid-row: 2; }
+  .row > :nth-child(4) { grid-column: 4; grid-row: 2; text-align: end; color: var(--color-chess-muted); }
+  .labels > :is(:nth-child(3),:nth-child(4)) { display: none; }
+  .drill { grid-template-columns: 42px minmax(0,1fr) minmax(0,1fr) 24px; gap: 5px; padding: 8px 0; font-size: 14px; }
+  .drill > :nth-child(4) { grid-column: 2/4; grid-row: 2; font-size: 12px; }
+  .insight { min-height: 128px; flex-wrap: wrap; }
+  .insight p { font-size: 14px; }
+  .clock { grid-template-columns: 76px minmax(0,1fr) 80px 48px; gap: 6px; font-size: 13px; }
+}

@@ -1,0 +1,109 @@
+.home { display: grid; gap: 18px; padding: 24px 0 23px; font-weight: 500; word-break: keep-all; overflow-wrap: anywhere; }
+.modes, .columns { display: grid; gap: 24px; grid-template-columns: repeat(3,minmax(0,1fr)); }
+.modes { grid-template-columns: repeat(4,minmax(0,1fr)); }
+.daily, .mode { padding: 16px 20px; min-height: 192px; border-radius: 16px; }
+.daily { grid-column: span 2; display: flex; align-items: center; gap: 20px; color: #fdf9f1; background: #254235; }
+.dailyBoard { display: block; width: min(30%, 144px); flex: none; border-radius: 8px; overflow: hidden; }
+.daily > div { display: flex; flex: 1; flex-direction: column; gap: 4px; }
+.date, .category { display: flex; align-items: center; gap: 12px; min-height: 44px; font: 500 15px/24px var(--font-display); }
+.date span:last-child { margin-left: auto; width: 44px; }
+.daily h1 { font-size: 29px; font-weight: 700; line-height: 44px; letter-spacing: -.9px; }
+.daily p, .mode p { font-size: 15px; line-height: 24px; letter-spacing: -.22px; }
+.category { gap: 10px; min-height: 36px; font-size: 14px; line-height: 22px; }
+.category b { font-size: 16px; }
+.mode { display: flex; flex-direction: column; justify-content: space-between; gap: 8px; background: var(--color-chess-surface); box-shadow: inset 0 0 0 1px var(--color-chess-border); }
+.mode:last-child { background: var(--color-chess-elevated); box-shadow: none; }
+.mode > span { display: flex; align-items: center; min-height: 44px; justify-content: space-between; padding-right: 12px; }
+.mode > div { display: flex; flex-direction: column; justify-content: center; gap: 4px; min-height: 76px; }
+.mode h2 { font-weight: 700; font-size: 24px; line-height: 36px; letter-spacing: -.6px; }
+.mode p { color: var(--color-chess-muted); }
+.mode:hover, .mode:last-child:hover { box-shadow: inset 0 0 0 1.5px var(--color-chess-accent); }
+.daily:hover .date span:last-child { box-shadow: inset 0 0 0 2px #f8dcd7; }
+.heading, .heading > div, .theme h3, .theme a, .trainingCard, .notice a, .toolbar, .history li > * { display: flex; align-items: center; }
+.heading { justify-content: space-between; gap: 10px; min-height: 50px; }
+.heading h1, .heading h2 { font-size: 22px; font-weight: 700; line-height: 34px; letter-spacing: -.7px; }
+.levels { gap: 8px; }
+.levels button { padding: 0 12px; height: 44px; color: var(--color-chess-muted); font-size: 14px; }
+.levels button[aria-pressed="true"] { color: var(--color-chess-accent); font-weight: 700; box-shadow: inset 0 -2px; }
+.theme h3 { gap: 10px; padding: 0 16px; min-height: 56px; background: var(--color-chess-elevated); color: var(--color-chess-accent); font-size: 17px; font-weight: 700; letter-spacing: -.35px; border-radius: 12px; }
+.theme a { justify-content: space-between; min-height: 48px; padding: 0 24px 0 16px; border-bottom: 1px solid var(--color-chess-border); letter-spacing: -.3px; }
+.theme a:hover, .trainingCard:hover { color: var(--color-chess-accent); background: var(--color-chess-elevated); }
+.training { min-height: 52px; border-bottom: 1px solid var(--color-chess-muted); margin-bottom: 10px; }
+.training > div { gap: 15px; font-weight: 500; font-size: 15px; }
+.training > div > span { color: var(--color-chess-muted); font-size: 14px; }
+.fen { color: var(--color-chess-accent); font: 700 14px/36px var(--font-display); }
+.trainingCard { gap: 16px; padding: 12px 24px 12px 16px; border-radius: 12px; }
+.trainingCard > div:nth-child(2) { flex: 1; }
+.trainingCard span, .trainingCard p { color: var(--color-chess-muted); font-size: 14px; line-height: 22px; }
+.trainingCard span { color: var(--color-chess-accent); }
+.trainingCard h3 { margin: 2px 0; font-size: 20px; font-weight: 700; letter-spacing: -.45px; line-height: 30px; }
+.thumb { display: grid; place-items: center; width: 88px; flex: none; aspect-ratio: 1; background: var(--color-chess-elevated); }
+.notice, .tools { max-width: 700px; margin: 40px auto; }
+.notice { min-height: 220px; display: grid; justify-items: center; align-content: center; text-align: center; gap: 20px; }
+.notice a { gap: 6px; }
+.tools .heading { border-bottom: 1px solid var(--color-chess-muted); margin-bottom: 20px; }
+.form { display: grid; gap: 20px; }
+.form label { display: grid; gap: 8px; font-weight: 700; }
+.form textarea { resize: vertical; width: 100%; border-radius: 8px; border: 1px solid var(--color-chess-border); font: 500 16px/1.45 var(--font-display); background: var(--color-chess-surface); padding: 14px 16px; }
+.form button { justify-self: start; }
+.toolbar, .history li > * { gap: 16px; justify-content: space-between; }
+.toolbar { margin: 14px 0; color: var(--color-chess-accent); font-weight: 600; }
+.toolbar button { min-height: 44px; }
+.toolbar button:disabled { opacity: .5; }
+.history li { border-bottom: 1px solid var(--color-chess-border); }
+.history li > * { padding: 12px 0; }
+.history a:hover { background: var(--color-chess-elevated); }
+.history li > * > span { width: 68px; }
+.history time { display: block; color: var(--color-chess-muted); font-size: 14px; }
+.history b { color: var(--color-chess-accent); margin-left: auto; }
+.history [data-result="solved"] { color: var(--color-chess-analysis); }
+.credits { margin-top: 40px; padding-top: 12px; border-top: 1px solid var(--color-chess-border); color: var(--color-chess-muted); font-size: 13px; line-height: 22px; }
+.credits a, .fen:hover { text-decoration: underline; text-underline-offset: 2px; }
+@media (max-width: 1100px) {
+  .modes, .columns { gap: 16px; }
+  .daily, .mode, .trainingCard { padding: 12px; gap: 12px; }
+  .date { gap: 8px; }
+  .daily h1 { font-size: 24px; line-height: 36px; }
+  .category { gap: 6px; }
+  .thumb { width: 70px; }
+}
+@media (max-width: 890px) {
+  .modes { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .daily { justify-content: center; gap: 24px; }
+  .daily > div { max-width: 430px; }
+  .mode { min-height: 150px; }
+  .trainingCard { flex-wrap: wrap; align-content: start; }
+  .trainingCard > div:nth-child(2) { min-width: 100%; order: 1; }
+  .trainingCard > img { margin-left: auto; }
+}
+@media (max-width: 670px) {
+  .home { padding-top: 16px; }
+  .heading { flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+  .heading h2 { font-size: 20px; }
+  .levels { gap: 2px; }
+  .levels button { padding-inline: 8px; font-size: 13px; }
+  .daily { gap: 14px; min-height: 166px; }
+  .date { font-size: 14px; gap: 6px; }
+  .category { font-size: 12px; line-height: 18px; min-height: 26px; }
+  .daily h1, .mode h2 { font-size: 21px; line-height: 30px; }
+  .daily p, .mode p { font-size: 13px; line-height: 20px; }
+  .mode { min-height: 132px; }
+  .mode > span { padding: 0; }
+  .mode > div { min-height: 60px; }
+  .columns { grid-template-columns: 1fr; gap: 12px; }
+  .theme h3 { min-height: 46px; }
+  .training > div { gap: 10px; font-size: 14px; }
+  .trainingCard { flex-wrap: nowrap; padding-block: 4px; }
+  .trainingCard > div:nth-child(2) { min-width: auto; order: 0; }
+  .trainingCard h3 { font-size: 18px; line-height: 24px; }
+}
+@media (max-width: 435px) {
+  .date > img:first-child { display: none; }
+  .date span:last-child { min-width: 36px; width: 36px; height: 36px; }
+  .dailyBoard { width: 27%; }
+  .modes { gap: 10px; }
+  .levels { margin-left: auto; }
+  .levels button { padding-inline: 6px; }
+  .history li > * { gap: 10px; font-size: 14px; }
+  .history time { font-size: 12px; }
+}

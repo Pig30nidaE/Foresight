@@ -1,0 +1,29 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { updateMyProfile, uploadProfileImage } from "./api";
+import { profileToken } from "./controls";
+import type { MeProfile } from "./types";
+
+type ProfilePatch = Partial<Pick<MeProfile,
+  "display_name" | "country_code" | "avatar_url" | "profile_public" | "collection_public" |
+  "customization" | "chesscom_username" | "lichess_username"
+>> & { use_site_default_avatar?: boolean; restore_oauth_avatar?: boolean };
+
+export function useProfileUpdate() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (patch: ProfilePatch | File) => {
+      const token = await profileToken();
+      const body = patch instanceof File ? { avatar_url: (await uploadProfileImage(token, patch)).url } : patch;
+      return updateMyProfile(token, body);
+    },
+    onSuccess: (profile, input) => {
+      client.setQueriesData<MeProfile>({ queryKey: ["my-profile"] }, (old) => old?.id === profile.id ? profile : old);
+      void client.invalidateQueries({ queryKey: ["my-profile"] });
+      if ("chesscom_username" in input || "lichess_username" in input) {
+        void client.invalidateQueries({ queryKey: ["analysis-report", profile.id] });
+        void client.invalidateQueries({ queryKey: ["lab-drills"] });
+      }
+      if ("display_name" in input) void client.invalidateQueries({ queryKey: ["community", "account"] });
+    },
+  });
+}
