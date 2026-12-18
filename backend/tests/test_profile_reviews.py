@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from httpx import ASGITransport, AsyncClient
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api.deps import get_current_user, get_token_payload, upsert_user_from_claims
@@ -28,7 +28,7 @@ from app.db.models.forum import (
 )
 from app.db.session import get_async_session
 from app.features.community.services import forum_read_service, saved_articles
-from app.features.profile.services import review_service
+from app.features.profile.services import profile_service, review_service
 from app.features.profile.services.review_metrics import analysis_report, review_metrics
 from app.features.profile.services.review_proof import sign_review_game, verify_review_game
 from app.models.forum_schemas import ProfileUpdateRequest
@@ -259,6 +259,49 @@ async def test_history_search_treats_game_id_wildcards_as_text(client):
     for char in ("%", "_"):
         result = (await http.get("/me/analyzed-games", params={"q": f"qa {char}"})).json()
         assert [game["game_id"] for game in result["items"]] == [f"id{char}1"]
+
+
+@pytest.mark.anyio
+async def test_locked_expired_review_does_not_block_another_account(client):
+    http, sessions = client
+    async with sessions.begin() as db:
+        first, second = (await db.scalars(select(User).order_by(User.public_id))).all()
+        expired = SavedAnalyzedGame(
+            user_id=second.id, game_id="expired", label="Old", depth=12,
+            expires_at=datetime.now(timezone.utc) - timedelta(days=1),
+        )
+        db.add(expired)
+
+    async with sessions.begin() as lock, sessions() as reader:
+        await lock.execute(select(SavedAnalyzedGame.id).where(SavedAnalyzedGame.id == expired.id).with_for_update())
+        await reader.execute(text("SET LOCAL lock_timeout = '500ms'"))
+        result = await profile_service.get_my_analyzed_games_handler(
+            db=reader, me=first, page=1, page_size=10, q=None, depth=None,
+        )
+        assert result.total == 0
+        http.headers["x-account"] = "second"
+        assert (await http.get(f"/me/analyzed-games/{expired.id}")).status_code == 404
+
+    assert (await http.get("/me/analyzed-games")).json() == {"total": 0, "items": []}
+    async with sessions() as db:
+        assert await db.get(SavedAnalyzedGame, expired.id) is None
+
+
+@pytest.mark.anyio
+async def test_resaving_expired_game_cannot_restore_old_review(client):
+    http, sessions = client
+    http.headers["x-account"] = "first"
+    async with sessions.begin() as db:
+        owner = await db.scalar(select(User.id).where(User.public_id == "first"))
+        old = SavedAnalyzedGame(
+            user_id=owner, game_id="same", label="Old", depth=12, pgn=PGN, summary={"opponent": "Bob"},
+            expires_at=datetime.now(timezone.utc) - timedelta(days=1),
+        )
+        db.add(old)
+    saved = await http.post("/me/analyzed-games", json={"game_id": "same", "label": "New", "depth": 12})
+    assert saved.json()["label"] == "New" and not saved.json()["has_pgn"]
+    assert saved.json()["id"] != str(old.id)
+    assert (await http.get(f"/me/analyzed-games/{old.id}")).status_code == 404
 
 
 @pytest.mark.anyio

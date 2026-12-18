@@ -19,8 +19,17 @@ from app.models.schemas import Platform
 HISTORY_RETENTION = timedelta(days=365)
 
 
-async def purge_expired_games(db: AsyncSession) -> int:
-    result = await db.execute(delete(SavedAnalyzedGame).where(SavedAnalyzedGame.expires_at <= datetime.now(timezone.utc)))
+async def purge_expired_games(db: AsyncSession, *, owner: UUID | None = None) -> int:
+    game = SavedAnalyzedGame
+    expired = game.expires_at <= datetime.now(timezone.utc)
+    if owner is not None:
+        # Writes hold this user's row lock and must reclaim an expired unique key.
+        condition = expired & (game.user_id == owner)
+    else:
+        # Opportunistic cleanup must not block an unrelated reader on a busy row.
+        candidates = select(game.id).where(expired).with_for_update(skip_locked=True)
+        condition = game.id.in_(candidates)
+    result = await db.execute(delete(game).where(condition).execution_options(synchronize_session=False))
     return int(result.rowcount or 0)
 
 
@@ -48,7 +57,7 @@ async def persist_review(
         label = f"{source.white} vs {source.black}"
         if source.played_at:
             label = f"{source.played_at.date()} · {label}"
-        await purge_expired_games(db)
+        await purge_expired_games(db, owner=user_id)
         data = {
             "label": label, "dashboard_href": f"/dashboard?{dashboard}", "played_at": source.played_at,
             "analyzed_at": now, "expires_at": now + HISTORY_RETENTION,

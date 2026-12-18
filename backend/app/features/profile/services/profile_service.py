@@ -405,7 +405,7 @@ async def save_analyzed_game_handler(
     # Serialize the compatibility read/update with engine-backed review writes.
     # Otherwise a bookmark can overwrite review metadata after the review upsert.
     await db.execute(select(User.id).where(User.id == me.id).with_for_update())
-    await review_service.purge_expired_games(db)
+    await review_service.purge_expired_games(db, owner=me.id)
 
     existing = (
         (
@@ -466,8 +466,7 @@ async def get_my_analyzed_games_handler(
     q: str | None,
     depth: int | None,
 ) -> SavedAnalyzedGameListResponse:
-    purged = await review_service.purge_expired_games(db)
-    if purged > 0:
+    if page == 1 and await review_service.purge_expired_games(db):
         await db.commit()
 
     now = datetime.now(timezone.utc)
