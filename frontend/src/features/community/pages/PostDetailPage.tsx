@@ -12,6 +12,7 @@ import ShareDialog from "@/features/user-profile/ShareDialog";
 import { bookmarkArticle, createForumReport, deleteForumPost, deleteSavedArticle, getForumPostDetail, likeForumPost, unlikeForumPost, type CreateForumReportPayload } from "../api";
 import { label, shortDate } from "../lib/forumPaper";
 import { useCommunityAccount } from "../lib/useCommunityAccount";
+import { refreshPublishedPosts } from "../lib/refreshPublishedPosts";
 import { AuthorNameLink, isForumAdminAuthor } from "../components/AuthorName";
 import { ReportModal } from "../components/ReportModal";
 import { PaperBadge } from "../components/ForumIndexEntry";
@@ -71,7 +72,10 @@ export default function PostDetailPage() {
     setBusy(true); setError("");
     try {
       await action(await account.requireToken());
-      if (deleted) router.replace(base); else await refresh();
+      if (deleted) {
+        refreshPublishedPosts(client, board, true);
+        router.replace(base);
+      } else await refresh();
     } catch (err) { setError(apiErrorDetail(err)); }
     finally { setBusy(false); }
   }

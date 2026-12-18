@@ -15,6 +15,7 @@ import { articleKinds, FORUM_BODY_LIMIT, FORUM_TITLE_LIMIT, label, topics } from
 import { emptyPaper, moveLabel, positionLine, variationLine, type Attachment, type Manuscript } from "../lib/manuscript";
 import { paragraph, readBlocks, writeBlocks } from "../lib/paperBlocks";
 import { useCommunityAccount } from "../lib/useCommunityAccount";
+import { refreshPublishedPosts } from "../lib/refreshPublishedPosts";
 import ArticleSpread from "./ArticleSpread";
 import AttachmentEditor from "./AttachmentEditor";
 import BoardComposer from "./BoardComposer";
@@ -129,8 +130,7 @@ export default function PostComposer({ board, initial, draftId, shared, onClose 
         const created = board ? await createBoardPost(token, { ...payload, kind }) : await createForumPost(token, { ...payload, draft_id: savedId });
         router.replace(forumPostHref({ ...created, board_category: board ? kind : null }));
       }
-      void client.invalidateQueries({ queryKey: ["community", board ? "board" : "forum"] });
-      void client.invalidateQueries({ queryKey: ["community", "saved"] });
+      refreshPublishedPosts(client, board);
     } catch (err) {
       setError(apiErrorDetail(err));
     } finally {
