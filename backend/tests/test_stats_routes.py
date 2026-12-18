@@ -167,3 +167,49 @@ async def test_opening_tree_bounds_links_but_counts_every_matching_game(app, mon
     assert first["top_games"] == parent["top_games"]
     assert second["top_games"][0]["url"].endswith("/24")
     assert (other["games"], other["losses"]) == (1, 1)
+
+
+@pytest.mark.anyio
+async def test_time_pressure_respects_increment_elapsed_time_and_missing_clocks(app, monkeypatch):
+    game = sample_game(0)
+    game.pgn = (
+        '[TimeControl "180+2"]\n\n'
+        '1. e4 {[%clk 0:00:30]} (1. d4 {[%clk 0:00:01]}) e5 {[%clk 0:00:03]} '
+        '2. Nf3 {[%clk 0:00:31]} Nc6 3. Bb5 a6 4. Ba4 {[%clk 0:00:12]} Nf6 '
+        '5. O-O {[%clk 0:00:10]} {[%emt 0:00:02.5]} *'
+    )
+    game.move_analysis = [{}, {}, {}, {}, {}, {}, {"judgment": {"name": "Mistake"}}, {},
+                          {"judgment": {"name": "Blunder"}}]
+
+    async def games(*args, **kwargs):
+        return [game, sample_game(1)]
+
+    monkeypatch.setattr(stats_route, "load_games", games)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        data = (await client.get("/api/v1/stats/time-pressure/lichess/any_hogs")).json()
+    assert (data["total_games"], data["games_with_clock"]) == (2, 1)
+    mine = data["overall"]["mine"]
+    assert (mine["total_moves"], mine["pressure_moves"], mine["avg_time_spent"]) == (4, 2, 1.75)
+    assert mine["under_pressure_quality"]["blunder_under_pressure_ratio"] == 0.5
+    assert [row["avg_time_spent"] for row in data["per_move"]] == [None, 1, None, 2.5]
+
+
+@pytest.mark.anyio
+async def test_time_pressure_omits_unattributed_clocks_and_limits_chart_not_overall(app, monkeypatch):
+    game = sample_game(0, black=True)
+    game.pgn = ('[SetUp "1"]\n[FEN "4k3/8/8/8/8/8/8/4K3 b - - 0 40"]\n\n'
+                '40... Kd7 {[%clk 0:00:30]} 41. Kd2 Ke6 {[%clk 0:00:11]} *')
+
+    async def games(*args, **kwargs):
+        return [game]
+
+    monkeypatch.setattr(stats_route, "load_games", games)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        path = "/api/v1/stats/time-pressure/lichess/"
+        data = (await client.get(path + "Any_Hogs")).json()
+        for name in ("opponent", "absent"):
+            empty = (await client.get(path + name)).json()
+            assert empty["games_with_clock"] == 0 and empty["overall"] == {}
+    assert data["overall"]["mine"]["pressure_ratio"] == 0.5
+    assert data["by_phase"][0]["phase"] == "endgame"
+    assert data["per_move"] == [{"move_number": 40, "games": 1, "pressure_pct": 0, "avg_time_spent": None}]

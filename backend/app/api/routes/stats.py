@@ -11,7 +11,6 @@ from typing import Optional
 from app.models.schemas import Platform
 from app.api.routes.games import load_games
 from app.features.dashboard.services.analysis import AnalysisService
-from app.shared.services.pgn_parser import parse_games_bulk
 from app.features.dashboard.services.tactical_analysis import TacticalAnalysisService
 from app.features.dashboard.services.tactical_jobs import TacticalJob, tactical_job_store
 
@@ -174,9 +173,7 @@ async def get_time_pressure(
     try:
         games = await load_games(platform, username, time_class, max_games, since_ms, until_ms)
 
-        # Note: games는 이미 get_recent_games() 에서 time_class로 필터됨
-        parsed = parse_games_bulk(games, pressure_threshold=pressure_threshold)
-        return analysis_svc.get_time_pressure_stats(parsed, username)
+        return await asyncio.to_thread(analysis_svc.get_time_pressure_stats, games, username, pressure_threshold)
     except HTTPException:
         raise
     except Exception as exc:

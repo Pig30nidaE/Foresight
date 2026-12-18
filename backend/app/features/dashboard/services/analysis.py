@@ -2,15 +2,39 @@
 게임 데이터 분석 서비스 — 순수 Python 통계 처리
 """
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from heapq import nlargest
 from io import StringIO
-from typing import List, Optional
 
 import chess.pgn
 
 from app.models.schemas import GameSummary, OpeningStats, PerformanceSummary, Platform
 from app.shared.services import opening_db
-from app.shared.services.pgn_parser import ParsedGame
+from app.shared.services.pgn_parser import ClockMove, clock_moves
+
+
+@dataclass(slots=True)
+class _ClockTotals:
+    moves: int = 0
+    pressure: int = 0
+    spent: float = 0
+    timed: int = 0
+
+    def add(self, move: ClockMove) -> None:
+        self.moves += 1
+        self.pressure += move.pressure
+        if move.time_spent is not None:
+            self.spent += move.time_spent
+            self.timed += 1
+
+    def average(self) -> float | None:
+        return round(self.spent / self.timed, 2) if self.timed else None
+
+    def summary(self, count_key: str) -> dict:
+        return {
+            count_key: self.moves, "pressure_moves": self.pressure,
+            "pressure_ratio": round(self.pressure / self.moves, 4), "avg_time_spent": self.average(),
+        }
 
 
 class _BothMovesFound(Exception):
@@ -233,156 +257,53 @@ class AnalysisService:
             ],
         }
 
-    # ── Step 5: PGN 기반 시간 압박 분석 ─────────────────────────
+    def get_time_pressure_stats(self, games: list[GameSummary], username: str, threshold: float) -> dict:
+        """Count only clocks attributable to the requested player, one game at a time."""
+        player = username.lower()
+        total = clocked = 0
+        overall = _ClockTotals()
+        phases = defaultdict(_ClockTotals)
+        numbers = defaultdict(_ClockTotals)
+        judgments = Counter()
 
-    def get_time_pressure_stats(
-        self,
-        parsed_games: List[ParsedGame],
-        username: str,
-    ) -> dict:
-        """
-        MVP 섹션 3-A: 시간 압박 분석
-        기물 기반 페이즈 × 시간 압박 여부 교차 집계.
-        Lichess move_analysis가 있으면 압박 상황에서의 엔진 판정(Blunder 등)을 함께 집계.
-        """
-        uname = username.lower()
-
-        total = len(parsed_games)
-        clocked = [g for g in parsed_games
-                   if any(m.clock_after is not None for m in g.moves)]
-
-        if not clocked:
-            return {
-                "total_games": total,
-                "games_with_clock": 0,
-                "overall": {},
-                "by_phase": [],
-                "per_move": [],
-            }
-
-        def _my_color(g: ParsedGame) -> Optional[str]:
-            if g.white.lower() == uname:
-                return "white"
-            if g.black.lower() == uname:
-                return "black"
-            return None
-
-        # 수 레코드 평탄화
-        data: list[dict] = []
-        for g in clocked:
-            my_color = _my_color(g)
-            for m in g.moves:
-                if m.clock_after is None:
-                    continue
-                is_mine = (my_color == m.color) if my_color else True
-                data.append({
-                    "game_id": g.game_id,
-                    "color": m.color,
-                    "is_mine": is_mine,
-                    "move_number": m.move_number,
-                    "phase": m.phase,
-                    "clock_after": m.clock_after,
-                    "time_spent": m.time_spent,
-                    "is_pressure": m.is_time_pressure,
-                    "judgment": m.judgment,
-                })
-
-        if not data:
-            return {"total_games": total, "games_with_clock": 0,
-                    "overall": {}, "by_phase": [], "per_move": []}
-
-        my_data = [r for r in data if r["is_mine"]] if uname else data
-
-        # ── Overall ──────────────────────────────────────────────
-        def _summarise(sub: list[dict]) -> dict:
-            if not sub:
-                return {}
-            n = len(sub)
-            p = sum(1 for r in sub if r["is_pressure"])
-            times = [r["time_spent"] for r in sub if r["time_spent"] is not None]
-            out = {
-                "total_moves": int(n),
-                "pressure_moves": int(p),
-                "pressure_ratio": round(p / n, 4) if n else 0.0,
-                "avg_time_spent": round(sum(times) / len(times), 2) if times else None,
-            }
-            q = _under_pressure_quality(sub)
-            if q is not None:
-                out["under_pressure_quality"] = q
-            return out
-
-        def _under_pressure_quality(sub: list[dict]) -> Optional[dict]:
-            """시간 압박인 수 중 Lichess 엔진 판정이 붙은 수만 집계."""
-            pressure = [r for r in sub if r["is_pressure"]]
-            if not pressure:
-                return None
-            judged = [r for r in pressure if r.get("judgment")]
-            if not judged:
-                return None
-
-            def _cnt(name: str) -> int:
-                return sum(1 for r in judged if r.get("judgment") == name)
-
-            bl = _cnt("Blunder")
-            mi = _cnt("Mistake")
-            ia = _cnt("Inaccuracy")
-            nj = len(judged)
-            severe = bl + mi
-            return {
-                "pressure_moves": int(len(pressure)),
-                "judged_moves": int(nj),
-                "blunders": int(bl),
-                "mistakes": int(mi),
-                "inaccuracies": int(ia),
-                "severe_under_pressure_ratio": round(severe / nj, 4) if nj else 0.0,
-                "blunder_under_pressure_ratio": round(bl / nj, 4) if nj else 0.0,
-            }
-
-        overall: dict = {}
-        if uname:
-            overall["mine"] = _summarise(my_data)
-        else:
-            overall["white"] = _summarise([r for r in data if r["color"] == "white"])
-            overall["black"] = _summarise([r for r in data if r["color"] == "black"])
-
-        # ── By Phase ─────────────────────────────────────────────
-        by_phase = []
-        for phase in ["opening", "middlegame", "endgame"]:
-            sub = [r for r in (my_data if uname else data) if r["phase"] == phase]
-            if not sub:
+        for game in games:
+            moves = clock_moves(game, player, threshold)
+            if moves is None:
                 continue
-            n = len(sub)
-            p = sum(1 for r in sub if r["is_pressure"])
-            times = [r["time_spent"] for r in sub if r["time_spent"] is not None]
-            by_phase.append({
-                "phase": phase,
-                "moves": int(n),
-                "pressure_moves": int(p),
-                "pressure_ratio": round(p / n, 4) if n else 0.0,
-                "avg_time_spent": round(sum(times) / len(times), 2) if times else None,
-            })
-
-        # ── Per Move (수 번호 1~40, 이후 생략) ────────────────────
-        per_move: list[dict] = []
-        base = my_data if uname else data
-        for mn in range(1, 41):
-            sub = [r for r in base if r["move_number"] == mn]
-            if not sub:
+            total += 1
+            if not moves:
                 continue
-            n = len(sub)
-            p = sum(1 for r in sub if r["is_pressure"])
-            times = [r["time_spent"] for r in sub if r["time_spent"] is not None]
-            per_move.append({
-                "move_number": mn,
-                "games": int(n),
-                "pressure_pct": round(p / n * 100, 1) if n else 0.0,
-                "avg_time_spent": round(sum(times) / len(times), 2) if times else None,
-            })
+            clocked += 1
+            for move in moves:
+                overall.add(move)
+                phases[move.phase].add(move)
+                if move.number <= 40:
+                    numbers[move.number].add(move)
+                if move.pressure and move.judgment:
+                    judgments[move.judgment] += 1
 
+        mine = overall.summary("total_moves") if clocked else {}
+        if judgments:
+            judged = judgments.total()
+            blunders = judgments["Blunder"]
+            mistakes = judgments["Mistake"]
+            mine["under_pressure_quality"] = {
+                "pressure_moves": overall.pressure, "judged_moves": judged,
+                "blunders": blunders, "mistakes": mistakes, "inaccuracies": judgments["Inaccuracy"],
+                "severe_under_pressure_ratio": round((blunders + mistakes) / judged, 4),
+                "blunder_under_pressure_ratio": round(blunders / judged, 4),
+            }
         return {
             "total_games": total,
-            "games_with_clock": len(clocked),
-            "overall": overall,
-            "by_phase": by_phase,
-            "per_move": per_move,
+            "games_with_clock": clocked,
+            "overall": {"mine": mine} if clocked else {},
+            "by_phase": [
+                {"phase": name, **phases[name].summary("moves")}
+                for name in ("opening", "middlegame", "endgame") if name in phases
+            ],
+            "per_move": [
+                {"move_number": number, "games": group.moves,
+                 "pressure_pct": round(group.pressure / group.moves * 100, 1), "avg_time_spent": group.average()}
+                for number, group in sorted(numbers.items())
+            ],
         }

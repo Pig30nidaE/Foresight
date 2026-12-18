@@ -15,7 +15,6 @@ from app.core.config import settings
 from app.features.profile.services.review_proof import verify_review_game
 from app.models.schemas import Platform
 from app.shared.services.lichess import LichessRateLimitedError
-from app.shared.services.pgn_parser import parse_pgn
 from app.shared.services.platform_client import GameHistoryCache, ProviderRequests
 
 
@@ -350,7 +349,15 @@ async def test_analysis_keeps_all_speeds_and_last_twenty_results_in_order(record
     assert [row["win"] for row in trend[:3]] == [0, 1, 0]
 
 
-def test_mixed_fractional_and_whole_seconds_in_provider_clocks():
-    parsed = parse_pgn('1. e4 {[%clk 0:01:00]} e5 {[%clk 0:00:30]} 2. Nf3 {[%clk 0:00:29.82]} *', pressure_threshold=30)
-    assert parsed and parsed.white_time_pressure_moves == 1 and parsed.black_time_pressure_moves == 0
-    assert parsed.avg_time_spent_white == 30.18
+@pytest.mark.anyio
+async def test_mixed_fractional_and_whole_seconds_in_provider_clocks(records):
+    row = {
+        "id": "clocks", "speed": "blitz",
+        "players": {"white": {"user": {"name": "Abe"}}, "black": {"user": {"name": "Bea"}}},
+        "pgn": "1. e4 {[%clk 0:01:00]} e5 {[%clk 0:00:30]} 2. Nf3 {[%clk 0:00:29.82]} *",
+    }
+    async with records(lambda _: Response(200, text=json.dumps(row))) as client:
+        white = (await client.get("/stats/time-pressure/lichess/abe")).json()["overall"]["mine"]
+        black = (await client.get("/stats/time-pressure/lichess/bea")).json()["overall"]["mine"]
+    assert white["pressure_moves"] == 1 and black["pressure_moves"] == 0
+    assert white["avg_time_spent"] == 30.18
