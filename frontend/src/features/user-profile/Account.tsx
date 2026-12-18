@@ -54,6 +54,18 @@ function BasicInfo({ profile }: { profile: MeProfile }) {
   const country = editedCountry === undefined ? profile.country_code : editedCountry;
   const isPublic = editedPublic ?? profile.profile_public;
   const shareCards = editedCards ?? profile.collection_public;
+  // The settings tab is a separate, lazily loaded view. When disconnected,
+  // discard the edits locally rather than navigating to a browser error page.
+  function cancelOffline(event: { preventDefault(): void }) {
+    if (navigator.onLine) return;
+    event.preventDefault();
+    if (save.isPending) return;
+    setName(undefined);
+    setCountry(undefined);
+    setPublic(undefined);
+    setShareCards(undefined);
+    save.reset();
+  }
   const nextChange = profile.display_name_change_available_at;
   const [locked, setLocked] = useState(() => !!nextChange && Date.parse(nextChange) > Date.now());
   const save = useProfileUpdate();
@@ -74,7 +86,7 @@ function BasicInfo({ profile }: { profile: MeProfile }) {
     <section>
       <header className={ui.heading}>
         <h2>{ko ? "기본 정보" : "Basic information"}</h2>
-        <Link aria-label={ko ? "닫기" : "Close"} className={ui.icon} href={settingsUrl}><X size={20} /></Link>
+        <Link aria-label={ko ? "닫기" : "Close"} className={ui.icon} href={settingsUrl} onNavigate={cancelOffline}><X size={20} /></Link>
       </header>
       <button type="button" className="my-5 flex items-center gap-5 text-sm font-medium text-chess-accent" disabled={save.isPending} onClick={() => setDialog("photo")} aria-haspopup="dialog">
         <ProfilePhoto url={profile.avatar_url} size={92} />
@@ -92,7 +104,8 @@ function BasicInfo({ profile }: { profile: MeProfile }) {
             && { collection_public: isPublic && shareCards }),
         };
         if (Object.keys(patch).length) save.mutate(patch, { onSuccess: () => router.push(settingsUrl) });
-        else router.push(settingsUrl);
+        else if (navigator.onLine) router.push(settingsUrl);
+        else cancelOffline(e);
       }}>
         <label>
           {t("mypage.label.nickname")}
@@ -112,7 +125,7 @@ function BasicInfo({ profile }: { profile: MeProfile }) {
         <ErrorMessage error={save.error} fallback={t("mypage.error.profileSave")} />
         <div className="flex gap-3">
           <button className={`${ui.primary} min-h-12 flex-1`} type="submit" disabled={save.isPending || (!locked && name.trim().length < 2)}>{save.isPending ? t("mypage.saving") : t("mypage.save")}</button>
-          <Link className={`${ui.secondary} w-28`} href={settingsUrl}>{t("settings.cancel")}</Link>
+          <Link className={`${ui.secondary} w-28`} href={settingsUrl} onNavigate={cancelOffline}>{t("settings.cancel")}</Link>
         </div>
       </form>
       {dialog === "photo" && <PhotoDialog avatar={profile.avatar_url} onClose={() => setDialog(null)} />}
