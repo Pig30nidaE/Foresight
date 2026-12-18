@@ -77,6 +77,11 @@ class GameSummary(BaseModel):
     # 추가 필드 (전적 UI용)
     rating_white: Optional[int] = None
     rating_black: Optional[int] = None
+    rated: Optional[bool] = None
+    final_fen: Optional[str] = None
+    rating_change: Optional[int] = None  # queried player's change, not difference from opponent
+    accuracy: Optional[float] = None
+    review_proof: Optional[str] = None
     cp_evals: Optional[List[Optional[float]]] = None  # 수별 centipawn eval
     # Lichess /api/games/user … evals=true 일 때 NDJSON의 analysis 배열 (수별 엔진 판정 등)
     move_analysis: Optional[List[Any]] = None

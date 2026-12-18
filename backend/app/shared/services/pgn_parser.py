@@ -25,8 +25,8 @@ import chess.pgn
 import io
 
 # ── 정규식 ─────────────────────────────────────────────────
-_RE_CLK = re.compile(r"\[%clk\s+(\d+):(\d{2}):(\d{2})\]")
-_RE_EMT = re.compile(r"\[%emt\s+(\d+):(\d{2}):(\d{2})\]")  # elapsed move time
+_RE_CLK = re.compile(r"\[%clk\s+(\d+):(\d{2}):(\d{2}(?:\.\d+)?)\]")
+_RE_EMT = re.compile(r"\[%emt\s+(\d+):(\d{2}):(\d{2}(?:\.\d+)?)\]")  # elapsed move time
 _RE_TIMECONTROL_BASE = re.compile(r"^(\d+)(?:\+\d+)?$")
 
 _TIME_CLASS_PRESSURE_DEFAULTS = {

@@ -9,8 +9,7 @@ import time
 from fastapi import APIRouter, HTTPException, Query
 from typing import Optional
 from app.models.schemas import Platform
-from app.shared.services.chessdotcom import ChessDotComService
-from app.shared.services.lichess import LichessService
+from app.api.routes.games import load_games
 from app.features.dashboard.services.analysis import AnalysisService
 from app.shared.services.pgn_parser import parse_games_bulk
 from app.features.dashboard.services.tactical_analysis import TacticalAnalysisService
@@ -19,8 +18,6 @@ from app.features.dashboard.services.tactical_jobs import tactical_job_store
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-chessdotcom_svc = ChessDotComService()
-lichess_svc = LichessService()
 analysis_svc = AnalysisService()
 tactical_svc = TacticalAnalysisService()
 TACTICAL_REQUEST_VERSION = "v2026-03-14-1"
@@ -105,12 +102,7 @@ async def get_first_move_stats(
     """
     try:
         logger.info(f"[First Moves] {platform}:{username} (timeClass={time_class})")
-        if platform == Platform.chessdotcom:
-            since_ts = since_ms // 1000 if since_ms else None
-            until_ts = until_ms // 1000 if until_ms else None
-            games = await chessdotcom_svc.get_recent_games(username, max_games, since_ts=since_ts, until_ts=until_ts, time_class=time_class)
-        else:
-            games = await lichess_svc.get_recent_games(username, max_games, time_class, since_ms=since_ms, until_ms=until_ms)
+        games = await load_games(platform, username, time_class, max_games, since_ms, until_ms)
 
         logger.info(f"  → API returned {len(games)} games")
         
@@ -134,6 +126,8 @@ async def get_first_move_stats(
         result = analysis_svc.get_first_move_stats(rows, username.lower())
         logger.info(f"  → Result: white={len(result['white'])}, black={len(result['black'])}, total_games={result.get('total_games', 'N/A')}")
         return result
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"  → ERROR: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
@@ -155,12 +149,7 @@ async def get_opening_tree(
     - side='white' 또는 'black' 으로 색 필터 가능
     """
     try:
-        if platform == Platform.chessdotcom:
-            since_ts = since_ms // 1000 if since_ms else None
-            until_ts = until_ms // 1000 if until_ms else None
-            games = await chessdotcom_svc.get_recent_games(username, max_games, since_ts=since_ts, until_ts=until_ts, time_class=time_class)
-        else:
-            games = await lichess_svc.get_recent_games(username, max_games, time_class, since_ms=since_ms, until_ms=until_ms)
+        games = await load_games(platform, username, time_class, max_games, since_ms, until_ms)
 
         # Note: games는 이미 get_recent_games() 에서 time_class로 필터됨
         rows = analysis_svc.build_dataframe(games)
@@ -179,6 +168,8 @@ async def get_opening_tree(
                 ]
 
         return analysis_svc.get_opening_tree(rows, depth)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -197,16 +188,13 @@ async def get_best_worst_openings(
     MVP 섹션 2-B: 오프닝 퍼포먼스 요약 (베스트 / 워스트)
     """
     try:
-        if platform == Platform.chessdotcom:
-            since_ts = since_ms // 1000 if since_ms else None
-            until_ts = until_ms // 1000 if until_ms else None
-            games = await chessdotcom_svc.get_recent_games(username, max_games, since_ts=since_ts, until_ts=until_ts, time_class=time_class)
-        else:
-            games = await lichess_svc.get_recent_games(username, max_games, time_class, since_ms=since_ms, until_ms=until_ms)
+        games = await load_games(platform, username, time_class, max_games, since_ms, until_ms)
 
         # Note: games는 이미 get_recent_games() 에서 time_class로 필터됨
         df = analysis_svc.build_dataframe(games)
         return analysis_svc.get_best_worst_openings(df, min_games)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -230,16 +218,13 @@ async def get_time_pressure(
     games_with_clock 이 0이면 해당 플랫폼/타임클래스에 클록 데이터가 없음.
     """
     try:
-        if platform == Platform.chessdotcom:
-            since_ts = since_ms // 1000 if since_ms else None
-            until_ts = until_ms // 1000 if until_ms else None
-            games = await chessdotcom_svc.get_recent_games(username, max_games, since_ts=since_ts, until_ts=until_ts, time_class=time_class)
-        else:
-            games = await lichess_svc.get_recent_games(username, max_games, time_class, since_ms=since_ms, until_ms=until_ms)
+        games = await load_games(platform, username, time_class, max_games, since_ms, until_ms)
 
         # Note: games는 이미 get_recent_games() 에서 time_class로 필터됨
         parsed = parse_games_bulk(games, pressure_threshold=pressure_threshold)
         return analysis_svc.get_time_pressure_stats(parsed, username)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -336,14 +321,10 @@ async def get_tactical_patterns(
             analyzed_games=0,
         )
 
-        if platform == Platform.chessdotcom:
-            since_ts = since_ms // 1000 if since_ms else None
-            until_ts = until_ms // 1000 if until_ms else None
-            games = await chessdotcom_svc.get_recent_games(username, max_games, since_ts=since_ts, until_ts=until_ts, time_class=time_class)
-        else:
-            games = await lichess_svc.get_recent_games(username, max_games, time_class, since_ms=since_ms, until_ms=until_ms)
+        games = await load_games(platform, username, time_class, max_games, since_ms, until_ms)
 
-        games = [g for g in games if g.time_class == time_class]
+        if time_class != "all":
+            games = [g for g in games if g.time_class == time_class]
         logger.info(
             "[tactical-patterns] fetched request_key=%s job_id=%s games=%d",
             request_key,
@@ -389,7 +370,8 @@ async def get_tactical_patterns(
             len(games),
         )
         return result
-    except HTTPException:
+    except HTTPException as exc:
+        tactical_job_store.fail_job(job.job_id, str(exc.detail))
         raise
     except asyncio.TimeoutError:
         tactical_job_store.fail_job(job.job_id, "전술 분석 시간 초과")
@@ -420,14 +402,10 @@ async def get_tactical_ai_insights(
     OPENAI_API_KEY 없으면 규칙 기반 폴백을 반환합니다.
     """
     try:
-        if platform == Platform.chessdotcom:
-            since_ts = since_ms // 1000 if since_ms else None
-            until_ts = until_ms // 1000 if until_ms else None
-            games = await chessdotcom_svc.get_recent_games(username, max_games, since_ts=since_ts, until_ts=until_ts, time_class=time_class)
-        else:
-            games = await lichess_svc.get_recent_games(username, max_games, time_class, since_ms=since_ms, until_ms=until_ms)
+        games = await load_games(platform, username, time_class, max_games, since_ms, until_ms)
 
-        games = [g for g in games if g.time_class == time_class]
+        if time_class != "all":
+            games = [g for g in games if g.time_class == time_class]
         loop = asyncio.get_event_loop()
         analysis = await loop.run_in_executor(
             None,

@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
 
+import app.api.routes.games as games_route
 import app.api.routes.stats as stats_route
 from app.api.routes.stats import router as stats_router
 
@@ -23,7 +24,7 @@ async def test_first_moves_accepts_list_rows(app, monkeypatch):
         {"time_class": "bullet", "white": "other", "black": "any_hogs"},
     ]
 
-    monkeypatch.setattr(stats_route.chessdotcom_svc, "get_recent_games", fake_get_recent_games)
+    monkeypatch.setattr(games_route.chessdotcom_svc, "get_recent_games", fake_get_recent_games)
     monkeypatch.setattr(stats_route.analysis_svc, "build_dataframe", lambda games: rows)
     monkeypatch.setattr(
         stats_route.analysis_svc,
@@ -66,7 +67,7 @@ async def test_opening_tree_side_filter_with_list_rows(app, monkeypatch):
         captured["depth"] = depth
         return [{"games": len(filtered_rows)}]
 
-    monkeypatch.setattr(stats_route.chessdotcom_svc, "get_recent_games", fake_get_recent_games)
+    monkeypatch.setattr(games_route.chessdotcom_svc, "get_recent_games", fake_get_recent_games)
     monkeypatch.setattr(stats_route.analysis_svc, "build_dataframe", lambda games: rows)
     monkeypatch.setattr(stats_route.analysis_svc, "get_opening_tree", fake_get_opening_tree)
 
