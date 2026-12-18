@@ -194,6 +194,47 @@ async def test_lichess_filtered_full_aggregate_is_not_treated_as_exhaustive(reco
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("speed", ["all", "blitz"])
+async def test_filtered_lichess_rows_do_not_hide_older_games_at_a_page_boundary(records, speed):
+    base = {"speed": "blitz", "players": {"white": {"user": {"id": "bea"}}, "black": {}}}
+    rows = [
+        {**base, "id": "unfinished", "status": "aborted", "createdAt": 7000},
+        {**base, "id": "variant", "variant": "chess960", "createdAt": 6000},
+        {**base, "id": "one", "createdAt": 5000},
+        {**base, "id": "two", "createdAt": 5000},
+        {**base, "id": "three", "createdAt": 4000},
+    ]
+    calls = []
+
+    def provider(request):
+        params = request.url.params
+        calls.append(params.get("until"))
+        assert params["since"] == "3000"
+        window = [row for row in rows if row["createdAt"] <= int(params.get("until", "7000"))]
+        return Response(200, text="".join(json.dumps(row) + "\n" for row in window[:int(params["max"])]))
+
+    async with records(provider) as client:
+        url = f"/games/lichess/bea?time_class={speed}&max_games=3&since_ms=3000"
+        first = (await client.get(url)).json()
+        assert [game["game_id"] for game in first] == ["one", "two", "three"]
+        assert (await client.get(url)).json() == first
+        assert calls == [None, "5000"]
+
+
+@pytest.mark.anyio
+async def test_failed_filtered_continuation_does_not_cache_a_short_page(records):
+    responses = iter([
+        Response(200, text='{"status":"aborted","createdAt":5000}\n'),
+        Response(502),
+        Response(200, text='{"id":"valid","players":{},"createdAt":5000}\n'),
+    ])
+    async with records(lambda _: next(responses)) as client:
+        url = "/games/lichess/bea?max_games=1"
+        assert (await client.get(url)).status_code == 502
+        assert [game["game_id"] for game in (await client.get(url)).json()] == ["valid"]
+
+
+@pytest.mark.anyio
 async def test_expired_specific_cache_entry_does_not_hide_fresh_aggregate(monkeypatch):
     from app.shared.services import platform_client
 

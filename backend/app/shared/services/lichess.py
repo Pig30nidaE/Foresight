@@ -269,28 +269,49 @@ class LichessService:
             if until_ms is not None:
                 params["until"] = until_ms
 
-            async with httpx.AsyncClient(timeout=90, trust_env=False) as client:
-                resp = await self._requests.get(
-                    client, f"{self.BASE_URL}/games/user/{_quote_user_path(uname)}",
-                    headers=self._get_headers(), params=params,
-                )
             games: list[GameSummary] = []
-            received = 0
-            for line in resp.iter_lines():
-                if not line.strip():
-                    continue
-                received += 1
-                raw = provider_object(line)
-                if raw.get("status") in {"aborted", "created", "started", "noStart"}:
-                    continue
-                if perf_type == "all" and raw.get("variant", "standard") != "standard":
-                    continue
-                if not raw.get("id") or not isinstance(raw.get("players"), dict):
-                    raise httpx.DecodingError("Invalid Lichess export")
-                games.append(self._parse_game(raw, uname, perf_type))
-                if len(games) == fetch_max:
-                    break
-            return games, received < fetch_max
+            url = f"{self.BASE_URL}/games/user/{_quote_user_path(uname)}"
+            standard = perf_type in {"all", "blitz", "bullet", "rapid", "classical"}
+            # `max` counts exported rows, not completed games. Continue only when a
+            # full export was filtered, within the same 5,000-row provider budget.
+            remaining = 5000
+            overlap: set[str] | None = None
+            minimum = 8
+            async with httpx.AsyncClient(timeout=90, trust_env=False) as client:
+                while True:
+                    resp = await self._requests.get(client, url, headers=self._get_headers(), params=params)
+                    received = 0
+                    last = None
+                    tied = 0
+                    for line in resp.iter_lines():
+                        if not line.strip():
+                            continue
+                        received += 1
+                        raw = provider_object(line)
+                        timestamp = raw.get("createdAt")
+                        tied = tied + 1 if timestamp == last else 1
+                        last = timestamp
+                        if raw.get("status") in {"aborted", "created", "started", "noStart"}:
+                            continue
+                        if standard and raw.get("variant", "standard") != "standard":
+                            continue
+                        if not raw.get("id") or not isinstance(raw.get("players"), dict):
+                            raise httpx.DecodingError("Invalid Lichess export")
+                        if overlap and str(raw["id"]) in overlap:
+                            continue
+                        games.append(self._parse_game(raw, uname, perf_type))
+                        if len(games) == fetch_max:
+                            return games, False
+                    if received < params["max"]:
+                        return games, True
+                    remaining -= received
+                    if remaining <= tied or not isinstance(last, int) or last > params.get("until", last):
+                        return games, False
+                    # The next inclusive window may reorder games at the boundary.
+                    overlap = {game.game_id for game in games}
+                    params["until"] = last
+                    params["max"] = min(remaining, max(minimum, fetch_max - len(games) + tied))
+                    minimum *= 2
 
         return await self._history.get(cache_key, fetch_max, load, refresh=refresh)
 
