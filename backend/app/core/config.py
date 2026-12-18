@@ -1,5 +1,5 @@
 from pydantic import Field, computed_field
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import List
 from pathlib import Path
 
@@ -8,6 +8,9 @@ _ROOT_ENV = Path(__file__).resolve().parent.parent.parent.parent / ".env"
 
 
 class Settings(BaseSettings):
+    # The root environment file also contains unrelated frontend settings.
+    model_config = SettingsConfigDict(env_file=str(_ROOT_ENV), case_sensitive=True, extra="ignore")
+
     # API
     API_V1_STR: str = "/api/v1"
     PROJECT_NAME: str = "Foresight"
@@ -114,12 +117,6 @@ class Settings(BaseSettings):
 
     # 미완료 가입자 자동 정리: signup_completed=False이고 이 시간 이상 경과한 유저 삭제 (시간 단위, 기본 24시간)
     INCOMPLETE_SIGNUP_CLEANUP_HOURS: int = 24
-
-    class Config:
-        env_file = str(_ROOT_ENV)
-        case_sensitive = True
-        # allow unrelated env vars (e.g. NEXT_PUBLIC_API_URL) without failing
-        extra = "ignore"
 
 
 settings = Settings()
