@@ -1,0 +1,109 @@
+import asyncio
+import shutil
+import threading
+from types import SimpleNamespace
+
+import chess
+import pytest
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.testclient import TestClient
+
+from app.api.routes import game_analysis
+from app.api.routes.engine import PositionRequest, position_analysis, router
+from app.api.routes.studies import StudyInput, _study_values
+from app.ml.position_analysis import STOCKFISH_PATH, analyse_position, position_board
+from app.ml.review_engine_pool import ReviewEnginePool
+from app.shared.services.opening_search import search_openings
+
+
+def test_engine_and_private_studies_reject_anonymous_requests():
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        assert client.post('/position', json={'fen': chess.STARTING_FEN}).status_code == 401
+        assert client.get('/studies').status_code == 401
+        assert client.post('/studies', json={'title': 'Private', 'pgn': '*', 'path': []}).status_code == 401
+
+
+def test_disconnect_releases_the_user_slot_while_waiting_for_shared_engine_capacity(monkeypatch):
+    async def run():
+        async def disconnect():
+            return {"type": "http.disconnect"}
+
+        request = Request({
+            "type": "http", "method": "POST", "path": "/position", "app": FastAPI(),
+            "headers": [], "client": ("192.0.2.87", 12345), "query_string": b"",
+        }, receive=disconnect)
+        user = SimpleNamespace(id="lab-disconnect")
+        capacity = asyncio.Semaphore(0)
+        monkeypatch.setattr(game_analysis, "_analysis_sem", capacity)
+        with pytest.raises(HTTPException) as caught:
+            await position_analysis(request=request, payload=PositionRequest(fen=chess.STARTING_FEN), me=user)
+        assert caught.value.status_code == 499
+
+        # The user's next search must be able to run as soon as capacity returns.
+        capacity.release()
+        async with asyncio.timeout(1):
+            async with game_analysis._analysis_execution_slot(game_analysis._resolve_requester_key(request, user)):
+                assert capacity.locked()
+
+    asyncio.run(run())
+
+
+def test_study_thumbnail_follows_the_selected_variation_not_the_mainline():
+    pgn = '1. e4 e5 ( 1... c5 {Sicilian} 2. Nf3 ( 2. Nc3 Nc6 ) ) 2. Nf3 *'
+    saved = _study_values(StudyInput(title='Study', path=[0, 1, 1], pgn=pgn))
+    expected = chess.Board()
+    for move in ['e4', 'c5', 'Nc3']:
+        expected.push_san(move)
+    assert saved['fen'] == expected.fen()
+    assert saved['variation_count'] == 2
+    assert saved['annotation_count'] == 1
+    with pytest.raises(HTTPException) as error:
+        _study_values(StudyInput(title='Study', path=[0, 1, 2], pgn=pgn))
+    assert error.value.status_code == 422
+
+
+def test_study_custom_position_without_moves():
+    fen = '4k3/8/8/8/8/8/p7/4K3 b - - 0 34'
+    pgn = f'[SetUp "1"]\n[FEN "{fen}"]\n\n*'
+    assert _study_values(StudyInput(title='Position', pgn=pgn, path=[]))['fen'] == fen
+
+
+@pytest.mark.parametrize('fen', [
+    '8/8/8/8/8/8/8/8 w - - 0 1',
+    '4k3/8/8/8/8/4R3/8/4K3 w - - 0 1',
+    '4k3/8/8/8/8/8/8/4K3 w K - 0 1',
+    '4k3/8/8/8/8/8/8/4K3 w - - 0 999999999999',
+])
+def test_reject_invalid_positions_before_search(fen):
+    with pytest.raises(ValueError):
+        position_board(fen)
+
+
+def test_opening_search_supports_named_variations_and_equivalent_move_orders():
+    results = search_openings('Najdorf', 0, 10)['items']
+    assert any('Sicilian' in row['name'] and 'Najdorf' in row['name'] for row in results)
+    san = search_openings('1.e4 c5 2.Nf3', 0, 4)
+    assert any(row['pgn'].startswith('1. e4 c5 2. Nf3') for row in san['items'])
+    assert search_openings('e2e4 c7c5 g1f3', 0, 4) == san
+
+
+@pytest.mark.skipif(shutil.which(STOCKFISH_PATH) is None, reason='Stockfish not installed')
+def test_multipv_is_legal_scored_from_white_and_reusable():
+    board = chess.Board()
+    for move in 'e4 e5 Nf3 d6 Bc4 Bg4 Nc3 g6 Nxe5 Bxd1'.split():
+        board.push_san(move)
+    pool = ReviewEnginePool(10)
+    try:
+        for position, mate in [(board, 2), (board.mirror(), -2)]:
+            result = analyse_position(position, threading.Event(), pool)
+            assert result['lines'][0]['mate'] == mate
+            assert len({row['moves'][0] for row in result['lines']}) == 3
+            for row in result['lines']:
+                line = position.copy()
+                for move in row['moves']:
+                    line.push_san(move)
+        assert pool.reused_count == 1
+    finally:
+        pool.close()
