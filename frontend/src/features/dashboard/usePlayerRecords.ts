@@ -10,10 +10,9 @@ import { useTranslation } from "@/shared/lib/i18n";
 import type { Platform } from "@/shared/types";
 import { gameLookup, getPlayerProfile, getRecentGamesList } from "./api";
 import { sessionUserKey } from "@/shared/lib/sessionUserKey";
-import { gameRows, type RecordRow, type TimeFilter } from "./records";
+import { gameRows, nextRecordCursor, recordBatch, recordPage, type RecordCursor, type RecordRow, type TimeFilter } from "./records";
 import type { GameSummaryItem } from "./types";
 
-const batch = 100;
 const options = { staleTime: 300_000, gcTime: 1_800_000, refetchOnWindowFocus: false, retry: false };
 
 type ProviderResult = { error: unknown; errorUpdatedAt: number };
@@ -55,16 +54,17 @@ export function usePlayerRecords(platform: Platform, username: string, control: 
     ...options,
     queryKey: key,
     enabled: !!profile.data,
-    initialPageParam: undefined as number | undefined,
-    queryFn: ({ pageParam, signal }) => {
+    initialPageParam: undefined as RecordCursor | undefined,
+    queryFn: async ({ pageParam, signal }) => {
       const refresh = force.current;
       force.current = false;
-      return getRecentGamesList(platform, canonical, control, batch, { untilMs: pageParam, refresh, signal });
+      const limit = Math.min(500, recordBatch + (pageParam?.seen.length ?? 0));
+      const games = await getRecentGamesList(platform, canonical, control, limit, {
+        untilMs: pageParam?.untilMs, refresh, signal,
+      });
+      return recordPage(games, pageParam);
     },
-    getNextPageParam: (games) => {
-      const last = games.at(-1)?.played_at;
-      return games.length === batch && last ? Date.parse(last) - 1 : undefined;
-    },
+    getNextPageParam: (games, _, cursor) => nextRecordCursor(games, cursor),
   });
   const rows = useMemo(() => {
     const pages = history.data?.pages;
@@ -74,7 +74,7 @@ export function usePlayerRecords(platform: Platform, username: string, control: 
   const focusIndex = focusId ? rows.findIndex(({ game }) => game.game_id === focusId) : -1;
   const { fetchNextPage, hasNextPage, isFetching, isError } = history;
   const missing = !!focusId && focusIndex === -1 && !!history.data && !isError;
-  const searchNext = missing && playedAt === undefined && hasNextPage && rows.length === batch;
+  const searchNext = missing && playedAt === undefined && hasNextPage && history.data.pages.length === 1;
   useEffect(() => {
     if (searchNext && !isFetching) void fetchNextPage({ cancelRefetch: false });
   }, [searchNext, isFetching, fetchNextPage]);
@@ -124,7 +124,7 @@ export function useReviewedGames(platform: Platform, username: string, rows: Rec
   const pages = useMemo(() => {
     const ids: string[][] = [];
     for (let i = 0; i < rows.length; i++) {
-      if (i % batch === 0) ids.push([]);
+      if (i % recordBatch === 0) ids.push([]);
       ids[ids.length - 1].push(rows[i].game.game_id);
     }
     if (pinnedId) {

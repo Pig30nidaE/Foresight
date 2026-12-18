@@ -29,6 +29,29 @@ export function signed(change: number | null) {
   return change < 0 ? `−${-change}` : `+${change}`;
 }
 
+export const recordBatch = 100;
+export type RecordCursor = { untilMs: number; seen: string[] };
+
+// The provider's upper bound is inclusive. Several Chess.com games can share
+// an end second, so subtracting a millisecond would skip the rest of that group.
+export function nextRecordCursor(games: GameSummaryItem[], previous?: RecordCursor): RecordCursor | undefined {
+  const last = games.at(-1)?.played_at;
+  if (games.length !== recordBatch || !last) return;
+  const untilMs = Date.parse(last);
+  if (!Number.isFinite(untilMs)) return;
+  const seen = previous?.untilMs === untilMs ? [...previous.seen] : [];
+  for (let i = games.length - 1; i >= 0 && games[i].played_at === last; --i) {
+    seen.push(games[i].game_id);
+  }
+  return { untilMs, seen };
+}
+
+export function recordPage(games: GameSummaryItem[], cursor?: RecordCursor) {
+  if (!cursor) return games;
+  const fresh = games.filter(game => !cursor.seen.includes(game.game_id));
+  return fresh.length > recordBatch ? fresh.slice(0, recordBatch) : fresh;
+}
+
 export interface RecordRow {
   game: GameSummaryItem;
   control: TimeClass;
