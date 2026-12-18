@@ -50,6 +50,28 @@ test("a repeated position includes only moves on the chosen branch", () => {
   assert.equal(alternative.line[8].comment, "not repeated");
 });
 
+test("a shared link keeps the selected variation through the cursor but no answer or private metadata", () => {
+  const root = fromPgn('[Event "Secret"]\n\n1. e4 e5 (1... c5 2. Nf3) 2. Bc4 *');
+  const game = updateNote(follow(root, 1, root.line[1].next[1]), "secret note");
+  const shared = positionPgn(game);
+  assert.doesNotMatch(shared, /Secret|secret|e5|Bc4|Nf3/);
+  const restored = fromPgn(shared, game.ply);
+  assert.deepEqual(restored.line.slice(1).map(node => node.move.san), ["e4", "c5"]);
+  assert.equal(restored.line[restored.ply].fen, game.line[game.ply].fen);
+});
+
+test("notes containing closing braces and the encoding marker survive save and reopen", () => {
+  for (const note of ["A } B \\ and { C", '%lab-note "literal"']) {
+    const game = updateNote(fromPgn("1. e4 e5 *", 1), note);
+    const restored = fromPgn(exportPgn(game).pgn, game.ply, pathToCursor(game));
+    assert.equal(restored.line[1].comment, note);
+  }
+});
+
+test("a saved variation path cannot extend past the end of the game", () => {
+  assert.throws(() => fromPgn("1. e4 *", 1, [0, 0]));
+});
+
 test("reject invalid positions, illegal continuations and concatenated games", () => {
   assert.throws(() => fromFen("4k3/8/8/8/8/4R3/8/4K3 w - - 0 1"));
   assert.throws(() => fromFen("4k3/8/8/8/8/8/8/4K3 w KQ - 0 1"));

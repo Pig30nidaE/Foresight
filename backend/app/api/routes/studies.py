@@ -1,5 +1,6 @@
 """Owner-only Lab studies. No public lookup, forum side effects or engine searches."""
 import asyncio
+import re
 from datetime import datetime
 from io import StringIO
 from typing import Annotated
@@ -89,7 +90,9 @@ def _study_values(payload: StudyInput) -> dict:
     try:
         stream = StringIO(payload.pgn)
         game = chess.pgn.read_game(stream, Visitor=_StudyReader)
-        if game is None or stream.read().strip() or (not game.variations and not payload.pgn.rstrip().endswith("*")):
+        if game is None or stream.read().strip() or (
+            not game.variations and not re.search(r"(?:^|\s)(?:1-0|0-1|1/2-1/2|\*)\s*$", payload.pgn)
+        ):
             raise ValueError("Expected a single game")
         board = game.board()
         if not board.is_valid() or board.chess960:

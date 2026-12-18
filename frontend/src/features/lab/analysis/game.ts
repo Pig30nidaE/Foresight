@@ -77,10 +77,24 @@ function extend(line: Position[], path: number[] = []) {
     if (!last) throw Error("Missing variation");
     line.push(last);
   }
+  if (path.length >= line.length) throw Error("Missing variation");
   return line;
 }
 
 const resultToken = /^(?:1-0|0-1|1\/2-1\/2|\*)$/;
+const encodedNote = "%lab-note ";
+
+function decodeNote(note: string) {
+  if (note.startsWith(encodedNote)) {
+    try {
+      const decoded: unknown = JSON.parse(note.slice(encodedNote.length));
+      if (typeof decoded === "string") return decoded;
+    } catch {
+      // Ordinary imported comments may begin with the marker.
+    }
+  }
+  return note;
+}
 
 // chess.js validates the moves, but its loadPgn discards RAVs. Each '(' starts
 // at the parent of the preceding move, not at the position after that move.
@@ -109,9 +123,9 @@ export function fromPgn(text: string, ply?: number, path?: number[]): Analysis {
     const { current, parent, depth }: Frame = frame;
     if (/^(\s|%|\d+\.|\.\.\.)/.test(token)) continue;
     if (token.startsWith("{") || token.startsWith(";")) {
-      const note = token.startsWith(";") ? token.slice(1) : token.slice(1, -1);
-      if (stack.length && !parent) frame.intro = [frame.intro, note.trim()].filter(Boolean).join("\n");
-      else current.comment = [current.comment, note.trim()].filter(Boolean).join("\n");
+      const note = decodeNote((token.startsWith(";") ? token.slice(1) : token.slice(1, -1)).trim());
+      if (stack.length && !parent) frame.intro = [frame.intro, note].filter(Boolean).join("\n");
+      else current.comment = [current.comment, note].filter(Boolean).join("\n");
     } else if (result) {
       throw Error("Only one game is supported");
     } else if (resultToken.test(token)) {
@@ -240,8 +254,7 @@ function pgnText(headers: Record<string, string>, moves: string[]) {
   return `${tags.length ? tags.join("\n") + "\n\n" : ""}${[...moves, headers.Result || "*"].join(" ")}`;
 }
 
-// Sharing a position deliberately excludes private notes, metadata, all other
-// branches, and the answer to the position after the selected move.
+// Share the selected line through the cursor, never later moves, siblings or notes.
 export function positionPgn({ line, ply }: Analysis) {
   const moves = line.slice(1, ply + 1).map(({ move }, i) => move!.color === "w" || i === 0 ? moveLabel(move!) : move!.san);
   return pgnText(setup(line[0].fen), moves);
@@ -255,7 +268,10 @@ export function exportPgn({ line, headers }: Analysis) {
     moves.push(...node.nags);
     annotations += node.nags.length;
     if (node.comment) {
-      moves.push(`{${node.comment.replaceAll("}", "]")}}`);
+      const note = node.comment.includes("}") || node.comment.startsWith(encodedNote)
+        ? encodedNote + JSON.stringify(node.comment).replaceAll("}", "\\u007d")
+        : node.comment;
+      moves.push(`{${note}}`);
       annotations++;
     }
   }

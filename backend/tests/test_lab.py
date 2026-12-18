@@ -70,6 +70,18 @@ def test_study_custom_position_without_moves():
     assert _study_values(StudyInput(title='Position', pgn=pgn, path=[]))['fen'] == fen
 
 
+@pytest.mark.parametrize('result', ['1-0', '0-1', '1/2-1/2', '*'])
+def test_study_accepts_empty_game_with_any_result(result):
+    saved = _study_values(StudyInput(title='Empty', pgn=result, path=[]))
+    assert saved['fen'] == chess.STARTING_FEN
+
+
+def test_study_rejects_path_past_leaf():
+    with pytest.raises(HTTPException) as error:
+        _study_values(StudyInput(title='Study', pgn='1. e4 *', path=[0, 0]))
+    assert error.value.status_code == 422
+
+
 @pytest.mark.parametrize('fen', [
     '8/8/8/8/8/8/8/8 w - - 0 1',
     '4k3/8/8/8/8/4R3/8/4K3 w - - 0 1',
