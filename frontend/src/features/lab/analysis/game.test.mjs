@@ -103,6 +103,16 @@ test("FEN, black move numbers, underpromotion and a zero-ply cursor round trip",
   assert.equal(imported.line[1].fen, edited.line[1].fen);
 });
 
+test("a line comment cannot conceal a game boundary in CR or mixed-line-ending files", () => {
+  for (const end of ["\r", "\n", "\r\n"]) {
+    const start = `[Event "Study"]${end}${end}1.e4 ; note${end}`;
+    assert.equal(fromPgn(start + "1... c5 *").line.at(-1).move.san, "c5");
+    for (const next of ["\r", "\n", "\r\n"]) {
+      assert.throws(() => fromPgn(start + "\t" + next + "1... c5 *"), /game boundary/);
+    }
+  }
+});
+
 test("storage game boundaries cannot hide a move, while escape lines and multiline comments remain legal", () => {
   for (const text of [
     '[Event "A"] 1.e4 *', '[Event "A"] [Site "B"]\n\n1.d4 *', '1.e4 e5\n\n2.Nf3 *', '1.e4\r\n \r\n1...e5',

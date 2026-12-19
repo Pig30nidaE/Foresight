@@ -131,7 +131,10 @@ export function fromPgn(text: string, ply?: number, path?: number[]): Analysis {
     if (!token) throw Error("Malformed PGN");
     const { current, parent, depth }: Frame = frame;
     if (/^[\s%]/.test(token)) {
-      if (count && tokens.lastIndex < text.length && /\n[ \t]*\r?\n/.test(token)) throw Error("Unexpected text after game boundary");
+      // Count CRLF as a single break, and standalone CR as one too.
+      if (count && tokens.lastIndex < text.length && /(?:\n|\r(?!\n))[ \t]*[\r\n]/.test(token)) {
+        throw Error("Unexpected text after game boundary");
+      }
       continue;
     }
     if (token.startsWith("{") || token.startsWith(";")) {
