@@ -137,6 +137,9 @@ export default function ReviewMoves({ data, moves, index, replay, filter, onSele
   }, [index, rows]);
 
   const move = moves[index];
+  // Only the full game has arrow navigation. In a variation arrows step the
+  // suggested line, and with a filter they leave the filtered results.
+  const roving = !replay && filter === "all";
   return (
     <>
       {replay ? <VariationCard replay={replay} onPly={onPly} onReturn={() => onLine(null)} /> : move && (
@@ -166,6 +169,7 @@ export default function ReviewMoves({ data, moves, index, replay, filter, onSele
               const hint = `${notation(item)}${item.annotation ?? ""} · ${t("review.qualityLoss")} ${loss}`;
               return (
                 <button type="button" key={side} aria-pressed={i === index} data-grade={item.tier} title={hint}
+                  tabIndex={roving && i !== index ? -1 : 0}
                   ref={i === index ? selected : undefined} onClick={() => onSelect(i, filter)}>
                   <span className="sr-only">{hint}</span>
                   <span aria-hidden>{item.san}</span><TierLabel tier={item.tier} />
