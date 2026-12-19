@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { Activity, useMemo, useRef, useState } from "react";
 import { isAxiosError } from "axios";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -60,6 +60,7 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [preview, setPreview] = useState(false);
+  const lastField = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const [dialog, setDialog] = useState<Dialog | undefined>(initialRevision && params.get("share") === "1" ? "share" : undefined);
   const [revision, setRevision] = useState(initialRevision);
   const shareToken = revision?.share_token;
@@ -173,6 +174,11 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
   </>;
   const author = editing ? initial.author.display_name : account.me?.display_name || (account.authenticated ? "" : ko ? "익명" : "Guest");
   const publish = editing ? (ko ? "수정 완료" : "Update") : (ko ? "발행" : "Publish");
+  function continueEditing() {
+    setPreview(false);
+    requestAnimationFrame(() => lastField.current?.focus());
+  }
+
   function signIn() {
     try {
       const id = storeTransfer("login", null, draft);
@@ -184,7 +190,7 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
   return <>
     <header className={styles.bar}>
       {preview ? <>
-        <button type="button" className={styles.button} onClick={() => setPreview(false)} disabled={busy}><ArrowLeft size={16} />{ko ? "편집 계속" : "Continue editing"}</button>
+        <button type="button" className={styles.button} onClick={continueEditing} disabled={busy}><ArrowLeft size={16} />{ko ? "편집 계속" : "Continue editing"}</button>
         <strong className="text-lg">{ko ? "미리보기" : "Preview"}</strong>
       </> : <div className={styles.barGroup}>
         <button type="button" className={styles.button} disabled={disabled} onClick={cancel}><ArrowLeft size={16} />{editing ? t("settings.cancel") : (ko ? "목록" : "List")}</button><i aria-hidden />
@@ -203,7 +209,12 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
       </div>
     </header>
     {!dialog && (error ? <p className={styles.error} role="alert">{error}</p> : message && <p className={styles.status} role="status">{message}</p>)}
-    {preview ? <ArticleSpread article={draft} author={author} /> : <div className={styles.spread}>
+    {preview && <ArticleSpread article={draft} author={author} />}
+    <Activity mode={preview ? "hidden" : "visible"}>
+    <div className={styles.spread} onFocusCapture={({ target }) => {
+      if ((target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement)
+          && target.type !== "file" && !target.closest("dialog")) lastField.current = target;
+    }}>
       <ForumPaperEditor title={title} setTitle={setTitle} blocks={blocks} setBlocks={setBlocks} paper={paper} changePaper={changePaper}
         move={hasBoard ? moveLabel(positions, current, true) || (ko ? "국면" : "Position") : ""}
         canUpload={account.authenticated} onUploadChange={active => setUploads(n => n + (active ? 1 : -1))} setError={setError}
@@ -224,7 +235,8 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
           </button>
         </div>}
       </aside>
-    </div>}
+    </div>
+    </Activity>
     {overlay}
     {dialog && <CommunityDialog title={dialog === "save" ? (ko ? "내 연구에 저장" : "Save to My studies") : (ko ? "공유·발행" : "Share and publish")} onClose={closeDialog}>
       {dialog !== "save" && !editing && <div className={styles.segments}>
