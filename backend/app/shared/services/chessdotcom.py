@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import List, Optional
 from app.core.config import settings
 from app.models.schemas import PlayerProfile, GameSummary, GameResult, Platform
+from app.shared.services.pgn_parser import parse_cp_evals
 from app.shared.services.platform_client import (
     GameHistoryCache, ProviderRequests, provider_accuracy, provider_count, provider_field, provider_object,
 )
@@ -18,8 +19,6 @@ from app.shared.services.platform_client import (
 _RE_ECO         = re.compile(r'\[ECO "([^"]+)"\]')
 _RE_OPENING_HDR = re.compile(r'\[Opening "([^"]+)"\]')
 _RE_VARIATION_HDR = re.compile(r'\[Variation "([^"]+)"\]')
-# CP eval 추출: { [%eval 0.31] } 또는 { [%eval #3] }
-_RE_EVAL = re.compile(r'\[%eval\s+([+-]?(?:\d+\.?\d*|#[+-]?\d+))\]')
 # chess.com eco URL에서 오프닝 이름 추출용
 #  예) https://www.chess.com/openings/Caro-Kann-Defense-Advance-... → "Caro-Kann Defense: Advance"
 _RE_ECO_URL = re.compile(r'/openings/([^?#]+)$')
@@ -41,30 +40,6 @@ def _unix_to_iso(ts: int) -> str:
         return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
     except (OverflowError, ValueError, OSError) as exc:
         raise httpx.DecodingError("Invalid Chess.com game timestamp") from exc
-
-
-def _parse_cp_evals(pgn: str) -> Optional[List[Optional[float]]]:
-    """PGN에서 %eval 어노테이션을 파싱해 수별 CP 평가 리스트 반환.
-    메이트(#N)는 백 유리 시 999.0, 흑 유리 시 -999.0으로 변환.
-    eval이 없으면 None 반환."""
-    if not pgn:
-        return None
-    matches = _RE_EVAL.findall(pgn)
-    if not matches:
-        return None
-    result: List[Optional[float]] = []
-    for m in matches:
-        if m.startswith("#"):
-            # #N = 백이 N수 안에 메이트, -#N = 흑이 메이트
-            result.append(999.0 if not m.startswith("#-") else -999.0)
-        elif m.startswith("-#"):
-            result.append(-999.0)
-        else:
-            try:
-                result.append(float(m))
-            except ValueError:
-                result.append(None)
-    return result if result else None
 
 
 def _opening_name_from_url(eco_url: str) -> str:
@@ -338,7 +313,7 @@ class ChessDotComService:
             rated=provider_field(raw, "rated", bool),
             final_fen=provider_field(raw, "fen", str),
             accuracy=provider_accuracy(provider_field(raw, "accuracies", dict), side) if side else None,
-            cp_evals=_parse_cp_evals(pgn),
+            cp_evals=parse_cp_evals(pgn),
         )
 
     def _map_result(self, result_str: str) -> GameResult:

@@ -1,6 +1,7 @@
-"""Read one player's mainline clock annotations without retaining the game tree."""
+"""PGN annotations and one player's mainline clocks without retaining the game tree."""
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from io import StringIO
@@ -9,9 +10,30 @@ import chess.pgn
 
 from app.models.schemas import GameSummary
 
-_TIME = re.compile(r"\[%(clk|emt)\s+(\d+):([0-5]\d):([0-5]\d(?:\.\d+)?)\]")
-_CONTROL = re.compile(r"(\d+)(?:\+(\d+))?")
+# Ten digits already cover centuries in seconds. Ignore corrupt fields rather
+# than overflowing a clock calculation or discarding the rest of a valid game.
+_TIME = re.compile(r"\[%(clk|emt)\s+(\d{1,10}):([0-5]\d):([0-5]\d(?:\.\d+)?)\]")
+TIME_CONTROL = re.compile(r"(\d{1,10})(?:\+(\d{1,10}))?")
+_EVAL = re.compile(r"\[%eval\s+([+-]?\d+(?:\.\d*)?|[+-]?#\d+|#[+-]\d+)(?:,\d+)?\]")
 _THRESHOLDS = {"ultrabullet": 3, "bullet": 5, "blitz": 15, "rapid": 60, "classical": 120}
+
+
+def clock_tags(comment: str):
+    for token, hours, minutes, seconds in _TIME.findall(comment):
+        yield token, int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+
+def parse_cp_evals(pgn: str | None) -> list[float | None] | None:
+    if not pgn or "[%eval" not in pgn:
+        return None
+    scores = []
+    for raw in _EVAL.findall(pgn):
+        if "#" in raw:
+            scores.append(-999.0 if "-" in raw else 999.0)
+        else:
+            value = float(raw)
+            scores.append(value if math.isfinite(value) else None)
+    return scores or None
 
 
 @dataclass(slots=True)
@@ -55,7 +77,7 @@ class _ClockReader(chess.pgn.BaseVisitor[list[ClockMove] | None]):
             self.headers[tagname] = tagvalue
 
     def end_headers(self) -> None:
-        control = _CONTROL.fullmatch(self.headers.get("TimeControl", "").strip())
+        control = TIME_CONTROL.fullmatch(self.headers.get("TimeControl", "").strip())
         self.increment = float(control.group(2) or 0) if control else 0
         if self.threshold <= 0:
             default = max(5, min(120, round(float(control.group(1)) / 10, 1))) if control else 30
@@ -91,8 +113,7 @@ class _ClockReader(chess.pgn.BaseVisitor[list[ClockMove] | None]):
     def visit_comment(self, comment: str) -> None:
         if not self.mine:
             return
-        for token, hours, minutes, seconds in _TIME.findall(comment):
-            value = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+        for token, value in clock_tags(comment):
             if token == "clk":
                 self.clock = value
             else:

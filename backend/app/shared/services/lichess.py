@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import logging
 import httpx
-import re
 from datetime import datetime, timezone
 from typing import List, Optional
 from urllib.parse import quote
@@ -20,8 +19,7 @@ from app.shared.services.platform_client import (
     provider_accuracy, provider_count, provider_field, provider_object,
 )
 
-# PGN CP eval 추출 (Lichess evals=true 요청 시 포함됨)
-_RE_EVAL = re.compile(r'\[%eval\s+([+-]?(?:\d+\.?\d*|#[+-]?\d+))\]')
+from app.shared.services.pgn_parser import parse_cp_evals
 
 logger = logging.getLogger(__name__)
 
@@ -101,25 +99,6 @@ def _build_pgn(raw: dict, w_disp: str, b_disp: str, played_at: str) -> Optional[
     lines.append(" ".join(parts))
 
     return "\n".join(lines)
-
-
-def _parse_cp_evals(pgn: str) -> Optional[List[Optional[float]]]:
-    """PGN에서 %eval 어노테이션을 파싱해 수별 CP 평가 리스트 반환."""
-    if not pgn:
-        return None
-    matches = _RE_EVAL.findall(pgn)
-    if not matches:
-        return None
-    result: List[Optional[float]] = []
-    for m in matches:
-        if "#" in m:
-            result.append(999.0 if "-" not in m else -999.0)
-        else:
-            try:
-                result.append(float(m))
-            except ValueError:
-                result.append(None)
-    return result if result else None
 
 
 def _lichess_ts_to_iso(ts: object) -> str:
@@ -371,6 +350,6 @@ class LichessService:
             final_fen=provider_field(raw, "lastFen", str),
             rating_change=provider_field(player, "ratingDiff", int),
             accuracy=provider_accuracy(provider_field(player, "analysis", dict), "accuracy"),
-            cp_evals=_parse_cp_evals(pgn_out or "") if move_analysis else None,
+            cp_evals=parse_cp_evals(pgn_out),
             move_analysis=move_analysis,
         )

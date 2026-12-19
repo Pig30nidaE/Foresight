@@ -1,32 +1,30 @@
 """Reduce the engine's ordered, final move stream to player-level review metrics."""
 from collections.abc import Iterable
 import io
-import re
 
 import chess.pgn
 
 from app.features.profile.services.review_proof import ReviewSource
 from app.models.profile_reviews import AnalysisReport, ClockBucket, OpeningRecord, ReportDrill
 from app.models.schemas import Platform
+from app.shared.services.pgn_parser import TIME_CONTROL, clock_tags
 
 REPORT_DAYS = 30
 _BUCKETS = ("30+", "10-29", "<10")
 _ERRORS = frozenset({"mistake", "miss", "blunder"})
 _HIGHLIGHT = {"brilliant": 5, "great": 4, "blunder": 3, "miss": 2, "mistake": 1}
-# Chess.com sometimes supplies fractional seconds, unsupported by older python-chess releases.
-_CLOCK = re.compile(r"\[%clk\s+(\d+):(\d{2}):(\d{2}(?:\.\d+)?)\]")
 
 
 def _clock_bucket(comment: str) -> str | None:
-    match = _CLOCK.search(comment)
-    if not match:
-        return None
-    remaining = 3600 * int(match[1]) + 60 * int(match[2]) + float(match[3])
-    return "30+" if remaining >= 30 else "10-29" if remaining >= 10 else "<10"
+    bucket = None
+    for tag, remaining in clock_tags(comment):
+        if tag == "clk":
+            bucket = "30+" if remaining >= 30 else "10-29" if remaining >= 10 else "<10"
+    return bucket
 
 
 def _time_control(value: str) -> str | None:
-    match = re.fullmatch(r"(\d+)(?:\+(\d+))?", value)
+    match = TIME_CONTROL.fullmatch(value.strip())
     if not match:
         return None
     return f"{int(match[1]) / 60:g}+{match[2] or '0'}"

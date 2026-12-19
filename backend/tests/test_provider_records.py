@@ -531,6 +531,37 @@ async def test_analysis_keeps_all_speeds_and_last_twenty_results_in_order(record
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("platform", ["lichess", "chess.com"])
+async def test_bad_analysis_number_is_not_cached_and_eval_depth_preserves_mate_sign(records, platform):
+    huge = "9" * 400
+    pgn = (f'[TimeControl "180+{huge}"]\n\n1. e4 {{[%eval +0.21,15] [%clk {huge}:00:03]}} '
+           f'e5 {{[%eval #-3]}} 2. Nf3 {{[%eval -#1,25] [%clk 0:00:03]}} Nc6 {{[%eval {huge}]}} *')
+    if platform == "lichess":
+        row = {"id": "one", "players": {"white": {"user": {"name": "Abe"}}}, "speed": "blitz"}
+    else:
+        row = {"uuid": "one", "white": {"username": "Abe"}, "black": {}, "time_class": "blitz", "end_time": 0}
+    invalid = ["NaN", "Infinity", "-Infinity", "1e500"]
+    scores = iter([*invalid, "0.22"])
+
+    def provider(request):
+        if request.url.path.endswith("/archives"):
+            return Response(200, json={"archives": ["https://provider.test/player/abe/games/1970/01"]})
+        game = {**row, "pgn": pgn, "analysis": [{"eval": "value"}]}
+        data = game if platform == "lichess" else {"games": [game]}
+        return Response(200, text=json.dumps(data).replace('"value"', next(scores)))
+
+    async with records(provider) as client:
+        url = f"/games/{platform}/Abe?time_class=blitz&max_games=100"
+        for _ in invalid:
+            assert (await client.get(url)).status_code == 502
+        game, = (await client.get(url)).json()
+        assert game["cp_evals"] == [0.21, -999, -999, None]
+        pressure = (await client.get(f"/stats/time-pressure/{platform}/Abe?time_class=blitz&max_games=100")).json()
+        assert pressure["overall"]["mine"]["total_moves"] == 1
+        assert pressure["overall"]["mine"]["avg_time_spent"] is None
+
+
+@pytest.mark.anyio
 async def test_missing_lichess_clock_does_not_move_an_opponents_clock_or_judgment(records):
     game = {
         "id": "partial", "speed": "blitz", "moves": "e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6",

@@ -16,10 +16,17 @@ from app.models.schemas import GameSummary
 _T = TypeVar("_T")
 
 
+def _finite_number(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("Non-finite provider number")
+    return value
+
+
 def provider_object(payload: bytes | str) -> dict:
     """A truncated export or provider error page is not a successful empty result."""
     try:
-        data = json.loads(payload)
+        data = json.loads(payload, parse_float=_finite_number, parse_constant=_finite_number)
     except ValueError as exc:
         raise httpx.DecodingError("Invalid provider JSON") from exc
     if not isinstance(data, dict) or data.get("error"):

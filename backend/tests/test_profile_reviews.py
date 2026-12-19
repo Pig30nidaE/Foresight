@@ -118,6 +118,18 @@ def test_invalid_profile_options_are_rejected(payload):
         ProfileUpdateRequest.model_validate(payload)
 
 
+def test_invalid_clocks_do_not_change_the_review_or_count_as_time_pressure(game):
+    pgn = (PGN.replace("180+2", "8" * 400).replace("0:00:30", "0:62:30")
+           .replace("0:00:09.8", "0:00:09.8] [%emt 0:00:40"))
+    game.pgn = pgn
+    proof = sign_review_game(game, "Alice")
+    source = verify_review_game(proof, game.platform, game.game_id, hashlib.sha256(pgn.encode()).hexdigest())
+    final = {"white": {"accuracy": 51.1, "tier_counts": {}}, "black": {"accuracy": 99.5, "tier_counts": {}}}
+    summary, report, _ = review_metrics(source, "Alice", pgn, final, list(_moves()))
+    assert summary["time_control"] is None and summary["result"] == "loss"
+    assert report["buckets"] == {"30+": [0, 0], "10-29": [0, 0], "<10": [1, 1]}
+
+
 def test_link_and_real_missed_check_drill(game):
     proof = sign_review_game(game, "Bob")
     source = verify_review_game(proof, game.platform, game.game_id, hashlib.sha256(PGN.encode()).hexdigest())
