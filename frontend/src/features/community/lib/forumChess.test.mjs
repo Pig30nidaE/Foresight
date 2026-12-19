@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { applyFenStringToBoard, positionsFromPgnText, readPgnRecord } from "./forumChess.ts";
+import { analysisHref } from "./forumPaper.ts";
+
+test("analysis links keep the selected position when UTF-8 annotations make a short game too long", () => {
+  const short = "1. e4 c5 {주석} 2. Nf3 *";
+  const fen = positionsFromPgnText(short)[2].fen;
+  const target = pgn => new URL(analysisHref(fen, pgn, 2), "https://example.org");
+  assert.deepEqual(Object.fromEntries(target(short).searchParams), { fen, pgn: short, ply: "2" });
+  const long = target(short.replace("주석", "가".repeat(3200)));
+  assert.deepEqual(Object.fromEntries(long.searchParams), { fen });
+  assert.ok(long.href.length < 8192);
+});
 
 test("escaped PGN lines are retained on edit and ignored during main-line replay", () => {
   const pgn = '% Export\n[Event "Study"]\n\n1.e4 {note\n% still a comment}\n% ignored\n1... c5 *';

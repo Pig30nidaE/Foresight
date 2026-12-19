@@ -60,12 +60,12 @@ export function shortDate(value: string) {
 }
 
 export function analysisHref(fen: string, pgn?: string | null, ply?: number) {
-  const params = new URLSearchParams({ fen });
-  if (pgn && pgn.length < 3500) {
-    params.set("pgn", pgn);
-    params.set("ply", String(ply ?? 0));
-  }
-  return `/lab/analysis?${params}`;
+  const position = `/lab/analysis?${new URLSearchParams({ fen })}`;
+  if (!pgn || pgn.length >= 3500) return position;
+  // UTF-8 annotations expand during percent encoding. Leave room for routing
+  // parameters in an 8 KiB request line, just as for a long game.
+  const replay = `${position}&${new URLSearchParams({ pgn, ply: String(ply ?? 0) })}`;
+  return replay.length <= 7500 ? replay : position;
 }
 
 export function forumExcerpt(markdown: string): string {
