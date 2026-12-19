@@ -29,7 +29,7 @@ interface PlayerProps {
 function Ledger({ username, platform, control, focusId, playedAt }: PlayerProps) {
   const { t, language } = useTranslation();
   const en = language === "en";
-  const { profile, history, rows, focusIndex, finding, pinned, target, refresh } = usePlayerRecords(platform, username, control, focusId, playedAt);
+  const { profile, history, rows, focusIndex, finding, pinned, target, refresh, retry } = usePlayerRecords(platform, username, control, focusId, playedAt);
   const [details, setDetails] = useState(false);
   const stats = useMemo(() => summary(rows), [rows]);
   const busy = profile.isPending || profile.isFetching || history.isFetching || !!target?.isFetching;
@@ -43,7 +43,7 @@ function Ledger({ username, platform, control, focusId, playedAt }: PlayerProps)
       busy={busy} limited={!!cooldown} updatedAt={error ? 0 : history.dataUpdatedAt} refresh={refresh} />
     {error && <div className={styles.notice} role="alert">
       {message}
-      {status !== 404 && <button disabled={busy || !!cooldown} onClick={() => target?.error ? void target.refetch() : history.isFetchNextPageError ? void history.fetchNextPage() : void refresh()}>
+      {status !== 404 && <button disabled={busy || !!cooldown} onClick={retry}>
         {t("gh.retry")}
       </button>}
     </div>}

@@ -89,25 +89,33 @@ export function usePlayerRecords(platform: Platform, username: string, control: 
   const pinned = lookup && target.data ? gameRows([target.data], canonical)[0] : undefined;
   const finding = searchNext || (lookup && target.isPending);
 
-  async function refresh() {
-    if (profile.isFetching || history.isFetching) return;
-    if (!profile.data) {
-      await profile.refetch();
+  async function refreshHistory() {
+    // Replace previously loaded pages only after a fresh first page succeeds.
+    try {
+      await client.infiniteQuery({ ...historyOptions(true), staleTime: 0, pages: 1 });
+    } catch {
+      // The history query exposes this error to the retry and cooldown controls.
       return;
     }
-    // Replace the previous pages only when the fresh first page has arrived.
-    // Both queries expose their own failure to the retry and cooldown controls.
-    const [, result] = await Promise.allSettled([
-      profile.refetch(),
-      client.infiniteQuery({ ...historyOptions(true), staleTime: 0, pages: 1 }),
-    ]);
-    if (result.status === "fulfilled") {
-      await client.invalidateQueries({ queryKey: key.slice(0, 3), type: "inactive", refetchType: "none" });
-      await client.invalidateQueries({ queryKey: ["statistics", platform, canonical] });
-    }
+    await client.invalidateQueries({ queryKey: key.slice(0, 3), type: "inactive", refetchType: "none" });
+    await client.invalidateQueries({ queryKey: ["statistics", platform, canonical] });
   }
 
-  return { profile, history, rows, focusIndex, finding, pinned, target: lookup ? target : undefined, refresh };
+  function refresh() {
+    if (profile.isFetching || history.isFetching) return;
+    void profile.refetch();
+    if (profile.data) void refreshHistory();
+  }
+
+  function retry() {
+    if (profile.isError) void profile.refetch();
+    if (history.isFetchNextPageError) void history.fetchNextPage();
+    else if (history.isRefetchError) void refreshHistory();
+    else if (history.isError) void history.refetch();
+    if (lookup && target.isError) void target.refetch();
+  }
+
+  return { profile, history, rows, focusIndex, finding, pinned, target: lookup ? target : undefined, refresh, retry };
 }
 
 function mergeReviews(results: { data: ReviewIndexItem[] | undefined }[]) {
