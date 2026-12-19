@@ -6,7 +6,7 @@ import { Diagram } from "../Diagram";
 import { LabIcon } from "../LabIcon";
 import { usePractice } from "../PracticeProgress";
 import { text } from "../practice";
-import { byId, catalog, daily, labels, legalMate, levels, topics, type Topic } from "./catalog";
+import { byId, catalog, daily, labels, legalMate, levels, playableRun, topics, type Topic } from "./catalog";
 import common from "../practice.module.css";
 import styles from "./puzzles.module.css";
 
@@ -48,7 +48,7 @@ export default function PuzzleHome({ drills, drillStatus }: Props) {
   const { total, correct, todayDone, tomorrow } = useMemo(
     () => weekSummary(progress.attempts, now, today.id), [progress.attempts, now, today.id],
   );
-  const run = progress.timed;
+  const run = useMemo(() => playableRun(progress.timed), [progress.timed]);
   const timedActive = run && run.deadline > now.getTime() && run.cursor < run.ids.length;
   const refreshAt = timedActive ? Math.min(tomorrow, run.deadline) : tomorrow;
   useEffect(() => {

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Move } from "chess.js";
-import type { Attempt } from "./PracticeProgress";
+import type { Attempt } from "./practiceState";
 
 export type ExerciseProgress = {
   played: Move[];

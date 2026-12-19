@@ -7,10 +7,11 @@ import { fromFen } from "../analysis/game";
 import { lessons } from "../lessons/course";
 import { LabIcon } from "../LabIcon";
 import { AnalysisLink, PracticeBoard } from "../PracticeBoard";
-import { usePractice, type Attempt, type Progress, type TimedRun } from "../PracticeProgress";
+import { usePractice } from "../PracticeProgress";
+import type { Attempt, Progress, TimedRun } from "../practiceState";
 import { numberLabel } from "../practice";
 import { useExercise, type ExerciseProgress } from "../useExercise";
-import { byId, labels, legalMate, startTimed, type Mode, type Puzzle } from "./catalog";
+import { byId, labels, legalMate, playableRun, startTimed, type Mode, type Puzzle } from "./catalog";
 import { noDrills } from "./history";
 import { PuzzleBack } from "./PuzzleTools";
 import styles from "./round.module.css";
@@ -176,15 +177,18 @@ export function TimeAttack() {
   const { language } = useSettings();
   const ko = language === "ko";
   const { progress, save } = usePractice();
-  const [initial] = useState(() => progress.timed && progress.timed.deadline > Date.now() ? progress.timed : startTimed());
+  const stored = useMemo(() => playableRun(progress.timed), [progress.timed]);
+  const [initial] = useState(() => stored && stored.deadline > Date.now() ? stored : startTimed());
   const [now, setNow] = useState(() => Date.now());
-  const run = progress.timed && progress.timed.deadline >= initial.deadline ? progress.timed : initial;
+  const run = stored && stored.deadline >= initial.deadline ? stored : initial;
   const remaining = Math.max(0, Math.ceil((run.deadline - now) / 1000));
   const done = remaining === 0 || run.cursor >= run.ids.length;
   useEffect(() => {
-    if (progress.timed !== run) save(state =>
-      state.timed && state.timed.deadline >= run.deadline ? state : { ...state, timed: run });
-  }, [progress.timed, run, save]);
+    if (stored !== run) save(state => {
+      const latest = playableRun(state.timed);
+      return latest && latest.deadline >= run.deadline ? state : { ...state, timed: run };
+    });
+  }, [stored, run, save]);
   useEffect(() => {
     if (done) return;
     const untilNextSecond = run.deadline - now - (remaining - 1) * 1000;

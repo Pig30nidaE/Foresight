@@ -4,24 +4,10 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { useSession } from "next-auth/react";
 import { useSettings } from "@/shared/components/settings/SettingsContext";
 import { sessionUserKey } from "@/shared/lib/sessionUserKey";
+import { lessons } from "./lessons/course";
+import { initial, readProgress, type Progress } from "./practiceState";
 
-export type Attempt = {
-  id: string;
-  at: number;
-  result: "solved" | "assisted" | "miss" | "revealed";
-};
-export type TimedRun = { deadline: number; ids: string[]; cursor: number; score: number; lastResult?: Attempt["result"] };
-export type LessonProgress = { step: number; done: number[] };
-export type Progress = {
-  lastLesson: number;
-  lessons: Record<number, LessonProgress>;
-  attempts: Attempt[];
-  custom: Record<string, { fen: string; solution: string }>;
-  best: number;
-  timed?: TimedRun;
-};
-
-const initial: Progress = { lastLesson: 3, lessons: {}, attempts: [], custom: {}, best: 0 };
+const steps = lessons.map(lesson => lesson.steps.length);
 
 type Snapshot = { raw: string | null; progress: Progress };
 const empty: Snapshot = { raw: null, progress: initial };
@@ -30,7 +16,7 @@ function load(key: string, previous: Snapshot): Snapshot {
   try {
     const raw = window.localStorage.getItem(key);
     if (raw === previous.raw) return previous;
-    return raw ? { raw, progress: { ...initial, ...JSON.parse(raw) } } : empty;
+    return raw ? { raw, progress: readProgress(raw, steps, Date.now()) } : empty;
   } catch {
     return previous;
   }

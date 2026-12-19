@@ -1,5 +1,5 @@
 import type { ReportDrill } from "@/features/user-profile/types";
-import type { Attempt } from "../PracticeProgress";
+import type { Attempt } from "../practiceState";
 
 export type Drills = ReadonlyMap<string, ReportDrill>;
 export const noDrills: Drills = new Map();

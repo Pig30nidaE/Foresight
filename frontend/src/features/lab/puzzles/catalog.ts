@@ -2,7 +2,7 @@ import { Chess, type Move } from "chess.js";
 import type { ReportDrill } from "@/features/user-profile/types";
 import { drillId } from "@/features/user-profile/drillId";
 import type { Drills } from "./history";
-import type { Progress, TimedRun } from "../PracticeProgress";
+import { roundDuration, type Progress, type TimedRun } from "../practiceState";
 import { lessons } from "../lessons/course";
 import { moveLabel, readLine, text, trap, type Copy } from "../practice";
 import lichess from "./lichess.json";
@@ -125,6 +125,11 @@ export function shuffledDeck(theme: string | null, level: number) {
   return ids;
 }
 
+// A saved shuffle can outlive an entry in the puzzle library.
+export function playableRun(run?: TimedRun) {
+  return run?.ids.every(id => id === legalMate.id || library.has(id)) ? run : undefined;
+}
+
 export function startTimed(): TimedRun {
-  return { ids: shuffledDeck(null, 0), cursor: 0, score: 0, deadline: Date.now() + 180_000 };
+  return { ids: shuffledDeck(null, 0), cursor: 0, score: 0, deadline: Date.now() + roundDuration };
 }
