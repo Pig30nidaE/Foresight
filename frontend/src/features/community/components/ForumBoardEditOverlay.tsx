@@ -155,6 +155,10 @@ export default function ForumBoardEditOverlay({
     setRecognizeError(null);
     setRecognizeWarning(null);
     try {
+      if (file.size > 10 * 1024 * 1024) {
+        setRecognizeError(t("forum.boardRecognition.tooLarge"));
+        return;
+      }
       const token = await getBackendJwt();
       if (!token) throw new Error("No token");
       const result = await recognizeBoardImage(token, file, controller.signal);

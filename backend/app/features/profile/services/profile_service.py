@@ -34,7 +34,7 @@ from app.models.profile_reviews import BrilliantCardList, ProfileCustomization
 from app.models.schemas import Platform
 from app.shared.display_name import normalize_display_name
 from app.shared.image_storage import upload_image_bytes
-from app.shared.image_validation import read_upload_bytes_with_limit, sanitize_upload_image_bytes
+from app.shared.image_validation import IMAGE_BYTES, read_upload_bytes_with_limit, sanitize_upload_image_bytes
 from app.shared.public_ids import try_parse_uuid
 from app.shared.protected_admin import is_protected_admin_email, protected_admin_display_name
 from app.shared.signup_helpers import (
@@ -49,7 +49,6 @@ from app.shared.signup_helpers import (
 _BUILTIN_AVATARS = frozenset({
     "/chess/knight.png", "/chess/pieces/wN.svg", "/chess/pieces/bQ.svg", "/chess/pieces/wR.svg",
 })
-_MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 _DISPLAY_NAME_CHANGE_COOLDOWN = timedelta(days=7)
 _WITHDRAW_RECENT_AUTH_WINDOW = timedelta(minutes=5)
 
@@ -720,11 +719,11 @@ async def upload_forum_image_handler(
 ) -> UploadResponse:
     _ = me
     try:
-        data = await read_upload_bytes_with_limit(file, max_bytes=_MAX_UPLOAD_BYTES)
+        data = await read_upload_bytes_with_limit(file, max_bytes=IMAGE_BYTES)
     finally:
         await file.close()
     data, mime = await run_in_threadpool(sanitize_upload_image_bytes, data)
-    if len(data) > _MAX_UPLOAD_BYTES:
+    if len(data) > IMAGE_BYTES:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File too large")
     name = file.filename or "upload"
     url = await upload_image_bytes(

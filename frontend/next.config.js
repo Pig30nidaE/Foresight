@@ -15,6 +15,8 @@ const apiProxyBase = process.env.FORESIGHT_INTERNAL_API_URL || publicApiBase;
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: false,
+  // A 10 MiB board photo also needs its multipart boundary and file headers.
+  experimental: { proxyClientMaxBodySize: "11mb" },
   allowedDevOrigins: ["arena.localhost", "docs.localhost", "console.localhost"],
   // frontend/Dockerfile — .next/standalone 복사
   output: "standalone",

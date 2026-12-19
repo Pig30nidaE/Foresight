@@ -16,6 +16,7 @@ from app.core.config import settings
 from app.core.limiter import limiter
 from app.core.logging_config import access_route, configure_logging
 from app.db.session import engine as db_engine
+from app.shared.image_validation import BOARD_IMAGE_BYTES, IMAGE_BYTES, UploadBodyLimit
 from app.shared.services.lichess import LichessRateLimitedError
 from app.shared.services.incomplete_signup_cleanup import start_incomplete_signup_cleanup_task, stop_incomplete_signup_cleanup_task
 from app.api.routes import player, games, analysis, stats, engine, opening_tier, forum, game_analysis, profile
@@ -72,6 +73,11 @@ def _configured_uploads_dir() -> Path:
 _LOCAL_UPLOADS_DIR = _configured_uploads_dir()
 _LOCAL_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=str(_LOCAL_UPLOADS_DIR)), name="uploads")
+app.add_middleware(UploadBodyLimit, limits={
+    "/api/v1/upload": IMAGE_BYTES,
+    "/api/v1/forum/upload": IMAGE_BYTES,
+    "/api/v1/forum/recognize-board": BOARD_IMAGE_BYTES,
+})
 
 
 @app.middleware("http")
@@ -91,6 +97,8 @@ async def security_headers(request: Request, call_next):
         response.headers["Cache-Control"] = cache
     elif response.status_code >= 400:
         response.headers.setdefault("Cache-Control", "no-store")
+    elif request.url.path.startswith("/uploads/"):
+        response.headers["Cache-Control"] = "private, no-cache"
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault(

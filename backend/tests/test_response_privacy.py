@@ -16,6 +16,35 @@ def client(monkeypatch):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(("path", "mib"), [("upload", 5), ("forum/upload", 5), ("forum/recognize-board", 10)])
+async def test_upload_stops_before_spooling_a_long_body(client, path, mib):
+    chunk = b"x" * (256 * 1024)
+    consumed = 0
+
+    async def stream():
+        nonlocal consumed
+        yield b'--edge\r\nContent-Disposition: form-data; name="file"; filename="board.png"\r\n\r\n'
+        for _ in range(mib * 4 + 4):
+            consumed += 1
+            yield chunk
+        yield b"\r\n--edge--\r\n"
+
+    headers = {"Content-Type": "multipart/form-data; boundary=edge"}
+    async with client:
+        for declared in (True, False):
+            consumed = 0
+            if declared:
+                headers["Content-Length"] = str((mib + 1) * 1024 * 1024)
+            else:
+                del headers["Content-Length"]
+            response = await client.post(f"/api/v1/{path}", content=stream(), headers=headers)
+            assert response.status_code == 400
+            assert response.json() == {"detail": "File too large"}
+            assert "no-store" in response.headers["cache-control"]
+            assert consumed == (0 if declared else mib * 4 + 1)
+
+
+@pytest.mark.anyio
 async def test_bad_query_keeps_field_diagnostic_but_not_input(client):
     async with client:
         response = await client.get("/api/v1/games/lichess/player", params={"max_games": "private-marker"})

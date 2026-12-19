@@ -20,7 +20,7 @@ from app.api.deps import (
 )
 from app.features.profile.services import profile_service
 from app.features.community.domain.board_recognition import RecognitionUnavailable, recognize_board_from_image
-from app.shared.image_validation import read_upload_bytes_with_limit
+from app.shared.image_validation import BOARD_IMAGE_BYTES, read_upload_bytes_with_limit
 from app.features.community.services import forum_service
 from app.features.community.services import forum_read_service, saved_articles
 from app.core.limiter import limiter
@@ -563,7 +563,7 @@ async def recognize_board(
     """Upload a chess board image and get the FEN position back."""
     try:
         async with _recognition_slot:
-            data = await read_upload_bytes_with_limit(file, max_bytes=10 * 1024 * 1024)
+            data = await read_upload_bytes_with_limit(file, max_bytes=BOARD_IMAGE_BYTES)
             return await run_in_threadpool(recognize_board_from_image, data)
     except RecognitionUnavailable as exc:
         logger.exception("Board recognition unavailable")
