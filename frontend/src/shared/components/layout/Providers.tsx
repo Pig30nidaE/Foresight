@@ -35,6 +35,11 @@ function AccountScope({ children }: { children: React.ReactNode }) {
   const segment = useSelectedLayoutSegment();
   const publicSite = segment === "arena" || segment === "docs";
   const userKey = status === "authenticated" ? sessionUserKey(data) : null;
+  // No account owns the loading tree yet. Let the first resolved session
+  // inherit public inputs and queries, but remount on every later owner change.
+  const [initialOwner, setInitialOwner] = useState<string | null>();
+  if (initialOwner === undefined && status !== "loading") setInitialOwner(userKey);
+  const scope = initialOwner === undefined || initialOwner === userKey ? "initial" : userKey ?? "guest";
   const previous = useRef<string | null>(null);
   useLayoutEffect(() => {
     setBackendJwtOwner(userKey);
@@ -46,7 +51,7 @@ function AccountScope({ children }: { children: React.ReactNode }) {
   // Public queries and live streams must not restart when the session resolves.
   return (
     <SettingsProvider>
-      <Queries key={userKey ?? "guest"}>
+      <Queries key={scope}>
         <WithdrawalBoundary>
           <AnalysisQueueProvider userKey={userKey}>{publicSite ? null : children}</AnalysisQueueProvider>
         </WithdrawalBoundary>
