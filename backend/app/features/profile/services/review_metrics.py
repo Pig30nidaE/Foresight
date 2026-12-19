@@ -132,21 +132,21 @@ def analysis_report(rows: Iterable, platform: Platform | None) -> AnalysisReport
     games = wins = draws = losses = mistakes = checks = 0
     newest_rating = oldest_rating = None
     for row in rows:
-        summary, report = row.summary, row.report
+        provider, summary, report = row.platform, row.summary, row.report
         games += 1
         won = summary["result"] == "win"
         wins += won
         draws += summary["result"] == "draw"
         losses += summary["result"] == "loss"
-        platforms.add(row.platform)
+        platforms.add(provider)
         controls.add(summary["time_control"])
-        rating_pools.add((row.platform, summary["time_class"]))
+        rating_pools.add((provider, summary["time_class"]))
         if summary["rating"] is not None:
             if newest_rating is None:
                 newest_rating = summary["rating"]
                 # Lichess supplies the pre-game rating; Chess.com supplies the
                 # post-game rating. Match the record chart's first and last points.
-                if row.platform == Platform.lichess and "rating_change" in report:
+                if provider == Platform.lichess and "rating_change" in report:
                     oldest_rating = newest_rating
                     newest_rating += report["rating_change"]
             else:
@@ -161,12 +161,15 @@ def analysis_report(rows: Iterable, platform: Platform | None) -> AnalysisReport
         for key, (moves, errors) in report["buckets"].items():
             buckets[key].moves += moves
             buckets[key].mistakes += errors
+        if not report["drills"]:
+            continue
+        game = {
+            "saved_game_id": row.id, "game_id": row.game_id, "played_at": row.played_at,
+            "opponent": summary["opponent"], "color": summary["color"],
+        }
         for drill in report["drills"]:
             checks += drill["missed_check"]
-            drills.append(ReportDrill(
-                saved_game_id=row.id, game_id=row.game_id, played_at=row.played_at,
-                opponent=summary["opponent"], color=summary["color"], **drill,
-            ))
+            drills.append(ReportDrill.model_validate(drill | game))
     # Ratings are comparable only within one provider and time class.
     if len(rating_pools) != 1:
         newest_rating = oldest_rating = None
