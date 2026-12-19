@@ -10,6 +10,7 @@ import { highlightsToSquareStyles, mergeAnnotationsForReplayIndex, normalizeBoar
 import { moveLabel } from "../lib/manuscript";
 import { analysisHref } from "../lib/forumPaper";
 import { observeCurrentMove } from "../lib/observeCurrentMove";
+import { focusMoveFromKey, moveFromKey } from "../lib/moveNavigation";
 import { variationLine, type PgnReplayPosition } from "../lib/forumChess";
 import type { Paper, PaperSummary } from "../api";
 import ForumBoardAnnotationLayer from "./ForumBoardAnnotationLayer";
@@ -35,10 +36,14 @@ const MoveRow = memo(function MoveRow({ row, index, branch, select }: {
   if (row.length < 2) return null;
   return <div>
     <b>{branch ? (ko ? "대안" : "Alt.") : (ko ? "실전" : "Game")}</b>
-    <div>{row.map((_, i) => {
+    <div onKeyDown={event => {
+      const next = focusMoveFromKey(event, 0);
+      if (next !== undefined) select(next, branch);
+    }}>{row.map((_, i) => {
       if (!i) return null;
       const current = i === index;
-      return <button key={i} type="button" ref={current ? observeCurrentMove : undefined} aria-current={current ? "step" : undefined}
+      return <button key={i} type="button" value={i} tabIndex={i === Math.max(index, 1) ? 0 : -1}
+        ref={current ? observeCurrentMove : undefined} aria-current={current ? "step" : undefined}
         aria-label={moveLabel(row, i, true)} onClick={() => select(i, branch)}>{moveLabel(row, i)}</button>;
     })}</div>
   </div>;
@@ -79,15 +84,8 @@ export default function ForumPgnReplay({ positions, pgn, annotations, paper, boa
     else setCursor({ step: target, variation: branch });
   }, [alt, onSelect]);
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
-    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    switch (e.key) {
-      case "ArrowLeft": select(Math.max(0, index - 1)); break;
-      case "ArrowRight": select(Math.min(last, index + 1)); break;
-      case "Home": select(0); break;
-      case "End": select(last); break;
-      default: return;
-    }
-    e.preventDefault();
+    const next = moveFromKey(e, index, last);
+    if (next !== undefined) select(next);
   }
   const black = fen.split(" ")[1] === "b";
   const turn = black ? (ko ? "흑 차례" : "Black to move") : (ko ? "백 차례" : "White to move");

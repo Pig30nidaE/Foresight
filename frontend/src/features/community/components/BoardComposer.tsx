@@ -10,6 +10,7 @@ import { analysisHref, categories, FORUM_BODY_LIMIT, FORUM_TITLE_LIMIT, label, P
 import { moveLabel, noPosition, type Attachment } from "../lib/manuscript";
 import type { PgnReplayPosition } from "../lib/forumChess";
 import { observeCurrentMove } from "../lib/observeCurrentMove";
+import { focusMoveFromKey } from "../lib/moveNavigation";
 import styles from "./forum-paper.module.css";
 
 type Props = {
@@ -32,8 +33,12 @@ type Props = {
 };
 
 const AttachedMoves = memo(function AttachedMoves({ positions, ply, changePaper }: Pick<Props, "positions" | "changePaper"> & { ply: number }) {
-  return <p>{positions.map((_, i) => i > 0 && <button type="button" key={i} aria-pressed={i === ply}
-    ref={i === ply ? observeCurrentMove : undefined} className="mr-2 aria-pressed:font-bold aria-pressed:text-chess-accent"
+  return <p onKeyDown={event => {
+    const next = focusMoveFromKey(event, 1);
+    if (next !== undefined) changePaper({ ply: next });
+  }}>{positions.map((_, i) => i > 0 && <button type="button" key={i} value={i} tabIndex={i === Math.max(1, ply) ? 0 : -1}
+    aria-pressed={i === ply} aria-label={moveLabel(positions, i, true)} ref={i === ply ? observeCurrentMove : undefined}
+    className="mr-2 aria-pressed:font-bold aria-pressed:text-chess-accent"
     onClick={() => changePaper({ ply: i })}>{moveLabel(positions, i)}</button>)}</p>;
 });
 
