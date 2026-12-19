@@ -21,10 +21,11 @@ type ActivityProps = {
   total: number;
   onPage: (page: number) => void;
   busy?: boolean;
+  failure?: { error: Error; retry: () => void };
   totals?: { posts: number; comments: number };
 };
 
-export function Activity({ tab, onTab, items, page, total, onPage, busy, totals }: ActivityProps) {
+export function Activity({ tab, onTab, items, page, total, onPage, busy, failure, totals }: ActivityProps) {
   const { language, t } = useTranslation();
   return (
     <section className="mt-8 border-t border-chess-border" aria-busy={busy}>
@@ -32,7 +33,7 @@ export function Activity({ tab, onTab, items, page, total, onPage, busy, totals 
         <button type="button" aria-pressed={tab === "posts"} onClick={() => onTab("posts")}>{t("profilePublic.tabPosts")} {totals?.posts}</button>
         <button type="button" aria-pressed={tab === "comments"} onClick={() => onTab("comments")}>{t("profilePublic.commentsTab")} {totals?.comments}</button>
       </div>
-      {busy ? <Loading /> : items.length ? items.map((item) => {
+      {busy ? <Loading /> : failure ? <ErrorMessage {...failure} /> : items.length ? items.map((item) => {
         const comment = "post_id" in item;
         const preview = comment ? item.body : forumExcerpt(item.body_preview ?? "");
         const href = forumPostHref(comment ? { id: item.post_id, public_id: item.post_public_id, board_category: item.post_board_category } : item);
@@ -44,7 +45,7 @@ export function Activity({ tab, onTab, items, page, total, onPage, busy, totals 
           </article>
         );
       }) : <p className="py-6 text-sm text-chess-muted">{t(tab === "posts" ? "profilePublic.emptyPosts" : "profilePublic.emptyComments")}</p>}
-      <Pager page={page} size={activitySize} total={total} onPage={onPage} busy={busy} />
+      {!failure && <Pager page={page} size={activitySize} total={total} onPage={onPage} busy={busy} />}
     </section>
   );
 }
@@ -61,10 +62,8 @@ export default function MyActivity({ userId }: { userId: string }) {
     },
   });
   return (
-    <>
-      <Activity tab={tab} page={page} items={activity.data?.items ?? []} total={activity.data?.total ?? 0} onPage={setPage}
-        onTab={(next) => { setTab(next); setPage(1); }} busy={activity.isPending} />
-      <ErrorMessage error={activity.error} retry={activity.refetch} />
-    </>
+    <Activity tab={tab} page={page} items={activity.data?.items ?? []} total={activity.data?.total ?? 0} onPage={setPage}
+      onTab={(next) => { setTab(next); setPage(1); }} busy={activity.isPending || (activity.isError && activity.isFetching)}
+      failure={activity.isError ? { error: activity.error, retry: activity.refetch } : undefined} />
   );
 }
