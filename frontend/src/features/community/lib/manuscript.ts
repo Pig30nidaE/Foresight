@@ -63,21 +63,3 @@ export function moveLabel(positions: PgnReplayPosition[], index: number, full = 
   const prefix = side === "w" ? `${num}.` : (full || index === 1 ? `${num}...` : "");
   return prefix + positions[index].san;
 }
-
-/** A variation is a short, legal SAN continuation from a specific main-line position. */
-export function variationLine(fen: string | undefined, text?: string) {
-  if (!text?.trim()) return [];
-  if (!fen) return null;
-  try {
-    const board = new Chess(fen);
-    const line: PgnReplayPosition[] = [{ fen, san: "" }];
-    const tokens = text.replace(/\d+\.{1,3}/g, " ").trim().split(/\s+/);
-    for (const token of tokens) {
-      const { san, from, to } = board.move(token);
-      line.push({ fen: board.fen(), san, from, to });
-    }
-    return line;
-  } catch {
-    return null;
-  }
-}

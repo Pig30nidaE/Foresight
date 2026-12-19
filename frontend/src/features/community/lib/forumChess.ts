@@ -217,6 +217,30 @@ export function readPgnRecord(text: string): PgnRecord | null {
 
 export type PgnReplayPosition = { fen: string; san: string; from?: string; to?: string };
 
+/** A short continuation from one specific main-line position. */
+export function variationLine(fen: string | undefined, text?: string) {
+  const source = text?.trim();
+  if (!source) return [];
+  if (!fen) return null;
+  try {
+    const board = new Chess(fen);
+    const line: PgnReplayPosition[] = [{ fen, san: "" }];
+    // Consume the entire line. A number belongs to the following move, never
+    // to the end of the line or to a second number.
+    const tokens = /(?:\d+\.(?:\.\.)?\s*)?([^\s.]+)(?:\s+|$)/y;
+    while (tokens.lastIndex < source.length) {
+      const token = tokens.exec(source)?.[1];
+      if (!token) return null;
+      const { san, from, to, after } = board.move(token);
+      if (san === "--") return null;
+      line.push({ fen: after, san, from, to });
+    }
+    return line;
+  } catch {
+    return null;
+  }
+}
+
 /** PGN에서 수가 하나 이상이면 단계별 FEN·SAN 배열, 아니면 null. */
 export function positionsFromPgnText(pgn: string): PgnReplayPosition[] | null {
   const trimmed = pgn?.trim();

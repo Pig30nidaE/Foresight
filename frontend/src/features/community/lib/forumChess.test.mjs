@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyFenStringToBoard, positionsFromPgnText, readPgnRecord } from "./forumChess.ts";
+import { applyFenStringToBoard, positionsFromPgnText, readPgnRecord, variationLine } from "./forumChess.ts";
 import { analysisHref } from "./forumPaper.ts";
 
 test("analysis links keep the selected position when UTF-8 annotations make a short game too long", () => {
@@ -11,6 +11,17 @@ test("analysis links keep the selected position when UTF-8 annotations make a sh
   const long = target(short.replace("주석", "가".repeat(3200)));
   assert.deepEqual(Object.fromEntries(long.searchParams), { fen });
   assert.ok(long.href.length < 8192);
+});
+
+test("a variation cannot omit a move, pass a turn or keep only its legal prefix", () => {
+  const [start, afterE4, ...continuation] = positionsFromPgnText("1. e4 e5 2. Bc4 *");
+  for (const bad of ["1...", "e5 2.", "e5 2. 2.Bc4", "1..e5", "--?!", "e5 --", "e5 Bc4 xxx"]) {
+    assert.equal(variationLine(afterE4.fen, bad), null, bad);
+  }
+  for (const valid of ["e5 Bc4", "1... e5 2.Bc4?!", "e7e5 f1c4"]) {
+    assert.deepEqual(variationLine(afterE4.fen, valid).slice(1), continuation, valid);
+  }
+  assert.deepEqual(variationLine(start.fen, "  "), []);
 });
 
 test("escaped PGN lines are retained on edit and ignored during main-line replay", () => {
