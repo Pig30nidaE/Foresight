@@ -6,6 +6,7 @@ import { type QueryClient, type QueryFilters, useQueryClient } from "@tanstack/r
 import { saveMyAnalyzedGame } from "@/features/user-profile/api";
 import { streamGameAnalysis } from "@/shared/lib/api";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
+import { REVIEW_DEPTHS } from "@/shared/lib/gameAnalysisHref";
 import { clearTransfers, settingsKey } from "@/shared/lib/accountStorage";
 import type { AnalyzedMove, AnalysisSSEEvent, BothPlayersAnalysis, Platform, ReviewPhase } from "@/shared/types";
 import { CACHE_LIMIT, readCompletedReviews, reviewId, writeCompletedReviews } from "./completedReviews";
@@ -72,7 +73,7 @@ class AnalysisQueueStore {
   private active: { id: string; controller: AbortController } | null = null;
 
   constructor(private readonly storageKey: string, private readonly client: QueryClient) {
-    this.completed = typeof window === "undefined" ? new Map() : readCompletedReviews(storageKey);
+    this.completed = typeof window === "undefined" ? new Map() : readCompletedReviews(storageKey, REVIEW_DEPTHS);
   }
 
   // Cache eviction is not deletion. Signal explicit removals separately, even
@@ -81,7 +82,7 @@ class AnalysisQueueStore {
 
   private syncCompleted = (event: StorageEvent) => {
     if (event.key !== this.storageKey && event.key !== null) return;
-    this.completed = readCompletedReviews(this.storageKey);
+    this.completed = readCompletedReviews(this.storageKey, REVIEW_DEPTHS);
     // getItem() also reads from completed; publish a new snapshot for consumers.
     this.items = this.items.slice();
     this.emit();
