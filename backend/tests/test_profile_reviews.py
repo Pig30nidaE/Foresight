@@ -22,6 +22,7 @@ from app.api.deps import get_current_user, get_optional_current_user, get_token_
 from app.api.routes import forum, game_analysis, profile, studies
 from app.core.config import settings
 from app.core.limiter import limiter
+from app.core.security import create_access_token
 from app.db.base import Base
 from app.db.models.forum import (
     AccountDeletionSurvey, BrilliantCard, Comment, ModerationLog, Post, PostLike, Report,
@@ -527,6 +528,48 @@ async def test_removed_answers_and_threads_disappear_from_public_activity(client
         assert (await http.get(url)).json() == {"total": 0, "items": []}
     assert (await http.get("/users/second")).json()["comments_total"] == 0
     assert (await http.get("/users/first")).json()["posts_total"] == 0
+
+
+@pytest.mark.anyio
+async def test_expired_or_invalid_credentials_never_publish_as_guest(client, monkeypatch):
+    _, sessions = client
+    monkeypatch.setattr(settings, "JWT_SECRET", "fixture-only-key-for-posting-with-a-session")
+    monkeypatch.setattr(settings, "BRIDGE_JWT_SECRET", "")
+    claims = dict(sub="google:first", provider="google", provider_account_id="first",
+                  email=None, name="First", picture=None)
+    expired = create_access_token(**claims, expires_delta=timedelta(minutes=-1))
+    renewed = create_access_token(**claims, expires_delta=timedelta(minutes=5))
+
+    async def connection():
+        async with sessions() as db:
+            yield db
+
+    # Use the real auth dependencies for both signed and guest requests.
+    app = FastAPI()
+    app.state.limiter = limiter
+    app.include_router(forum.router)
+    app.dependency_overrides[get_async_session] = connection
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+        article = {"title": "Author", "body": "Post"}
+        post = await http.post("/posts", json=article)
+        assert post.status_code == 201
+        url = f"/posts/{post.json()['id']}"
+        assert (await http.get(url, headers={"Authorization": f"Bearer {expired}"})).status_code == 200
+        for path, body in [("/posts", article), ("/board/posts", {**article, "kind": "free"}),
+                           (url + "/comments", {"body": "Comment"})]:
+            for auth in [f"Bearer {expired}", "Bearer malformed", "Basic invalid", ""]:
+                result = await http.post(path, json=body, headers={"Authorization": auth})
+                assert result.status_code == 401
+            signed = await http.post(path, json=body, headers={"Authorization": f"Bearer {renewed}"})
+            assert signed.status_code == 201
+        assert (await http.post(url + "/comments", json={"body": "Guest"})).status_code == 201
+
+    async with sessions() as db:
+        owner = await db.scalar(select(User.id).where(User.public_id == "first"))
+        authors = list(await db.scalars(select(Post.author_id)))
+        assert authors.count(None) == 1 and authors.count(owner) == 2 and len(authors) == 3
+        comments = (await db.execute(select(Comment.body, Comment.author_id))).all()
+        assert sorted(comments) == [("Comment", owner), ("Guest", None)]
 
 
 @pytest.mark.anyio

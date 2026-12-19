@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import jwt
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 from app.api.deps import (
     get_current_admin,
@@ -92,7 +92,8 @@ class TokenDependencyTests(unittest.IsolatedAsyncioTestCase):
              patch.object(settings, "JWT_ISSUER", "test-issuer"):
             token = jwt.encode(claims, secret, algorithm="HS256")
             self.assertEqual((await get_token_payload(f"Bearer {token}"))["sub"], "user-1")
-            self.assertIsNone(await get_optional_token_payload("Bearer malformed"))
+            read = Request({"type": "http", "method": "GET"})
+            self.assertIsNone(await get_optional_token_payload(read, "Bearer malformed"))
             with self.assertRaises(HTTPException) as ctx:
                 await get_token_payload("Bearer malformed")
             self.assertEqual(ctx.exception.status_code, 401)

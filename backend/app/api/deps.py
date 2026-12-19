@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import Depends, Header, HTTPException, Path, Query, status
+from fastapi import Depends, Header, HTTPException, Path, Query, Request, status
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
@@ -40,15 +40,19 @@ async def get_token_payload(
 
 
 async def get_optional_token_payload(
+    request: Request,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
 ) -> dict | None:
-    token = _bearer_token(authorization)
-    if not token:
+    if authorization is None:
         return None
     try:
-        return decode_access_token(token)
-    except HTTPException:
-        return None
+        return await get_token_payload(authorization)
+    except HTTPException as exc:
+        # Public reads tolerate expired sessions. Never turn a signed write into
+        # an anonymous one: the client needs a 401 to renew and retry as its owner.
+        if request.method in {"GET", "HEAD"} and exc.status_code == 401:
+            return None
+        raise
 
 
 async def upsert_user_from_claims(db: AsyncSession, claims: dict) -> User:
