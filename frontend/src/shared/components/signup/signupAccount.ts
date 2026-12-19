@@ -23,7 +23,7 @@ export async function getSignupAccount(client: QueryClient, owner: string | null
   try {
     // Join the navbar's in-flight read, but recheck a previous visit to the form.
     return await client.fetchQuery({
-      queryKey: myProfileKey(owner), staleTime: 0, retry: false, queryFn: () => getMeProfile(token),
+      queryKey: myProfileKey(owner), staleTime: 0, retry: false, queryFn: ({ signal }) => getMeProfile(token, signal),
     });
   } catch (error) {
     // A conflict can also prevent creation of the OAuth user before /me runs.

@@ -55,9 +55,9 @@ export default function MyActivity({ userId }: { userId: string }) {
   const activity = useQuery({
     queryKey: ["my-activity", userId, tab, page],
     staleTime: 0,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const token = await profileToken();
-      return tab === "posts" ? getMyPosts(token, page, activitySize) : getMyComments(token, page, activitySize);
+      return tab === "posts" ? getMyPosts(token, page, activitySize, { signal }) : getMyComments(token, page, activitySize, signal);
     },
   });
   return (

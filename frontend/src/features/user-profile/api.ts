@@ -43,9 +43,9 @@ export type SaveAnalyzedGamePayload = {
   dashboard_href?: string | null;
 };
 
-export const getMeProfile = async (token: string): Promise<MeProfile> => {
+export const getMeProfile = async (token: string, signal?: AbortSignal): Promise<MeProfile> => {
   const { data } = await api.get<MeProfile>("/me", {
-    headers: authHeaders(token),
+    headers: authHeaders(token), signal,
   });
   return data;
 };
@@ -67,10 +67,11 @@ export const getMyComments = async (
   token: string,
   page: number,
   pageSize: number,
+  signal: AbortSignal,
 ): Promise<PaginatedProfileList<ProfileCommentItem>> => {
   const { data } = await api.get<PaginatedProfileList<ProfileCommentItem>>("/me/comments", {
     params: { page, page_size: pageSize },
-    headers: authHeaders(token),
+    headers: authHeaders(token), signal,
   });
   return data;
 };
@@ -89,8 +90,9 @@ export const getMyAnalyzedGames = async (
   token: string,
   page: number,
   pageSize: number,
-  q?: string,
-  depth?: number,
+  q: string,
+  depth: number | undefined,
+  signal: AbortSignal,
 ): Promise<PaginatedProfileList<SavedAnalyzedGameItem>> => {
   const { data } = await api.get<PaginatedProfileList<SavedAnalyzedGameItem>>("/me/analyzed-games", {
     params: {
@@ -99,7 +101,7 @@ export const getMyAnalyzedGames = async (
       ...(q && q.trim() ? { q: q.trim() } : {}),
       ...(typeof depth === "number" ? { depth } : {}),
     },
-    headers: authHeaders(token),
+    headers: authHeaders(token), signal,
   });
   return data;
 };

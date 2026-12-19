@@ -14,10 +14,10 @@ export function useMyProfile() {
   return useQuery({
     queryKey: myProfileKey(user),
     enabled: status === "authenticated" && !!user,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const token = await getBackendJwt();
       if (!token) throw new Error("로그인이 필요합니다.");
-      return getMeProfile(token);
+      return getMeProfile(token, signal);
     },
   });
 }

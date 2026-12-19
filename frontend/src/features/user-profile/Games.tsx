@@ -22,7 +22,7 @@ export default function Games({ userId }: { userId: string }) {
   const [selectedId, setSelected] = useState<string | null>(null);
   const games = useQuery({
     queryKey: ["analyzed-games", userId, page, query, depth],
-    queryFn: async () => getMyAnalyzedGames(await profileToken(), page, pageSize, query, depth),
+    queryFn: async ({ signal }) => getMyAnalyzedGames(await profileToken(), page, pageSize, query, depth, signal),
   });
   const selected = selectedId ? games.data?.items.find(game => game.id === selectedId) : null;
   if (selectedId && games.data && !selected) setSelected(null);
