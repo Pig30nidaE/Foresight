@@ -49,6 +49,8 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
   const [blocks, setBlocks] = useState(() => board ? [paragraph(initial.body)] : readBlocks(initial.body));
   const body = useMemo(() => writeBlocks(blocks), [blocks]);
   const [paper, setPaper] = useState(initial.paper ?? { ...emptyPaper, topic: null, ply: null });
+  // Move notes and the published starting position belong to the main line.
+  const [alternativeStep, setAlternativeStep] = useState<number | null>(null);
   const [chosenKind, setKind] = useState<BoardKind>();
   const category = params.get("category");
   const official = account.me?.role === "admin" && (category === "notice" || category === "patch") ? category : undefined;
@@ -84,7 +86,10 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
   const current = Math.min(paper.ply ?? 0, positions.length - 1);
   const draft: ArticleDraft = { ...attachment, title, body, paper, thumbnail_image_url: thumbnail };
   const cancel = onClose ?? (() => router.replace(board ? "/board" : "/forum"));
-  const changePaper = (changes: Partial<Paper>) => setPaper(prev => ({ ...prev, ...changes }));
+  function changePaper(changes: Partial<Paper>) {
+    if ("variation" in changes || "variation_ply" in changes || "ply" in changes) setAlternativeStep(null);
+    setPaper(prev => ({ ...prev, ...changes }));
+  }
   const openDialog = (next: Dialog) => { setError(""); setMessage(""); setDialog(next); };
   const closeDialog = () => { if (!busy) { setError(""); setDialog(undefined); } };
   const shareUrl = shareToken && typeof window !== "undefined" ? `${window.location.origin}/forum?shared=${encodeURIComponent(shareToken)}` : "";
@@ -216,12 +221,17 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
           && target.type !== "file" && !target.closest("dialog")) lastField.current = target;
     }}>
       <ForumPaperEditor title={title} setTitle={setTitle} blocks={blocks} setBlocks={setBlocks} paper={paper} changePaper={changePaper}
-        move={hasBoard ? moveLabel(positions, current, true) || (ko ? "국면" : "Position") : ""}
+        move={hasBoard && alternativeStep === null ? moveLabel(positions, current, true) || (ko ? "국면" : "Position") : ""}
         canUpload={account.authenticated} onUploadChange={active => setUploads(n => n + (active ? 1 : -1))} setError={setError}
         onBoardOpen={() => setBoardOpen(true)} thumbnail={thumbnail} setThumbnail={setThumbnail} />
       <aside className="min-w-0">
         {hasBoard ? <>
-          <ForumPositionFigure fen={attachment.fen_initial} pgn={attachment.pgn_text} annotations={attachment.board_annotations} paper={paper} onPly={ply => changePaper({ ply })} />
+          <ForumPositionFigure fen={attachment.fen_initial} pgn={attachment.pgn_text} annotations={attachment.board_annotations} paper={paper}
+            control={{
+              step: alternativeStep ?? current,
+              variation: alternativeStep !== null,
+              select: (step, variation) => variation ? setAlternativeStep(step) : changePaper({ ply: step }),
+            }} />
           <div className={styles.metadata}>
             <label>{ko ? "대안" : "Alternative"} <select aria-label={ko ? "시작 수" : "Branch from"} value={paper.variation_ply} onChange={e => changePaper({ variation_ply: Number(e.target.value) })}>
               {positions.map((_, i) => <option key={i} value={i}>{i ? moveLabel(positions, i, true) : ko ? "처음" : "Start"}</option>)}

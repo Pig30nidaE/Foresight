@@ -14,6 +14,9 @@ import type { Paper } from "../api";
 import ForumBoardAnnotationLayer from "./ForumBoardAnnotationLayer";
 import styles from "./forum-paper.module.css";
 
+type Cursor = { step: number; variation: boolean };
+export type ReplayControl = Cursor & { select: (step: number, variation: boolean) => void };
+
 type Props = {
   positions: PgnReplayPosition[];
   pgn?: string | null;
@@ -21,15 +24,17 @@ type Props = {
   paper?: Paper | null;
   board?: boolean;
   published?: boolean;
-  onPly?: (index: number) => void;
+  control?: ReplayControl;
 };
 
-export default function ForumPgnReplay({ positions, pgn, annotations, paper, board, published, onPly }: Props) {
+export default function ForumPgnReplay({ positions, pgn, annotations, paper, board, published, control }: Props) {
   const { language, t } = useTranslation();
   const id = useId();
   const ko = language === "ko";
-  const [step, setStep] = useState(paper?.ply ?? (board ? positions.length - 1 : 0));
-  const [variation, setVariation] = useState(false);
+  const [cursor, setCursor] = useState<Cursor>(() => ({
+    step: paper?.ply ?? (board ? positions.length - 1 : 0), variation: false,
+  }));
+  const { step, variation } = control ?? cursor;
   const branchFen = positions[paper?.variation_ply ?? 0]?.fen;
   const alternative = useMemo(() => variationLine(branchFen, paper?.variation), [branchFen, paper?.variation]);
   const alt = variation && alternative && alternative.length > 1;
@@ -62,9 +67,8 @@ export default function ForumPgnReplay({ positions, pgn, annotations, paper, boa
   }, [index, alt]);
 
   function select(target: number, branch = Boolean(alt)) {
-    setVariation(branch);
-    setStep(target);
-    if (!branch) onPly?.(target);
+    if (control) control.select(target, branch);
+    else setCursor({ step: target, variation: branch });
   }
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;

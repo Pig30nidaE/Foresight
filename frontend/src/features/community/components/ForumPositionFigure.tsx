@@ -3,7 +3,7 @@
 import { useMemo } from "react";
 import { positionLine } from "../lib/manuscript";
 import type { Paper } from "../api";
-import ForumPgnReplay from "./ForumPgnReplay";
+import ForumPgnReplay, { type ReplayControl } from "./ForumPgnReplay";
 import styles from "./forum-paper.module.css";
 
 type Props = {
@@ -13,7 +13,7 @@ type Props = {
   paper?: Paper | null;
   board?: boolean;
   published?: boolean;
-  onPly?: (index: number) => void;
+  control?: ReplayControl;
 };
 
 export default function ForumPositionFigure({ fen, pgn, board, ...props }: Props) {
