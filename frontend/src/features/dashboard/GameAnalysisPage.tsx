@@ -102,11 +102,18 @@ function GameAnalysisPageContent({ saved }: { saved?: SavedAnalyzedGameDetail })
   const queueLabel = saved?.label ?? queueItem?.label ?? (targetGame ? `${date ? `${date} · ` : ""}${targetGame.white} vs ${targetGame.black}` : gameId);
 
   useEffect(() => {
-    if (!autoStart || !isSignedIn || !inputPgn || autoStarted.current === reviewKey) return;
+    if (!autoStart || !isSignedIn || (!inputPgn && !queueItem) || autoStarted.current === reviewKey) return;
     autoStarted.current = reviewKey;
-    if (queueItem && queueItem.status !== "error") return;
+    // A queued or cached review already fulfilled this intent. Don't recreate it
+    // if another tab deletes it or the user returns through browser history.
+    if (!saved) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("autostart");
+      window.history.replaceState(null, "", url);
+    }
+    if (!inputPgn || (queueItem && queueItem.status !== "error")) return;
     queue.enqueue(platform, gameId, inputPgn, depth, queueLabel, dashboardHref, proof, saved?.id);
-  }, [autoStart, dashboardHref, depth, gameId, isSignedIn, platform, queue, queueItem, queueLabel, reviewKey, inputPgn, proof, saved?.id]);
+  }, [autoStart, dashboardHref, depth, gameId, isSignedIn, platform, queue, queueItem, queueLabel, reviewKey, inputPgn, proof, saved]);
 
   const startAnalysis = () => {
     if (!isSignedIn) { void signIn(); return; }
