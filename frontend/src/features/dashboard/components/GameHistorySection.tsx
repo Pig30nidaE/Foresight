@@ -38,6 +38,7 @@ export default function GameHistorySection({ profile, control, rows, stats, focu
   const [outcome, setOutcome] = useState<GameResult | "all">("all");
   const [page, setPage] = useState(focusIndex < 0 ? 0 : Math.floor(focusIndex / pageSize));
   const heading = useRef<HTMLDivElement>(null);
+  const navigation = useRef(0);
   const filtered = side === "all" && outcome === "all" ? rows : rows.filter((row) =>
     (outcome === "all" || row.game.result === outcome) && (side === "all" || row.side === side));
   const pageCount = Math.ceil(filtered.length / pageSize);
@@ -70,9 +71,22 @@ export default function GameHistorySection({ profile, control, rows, stats, focu
       accuracy={accuracyFor(row)} reviewed={!!(reviewed.has(game.game_id) || queue.getItem(platform, game.game_id, stockfishDepth, game.pgn)?.result)} />;
   }
 
-  function goToPage(index: number) {
+  function selectPage(index: number) {
+    navigation.current++;
     setPage(index);
+  }
+
+  function goToPage(index: number) {
+    selectPage(index);
     heading.current?.scrollIntoView({ block: "nearest" });
+  }
+
+  async function loadOlder() {
+    const started = navigation.current;
+    // Keep the new rows, but don't override a newer filter or page selection.
+    if (await loadMore() && navigation.current === started) {
+      goToPage(Math.floor(filtered.length / pageSize));
+    }
   }
 
   const empty = platform === "chess.com" && control === "classical"
@@ -108,14 +122,14 @@ export default function GameHistorySection({ profile, control, rows, stats, focu
       <div>
         <label>
           <select aria-label={en ? "Result" : "대국 결과"} value={outcome}
-            onChange={(e) => { setOutcome(e.target.value as typeof outcome); setPage(0); }}>
+            onChange={(e) => { setOutcome(e.target.value as typeof outcome); selectPage(0); }}>
             <option value="all">{en ? "All results" : "전체 결과"}</option>
             {(["win", "draw", "loss"] as const).map((value) => <option key={value} value={value}>{t(`gh.card.${value}`)}</option>)}
           </select><ChevronDown size={14} />
         </label>
         <label>
           <select aria-label={en ? "Player color" : "플레이어 진영"} value={side}
-            onChange={(e) => { setSide(e.target.value as typeof side); setPage(0); }}>
+            onChange={(e) => { setSide(e.target.value as typeof side); selectPage(0); }}>
             <option value="all">{en ? "Both sides" : "모든 진영"}</option>
             <option value="white">{t("gh.card.white")}</option>
             <option value="black">{t("gh.card.black")}</option>
@@ -136,9 +150,7 @@ export default function GameHistorySection({ profile, control, rows, stats, focu
         <button type="button" aria-label={en ? "Next page" : "다음 페이지"} disabled={activePage + 1 >= pageCount}
           onClick={() => goToPage(activePage + 1)}><ChevronRight size={16} /></button>
       </div>}
-      {hasMore && <button type="button" disabled={loadingMore} onClick={async () => {
-        if (await loadMore()) goToPage(Math.floor(filtered.length / pageSize));
-      }}>
+      {hasMore && <button type="button" disabled={loadingMore} onClick={loadOlder}>
         {loadingMore ? t("dh.loading") : t("gh.btn.loadMore")}
       </button>}
     </nav>}
