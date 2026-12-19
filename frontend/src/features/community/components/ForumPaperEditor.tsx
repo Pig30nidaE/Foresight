@@ -3,7 +3,10 @@
 import { useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { Bold, Code2, Import, List, MoreHorizontal, PenLine } from "lucide-react";
 import { useTranslation } from "@/shared/lib/i18n";
-import { blankTable, nextFootnoteNumber, paragraph, readBlocks, removeBlock, writeBlocks, type PaperBlock } from "../lib/paperBlocks";
+import {
+  blankTable, nextFootnoteNumber, paragraph, readBlocks, readCaption, referenceCaption,
+  referenceFields, removeBlock, writeBlocks, type PaperBlock,
+} from "../lib/paperBlocks";
 import { FORUM_BODY_LIMIT, FORUM_TITLE_LIMIT, PAPER_LIMITS } from "../lib/forumPaper";
 import type { Paper } from "../api";
 import ForumImageUploadButton from "./ForumImageUploadButton";
@@ -34,7 +37,7 @@ export default function ForumPaperEditor({ title, setTitle, blocks, setBlocks, p
   const [source, setSource] = useState(false);
   const [reference, setReference] = useState<number>();
   const selected = reference !== undefined ? blocks[reference] : undefined;
-  const citation = selected?.type === "reference" ? selected : undefined;
+  const citation = selected?.type === "reference" ? { ...referenceFields(selected.caption), url: selected.url } : undefined;
   const fields = useRef(new Map<number, HTMLTextAreaElement>());
   const active = useRef(0);
   const note = useRef<HTMLTextAreaElement>(null);
@@ -138,7 +141,7 @@ export default function ForumPaperEditor({ title, setTitle, blocks, setBlocks, p
       {blocks.map((block, i) => {
         if (block.type === "table") return <PaperTable key={i} rows={block.rows} onChange={rows => setBlocks(blocks.with(i, { type: "table", rows }))} onRemove={() => remove(i)} />;
         if (block.type === "reference") return <div key={i} className={styles.footnote}>
-          <b>{block.label}</b><a target="_blank" rel="noopener noreferrer" href={block.url} className="text-chess-analysis underline">{[block.publisher, block.title].filter(Boolean).join(" · ")}</a>
+          <b>{block.label}</b><a target="_blank" rel="noopener noreferrer" href={block.url} className="text-chess-analysis underline">{readCaption(block.caption)}</a>
           <button type="button" className={styles.iconButton} aria-label={ko ? "참고문헌 편집" : "Edit reference"} onClick={() => setReference(i)}><PenLine size={15} /></button>
         </div>;
         const hint = block.type === "heading" ? (ko ? "소제목" : "Heading") : block.type === "quote" ? (ko ? "인용" : "Quote") : block.type === "footnote" ? `${ko ? "각주" : "Note"} ${block.number}` : t("forum.body");
@@ -173,11 +176,11 @@ export default function ForumPaperEditor({ title, setTitle, blocks, setBlocks, p
         const href = String(data.get("url")).replaceAll("(", "%28").replaceAll(")", "%29");
         setBlocks(blocks.toSpliced(reference, citation ? 1 : 0, {
           type: "reference", label: ko ? "참고문헌" : "Reference", url: href,
-          title: String(data.get("title")).trim(), publisher: String(data.get("publisher")).trim(),
+          caption: referenceCaption(String(data.get("publisher")).trim(), String(data.get("title")).trim()),
         }));
         setReference(undefined);
       }}>
-        <label>{ko ? "자료명" : "Title"}<input name="title" defaultValue={citation?.title} required /></label>
+        <label>{ko ? "자료명" : "Title"}<input name="title" defaultValue={citation?.title} pattern=".*\S.*" required /></label>
         <label>{ko ? "저자·발행처" : "Author or publisher"}<input name="publisher" defaultValue={citation?.publisher} /></label>
         <label>{ko ? "링크" : "URL"}<input type="url" name="url" defaultValue={citation?.url} pattern="https?://.+" required /></label>
         <footer>

@@ -5,7 +5,7 @@ import { visit } from "unist-util-visit";
 
 export type TextBlock = { type: "prose" | "heading" | "quote" | "footnote"; text: string; number?: number };
 export type TableBlock = { type: "table"; rows: string[][] };
-export type ReferenceBlock = { type: "reference"; label: string; title: string; publisher: string; url: string };
+export type ReferenceBlock = { type: "reference"; label: string; caption: string; url: string };
 export type PaperBlock = TextBlock | TableBlock | ReferenceBlock;
 
 export function paragraph(text = ""): TextBlock {
@@ -28,14 +28,36 @@ function readCell(value: string) {
     slashes.slice(0, slashes.length >> 1) + (token === "<br>" && slashes.length % 2 === 0 ? "\n" : token));
 }
 
+// The visible middle dot separates the two form fields. Encode dots inside
+// either field so reopening a title-only citation never invents a publisher.
+function writeCaption(value: string) {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+    .replaceAll(/(?<= )·(?= )/g, "&#183;").replaceAll(/[\\[\]*_~`]/g, "\\$&");
+}
+
+export function referenceCaption(publisher: string, title: string) {
+  return publisher ? `${writeCaption(publisher)} · ${writeCaption(title)}` : writeCaption(title);
+}
+
+export function readCaption(value: string) {
+  return value.replaceAll(/\\([\\[\]*_~`])/g, "$1").replaceAll("&#183;", "·")
+    .replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+}
+
+export function referenceFields(caption: string) {
+  const split = caption.indexOf(" · ");
+  return split < 0
+    ? { title: readCaption(caption), publisher: "" }
+    : { title: readCaption(caption.slice(split + 3)), publisher: readCaption(caption.slice(0, split)) };
+}
+
 /** Only claim our own Markdown subset. Preserve arbitrary GFM, HTML and code as source. */
 function parseBlock(text: string): PaperBlock {
   if (/^## [^\n]*$/.test(text)) return { type: "heading", text: text.slice(3) };
   const reference = text.match(/^\*\*(참고문헌|Reference)\*\*　\[(.+)\]\((https?:\/\/[^\s)]+)\)$/);
   if (reference) {
     const [, label, caption, url] = reference;
-    const [publisher, title] = caption.split(" · ");
-    return { type: "reference", label, title: title ?? publisher, publisher: title ? publisher : "", url };
+    return { type: "reference", label, caption, url };
   }
   const note = text.match(/^\[\^(\d+)\]: (.*(?:\n    .*)*)$/);
   if (note) return { type: "footnote", number: Number(note[1]), text: note[2].replaceAll("\n    ", "\n") };
@@ -61,10 +83,7 @@ function writeBlock(block: PaperBlock) {
       lines.splice(1, 0, `|${" --- |".repeat(block.rows[0].length)}`);
       return lines.join("\n");
     }
-    case "reference": {
-      const caption = [block.publisher, block.title].filter(Boolean).join(" · ");
-      return `**${block.label}**　[${caption}](${block.url})`;
-    }
+    case "reference": return `**${block.label}**　[${block.caption}](${block.url})`;
     case "heading": return `## ${block.text}`;
     case "quote": return `> ${block.text.replaceAll("\n", "\n> ")}`;
     case "footnote": return `[^${block.number}]: ${block.text.replaceAll("\n", "\n    ")}`;

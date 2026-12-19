@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { blankTable, nextFootnoteNumber, paragraph, readBlocks, removeBlock, writeBlocks } from "./paperBlocks.ts";
+import {
+  blankTable, nextFootnoteNumber, paragraph, readBlocks, referenceCaption,
+  referenceFields, removeBlock, writeBlocks,
+} from "./paperBlocks.ts";
 
 test("a Markdown table can be edited again without losing escapes, newlines or neighboring prose", () => {
   const table = blankTable();
@@ -25,6 +28,21 @@ test("escaped separators keep later columns in place and literal break tags diff
   assert.ok(source.includes(String.raw`| A\\\|B | C\\\\\|D | 첫 줄<br>둘째 줄 |  |`));
   assert.ok(source.includes(String.raw`| \<br> | \\\<br> | 끝\\<br>다음 | 옆 칸 |`));
   assert.deepEqual(readBlocks(source), [table]);
+});
+
+test("middle dots in citation titles and publishers are not mistaken for field boundaries", () => {
+  const source = { type: "reference", label: "참고문헌", caption: referenceCaption("", "백 · 흑"), url: "https://example.org/ref?a=1&b=2" };
+  const publisher = "A · B & C";
+  const title = "역슬래시\\] *둘* <제목> &#183; · · 개정판";
+  const blocks = [source, paragraph("Between sources"), { ...source, label: "Reference", caption: referenceCaption(publisher, title) }];
+  const body = writeBlocks(blocks);
+  assert.ok(body.includes("[백 &#183; 흑]("));
+  const reopened = readBlocks(body);
+  assert.deepEqual(referenceFields(reopened[0].caption), { publisher: "", title: "백 · 흑" });
+  assert.deepEqual(referenceFields(reopened[2].caption), { publisher, title });
+  const legacy = "**Reference**　[A & B · Original [2023]](https://example.org/ref)\n\n## Section";
+  assert.deepEqual(readBlocks(legacy).map(b => b.type), ["reference", "heading"]);
+  assert.equal(writeBlocks(readBlocks(legacy)), legacy);
 });
 
 test("multi-paragraph notes stay editable and raw definitions reserve their numbers", () => {
