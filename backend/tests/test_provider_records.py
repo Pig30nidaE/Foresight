@@ -328,6 +328,36 @@ async def test_repeated_game_ids_do_not_use_slots_or_inflate_statistics(records,
 
 
 @pytest.mark.anyio
+async def test_linked_game_filters_before_signing_without_truncating_the_cached_window(records, monkeypatch):
+    calls = []
+    signed = []
+    sign = games.sign_review_game
+
+    def track(game, user):
+        signed.append(game.game_id)
+        return sign(game, user)
+
+    def provider(request):
+        calls.append(request.url.path)
+        if request.url.path.endswith("/archives"):
+            return Response(200, json={"archives": ["https://provider.test/player/abe/games/1970/01"]})
+        base = {"end_time": 10, "white": {"username": "Abe"}, "black": {"username": "Bea"},
+                "time_class": "blitz", "pgn": "1. e4 e5 *"}
+        return Response(200, json={"games": [{**base, "uuid": f"game-{i}"} for i in range(105)]})
+
+    monkeypatch.setattr(games, "sign_review_game", track)
+    async with records(provider) as client:
+        url = "/games/chess.com/Abe?time_class=blitz&max_games=500&since_ms=9999&until_ms=10001"
+        found, = (await client.get(url + "&game_id=game-104")).json()
+        assert found["game_id"] == "game-104" and found["review_proof"]
+        assert (await client.get(url + "&game_id=absent")).json() == []
+        assert signed == ["game-104"]
+        all_games = (await client.get(url)).json()
+        assert [game["game_id"] for game in all_games] == [f"game-{i}" for i in range(105)]
+        assert len(calls) == 2
+
+
+@pytest.mark.anyio
 async def test_failed_filtered_continuation_does_not_cache_a_short_page(records):
     responses = iter([
         Response(200, text='{"status":"aborted","createdAt":5000}\n'),

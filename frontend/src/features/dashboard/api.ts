@@ -54,12 +54,15 @@ export const getRecentGamesList = async (
   username: string,
   timeClass?: TimeFilter,
   maxGames = 50,
-  { sinceMs, untilMs, refresh, signal }: {
-    sinceMs?: number; untilMs?: number; refresh?: boolean; signal?: AbortSignal;
+  { sinceMs, untilMs, gameId, refresh, signal }: {
+    sinceMs?: number; untilMs?: number; gameId?: string; refresh?: boolean; signal?: AbortSignal;
   } = {},
 ): Promise<GameSummaryItem[]> => {
   const { data } = await api.get<GameSummaryItem[]>(`/games/${platform}/${encodeURIComponent(username)}`, {
-    params: { time_class: timeClass, max_games: maxGames, since_ms: sinceMs, until_ms: untilMs, refresh: refresh || undefined },
+    params: {
+      time_class: timeClass, max_games: maxGames, since_ms: sinceMs, until_ms: untilMs,
+      game_id: gameId, refresh: refresh || undefined,
+    },
     signal,
     timeout: 90_000,
   });
@@ -70,11 +73,11 @@ export function gameLookup(platform: Platform, username: string, control: TimeFi
   return {
     queryKey: ["game-analysis-page", platform, username.toLowerCase(), control, gameId, playedAt],
     queryFn: async ({ signal }: { signal: AbortSignal }) => {
-      // Legacy links have no timestamp. New ones need not scan the player's history.
+      // Search the full tied second, but transfer only this game's PGN and proof.
       const games = playedAt === undefined
-        ? await getRecentGamesList(platform, username, control, 180, { signal })
-        : await getRecentGamesList(platform, username, control, 10, {
-          sinceMs: Math.max(0, playedAt - 1), untilMs: playedAt + 1, signal,
+        ? await getRecentGamesList(platform, username, control, 180, { gameId, signal })
+        : await getRecentGamesList(platform, username, control, 500, {
+          sinceMs: Math.max(0, playedAt - 1), untilMs: playedAt + 1, gameId, signal,
         });
       return games.find(game => game.game_id === gameId) ?? null;
     },

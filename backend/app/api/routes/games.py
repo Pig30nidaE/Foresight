@@ -39,6 +39,7 @@ async def get_recent_games(
     refresh: bool = False,
     since_ms: Optional[int] = Query(default=None, description="Unix 밀리초 (하한)"),
     until_ms: Optional[int] = Query(default=None, description="Unix 밀리초 (상한)"),
+    game_id: str | None = Query(default=None, min_length=1, max_length=120, pattern=r"^[^\x00]+$"),
 ):
     """
     플레이어의 최근 게임 N개 조회 (레이팅 및 CP eval 포함)
@@ -48,6 +49,13 @@ async def get_recent_games(
     - since_ms / until_ms: 기간 필터 (Unix 밀리초)
     """
     games = await load_games(platform, username, time_class, max_games, since_ms, until_ms, refresh=refresh)
+    if game_id is not None:
+        # A deep link needs just one signed PGN, even when many games ended in
+        # the same second. Keep the full window available to the history cache.
+        match = next((game for game in games if game.game_id == game_id), None)
+        if match is None:
+            return []
+        games = [match]
     # Don't mutate objects held by the public history cache or used by statistics.
     return [
         game.model_copy(update={"review_proof": sign_review_game(game, username)}) if game.pgn else game
