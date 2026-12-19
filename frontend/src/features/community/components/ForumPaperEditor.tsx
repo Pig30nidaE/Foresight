@@ -3,7 +3,7 @@
 import { useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { Bold, Code2, Import, List, MoreHorizontal, PenLine } from "lucide-react";
 import { useTranslation } from "@/shared/lib/i18n";
-import { blankTable, paragraph, readBlocks, writeBlocks, type PaperBlock } from "../lib/paperBlocks";
+import { blankTable, nextFootnoteNumber, paragraph, readBlocks, removeBlock, writeBlocks, type PaperBlock } from "../lib/paperBlocks";
 import { FORUM_BODY_LIMIT, FORUM_TITLE_LIMIT, PAPER_LIMITS } from "../lib/forumPaper";
 import type { Paper } from "../api";
 import ForumImageUploadButton from "./ForumImageUploadButton";
@@ -83,7 +83,7 @@ export default function ForumPaperEditor({ title, setTitle, blocks, setBlocks, p
       return;
     }
     if (type === "footnote") {
-      const number = 1 + blocks.reduce((max, item) => item.type === "footnote" ? Math.max(max, item.number ?? 0) : max, 0);
+      const number = nextFootnoteNumber(writeBlocks(blocks));
       setBlocks([...blocks.with(i, { ...block, text: `${block.text.slice(0,b)}[^${number}]${block.text.slice(b)}` }), { type, number, text: "" }]);
       focus(blocks.length);
       return;
@@ -96,9 +96,9 @@ export default function ForumPaperEditor({ title, setTitle, blocks, setBlocks, p
     focus(i, start + marker.length, start + marker.length + text.length);
   }
   function remove(index: number) {
-    const next = blocks.toSpliced(index, 1);
-    setBlocks(next.length ? next : [paragraph()]);
-    focus(Math.max(0, index - 1));
+    const next = removeBlock(blocks, index);
+    setBlocks(next);
+    focus(Math.max(0, Math.min(index - 1, next.length - 1)));
   }
   function appendImage(url: string) {
     const image = `![${ko ? "이미지 설명" : "Image description"}](${url.replace(/[()\s]/g, c => c === "(" ? "%28" : c === ")" ? "%29" : encodeURIComponent(c))})`;

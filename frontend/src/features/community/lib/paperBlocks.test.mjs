@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { blankTable, paragraph, readBlocks, writeBlocks } from "./paperBlocks.ts";
+import { blankTable, nextFootnoteNumber, paragraph, readBlocks, removeBlock, writeBlocks } from "./paperBlocks.ts";
 
 test("a Markdown table can be edited again without losing escapes, newlines or neighboring prose", () => {
   const table = blankTable();
@@ -25,6 +25,24 @@ test("escaped separators keep later columns in place and literal break tags diff
   assert.ok(source.includes(String.raw`| A\\\|B | C\\\\\|D | 첫 줄<br>둘째 줄 |  |`));
   assert.ok(source.includes(String.raw`| \<br> | \\\<br> | 끝\\<br>다음 | 옆 칸 |`));
   assert.deepEqual(readBlocks(source), [table]);
+});
+
+test("multi-paragraph notes stay editable and raw definitions reserve their numbers", () => {
+  const blocks = [paragraph("분석[^1]"), { type: "footnote", number: 1, text: "하나\n둘\n\n셋\n" }];
+  const body = writeBlocks(blocks);
+  assert.equal(body, "분석[^1]\n\n[^1]: 하나\n    둘\n    \n    셋\n    ");
+  assert.deepEqual(readBlocks(body), blocks);
+  assert.equal(nextFootnoteNumber(body + "\n\n[^2]: legacy\ncontinuation"), 3);
+  assert.equal(nextFootnoteNumber("Imported[^1] and [^3]"), 2);
+});
+
+test("deleting a note removes only its live Markdown references, even after a draft reload", () => {
+  const body = "백[^2] 흑[^1] 다시[^2] `[^2]` \\[^2]\n\n[^1]: 첫째\n\n[^2]: ";
+  const kept = removeBlock(readBlocks(body), 2);
+  assert.equal(writeBlocks(kept), "백 흑[^1] 다시 `[^2]` \\[^2]\n\n[^1]: 첫째");
+  const duplicate = readBlocks("흑[^1]\n\n[^1]: 원본\n\n[^1]: ");
+  assert.equal(writeBlocks(removeBlock(duplicate, 2)), "흑[^1]\n\n[^1]: 원본");
+  assert.deepEqual(removeBlock([blankTable()], 0), [paragraph()]);
 });
 
 test("existing GFM and fenced examples are not silently converted to editable tables", () => {

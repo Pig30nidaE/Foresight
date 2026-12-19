@@ -1,3 +1,8 @@
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
+import { visit } from "unist-util-visit";
+
 export type TextBlock = { type: "prose" | "heading" | "quote" | "footnote"; text: string; number?: number };
 export type TableBlock = { type: "table"; rows: string[][] };
 export type ReferenceBlock = { type: "reference"; label: string; title: string; publisher: string; url: string };
@@ -32,8 +37,8 @@ function parseBlock(text: string): PaperBlock {
     const [publisher, title] = caption.split(" · ");
     return { type: "reference", label, title: title ?? publisher, publisher: title ? publisher : "", url };
   }
-  const note = text.match(/^\[\^(\d+)\]: (.*)$/);
-  if (note) return { type: "footnote", number: Number(note[1]), text: note[2] };
+  const note = text.match(/^\[\^(\d+)\]: (.*(?:\n    .*)*)$/);
+  if (note) return { type: "footnote", number: Number(note[1]), text: note[2].replaceAll("\n    ", "\n") };
   const lines = text.split("\n");
   if (lines.every(line => line.startsWith("> "))) return { type: "quote", text: lines.map(line => line.slice(2)).join("\n") };
   if (lines.length >= 3 && lines.every(line => line.startsWith("|") && line.endsWith("|")) && /^\|(?: --- \|)+$/.test(lines[1])) {
@@ -62,11 +67,49 @@ function writeBlock(block: PaperBlock) {
     }
     case "heading": return `## ${block.text}`;
     case "quote": return `> ${block.text.replaceAll("\n", "\n> ")}`;
-    case "footnote": return `[^${block.number}]: ${block.text}`;
+    case "footnote": return `[^${block.number}]: ${block.text.replaceAll("\n", "\n    ")}`;
     case "prose": return block.text;
   }
 }
 
 export function writeBlocks(blocks: PaperBlock[]) {
   return blocks.map(writeBlock).join("\n\n");
+}
+
+export function nextFootnoteNumber(body: string) {
+  // An imported definition may still be in a prose block alongside arbitrary Markdown.
+  const used = new Set<string>();
+  for (const match of body.matchAll(/\[\^(\d+)\]/g)) used.add(match[1]);
+  let number = 1;
+  while (used.has(String(number))) number++;
+  return number;
+}
+
+export function removeBlock(blocks: PaperBlock[], index: number): PaperBlock[] {
+  const removed = blocks[index];
+  const next = blocks.toSpliced(index, 1);
+  if (!next.length) return [paragraph()];
+  if (removed.type !== "footnote") return next;
+
+  const id = String(removed.number);
+  const body = writeBlocks(next);
+  if (!body.includes(`[^${id}]`)) return next;
+  // Parse with the definition present so GFM can distinguish real references
+  // from escaped text, code samples and unrelated numbers.
+  const tree = unified().use(remarkParse).use(remarkGfm).parse(`${body}\n\n[^${id}]: `);
+  let start = 0;
+  let result = "";
+  let stillDefined = false;
+  visit(tree, node => {
+    if (node.type !== "footnoteDefinition" && node.type !== "footnoteReference") return;
+    const from = node.position?.start.offset;
+    const to = node.position?.end.offset;
+    if (node.identifier !== id || from === undefined || to === undefined || from >= body.length) return;
+    if (node.type === "footnoteDefinition") stillDefined = true;
+    else {
+      result += body.slice(start, from);
+      start = to;
+    }
+  });
+  return !start || stillDefined ? next : readBlocks(result + body.slice(start));
 }
