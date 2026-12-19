@@ -39,9 +39,8 @@ export function ProfilePhoto({ url, size }: { url?: string | null; size: number 
   );
 }
 
-export function Badge({ id, size }: { id: ProfileCustomization["badges"][number]; size: number }) {
-  const name = labels[useTranslation().language][id];
-  return <Image unoptimized src={`/chess/profile/${id}.png`} alt={name} title={name} width={size} height={size} />;
+export function Badge({ id, size, label }: { id: ProfileCustomization["badges"][number]; size: number; label?: string }) {
+  return <Image unoptimized src={`/chess/profile/${id}.png`} alt={label ?? ""} title={label} width={size} height={size} />;
 }
 
 type BannerProfile = MeProfile | UserPublicProfile;
@@ -58,7 +57,7 @@ export default function ProfileBanner({ profile, compact = false }: { profile: B
         <div className={styles.identity}>
           <div className={styles.title}>{labels[language][title]}</div>
           <p className={styles.name} title={name}>{name}</p>
-          <div className={styles.badges}>{shown.map((id) => <Badge key={id} id={id} size={50} />)}</div>
+          <div className={styles.badges}>{shown.map((id) => <Badge key={id} id={id} label={labels[language][id]} size={50} />)}</div>
         </div>
         <div className={styles.score}>
           <div className={styles.signature}>What Foresight!<Image unoptimized width={40} height={54} src={`/chess/review/${quill}.svg`} alt={labels[language][quill]} /></div>

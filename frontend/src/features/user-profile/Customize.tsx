@@ -100,7 +100,7 @@ export default function Customize({ profile }: { profile: MeProfile }) {
           </button>
           <button type="button" className={styles.row} onClick={() => { setSelected(customization.badges); setDialog("badges"); }} aria-haspopup="dialog" disabled={save.isPending}>
             <b>{badgeLabel}</b>
-            <span className="flex min-w-0 gap-1.5">{customization.badges.map((badge) => <Badge key={badge} id={badge} size={36} />)}</span>
+            <span className="flex min-w-0 gap-1.5">{customization.badges.map((badge) => <Badge key={badge} id={badge} label={names[badge]} size={36} />)}</span>
             <ChevronRight />
           </button>
           <Link className={styles.row} href={accountUrl}><b>{ko ? "계정 관리" : "Manage account"}</b><small>{ko ? "연결 계정 · 로그아웃" : "Linked accounts · Sign out"}</small><ChevronRight /></Link>
