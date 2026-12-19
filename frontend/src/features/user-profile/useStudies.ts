@@ -37,15 +37,22 @@ export function useStudies(userId: string, query: string, shelf: Shelf, limit: n
     queryFn: async ({ pageParam, signal }) => getMyPosts(await profileToken(), pageParam, size, { forumOnly: true, q: query, signal }),
     getNextPageParam: nextPage<ProfilePostItem>,
   });
-  const { entries, counts } = useMemo(() => {
+  const sources = shelf === "all" ? [saved, privateStudies, publicPosts]
+    : [kind ? saved : shelf === "private" ? privateStudies : publicPosts];
+  const missing = sources.filter(source => source.isError && !source.isFetchNextPageError);
+  const drafts = saved.isRefetchError ? undefined : saved.data?.pages[0];
+  const personal = privateStudies.isRefetchError ? undefined : privateStudies.data?.pages[0];
+  const published = publicPosts.isRefetchError ? undefined : publicPosts.data?.pages[0];
+  const counts: Record<Shelf, number | undefined> = {
+    all: drafts && personal && published ? drafts.drafts + drafts.bookmarks + personal.total + published.total : undefined,
+    draft: drafts?.drafts,
+    bookmark: drafts?.bookmarks,
+    private: personal?.total,
+    public: published?.total,
+  };
+
+  const entries = useMemo(() => {
     const entries: Entry[] = [];
-    const counts: Record<Shelf, number> = {
-      all: 0,
-      draft: saved.data?.pages[0].drafts ?? 0,
-      bookmark: saved.data?.pages[0].bookmarks ?? 0,
-      private: privateStudies.data?.pages[0].total ?? 0,
-      public: publicPosts.data?.pages[0].total ?? 0,
-    };
     if (shelf === "all" || kind) {
       for (const page of saved.data?.pages ?? []) {
         for (const data of page.items) entries.push({ kind: data.kind, data });
@@ -61,33 +68,32 @@ export function useStudies(userId: string, query: string, shelf: Shelf, limit: n
         for (const data of page.items) entries.push({ kind: "public", data });
       }
     }
-    counts.all = counts.private + counts.public + counts.draft + counts.bookmark;
     // Public posts are paged by publication date; saved work is paged by last edit.
     function timestamp(entry: Entry) {
       return Date.parse(entry.kind === "public" ? entry.data.created_at : entry.data.updated_at);
     }
     if (shelf === "all") entries.sort((a, b) => timestamp(b) - timestamp(a));
-    return { entries, counts };
+    return entries;
   }, [saved.data, privateStudies.data, publicPosts.data, shelf, kind]);
 
-  // Each ordered source must cover the next slice before merging.
-  async function loadMore() {
-    const next = limit + size;
-    const results = await Promise.all([
-      (shelf === "all" || kind) && saved.data && saved.hasNextPage && saved.data.pages.length * size < next
-        ? saved.fetchNextPage() : undefined,
-      (shelf === "all" || shelf === "private") && privateStudies.data && privateStudies.hasNextPage && privateStudies.data.pages.length * size < next
-        ? privateStudies.fetchNextPage() : undefined,
-      (shelf === "all" || shelf === "public") && publicPosts.data && publicPosts.hasNextPage && publicPosts.data.pages.length * size < next
-        ? publicPosts.fetchNextPage() : undefined,
-    ]);
-    return results.some((result) => result?.isError) ? limit : next;
+  // The next item from an ordered source cannot precede its last loaded item.
+  // Compare actual entries, not timestamps: different shelves can have ties.
+  function needsPage(source: typeof sources[number]) {
+    if (!source.hasNextPage) return false;
+    const end = source.data?.pages.at(-1)?.items.at(-1);
+    return entries.findIndex(entry => entry.data === end) < limit + size - 1;
   }
+
+  async function loadMore() {
+    const results = await Promise.all(sources.filter(needsPage).map(source => source.fetchNextPage()));
+    return results.some(result => result.isError) ? limit : limit + size;
+  }
+  const nextError = sources.find(source => source.isFetchNextPageError && needsPage(source));
   return {
-    entries: entries.slice(0, limit), counts, loadMore,
-    pending: saved.isPending || privateStudies.isPending || publicPosts.isPending,
-    fetching: saved.isFetchingNextPage || privateStudies.isFetchingNextPage || publicPosts.isFetchingNextPage,
-    error: saved.error ?? privateStudies.error ?? publicPosts.error,
-    retry: saved.isError ? saved.refetch : privateStudies.isError ? privateStudies.refetch : publicPosts.refetch,
+    entries: missing.length ? [] : entries.slice(0, limit), counts, loadMore,
+    pending: sources.some(source => source.isPending),
+    fetching: sources.some(source => source.isFetching),
+    error: missing[0]?.error ?? nextError?.error,
+    retry: missing.length ? () => { for (const source of missing) void source.refetch(); } : undefined,
   };
 }

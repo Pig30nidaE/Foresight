@@ -102,6 +102,11 @@ function ShelfList({ userId }: { userId: string }) {
   const [view, setView] = useState<{ shelf: Shelf; query: string; limit: number }>({ shelf: "all", query: "", limit: 4 });
   const { shelf, query, limit } = view;
   const list = useStudies(userId, query, shelf, limit);
+  const total = list.counts[shelf];
+  async function showMore() {
+    const next = await list.loadMore();
+    setView(current => current === view ? { ...current, limit: next } : current);
+  }
   const search = ko ? "연구 제목, 오프닝" : "Study title, opening";
   return (
     <>
@@ -109,7 +114,7 @@ function ShelfList({ userId }: { userId: string }) {
         <div className={ui.menu}>
           {shelves.map((id) => (
             <button type="button" key={id} aria-pressed={shelf === id} onClick={() => setView({ shelf: id, query, limit: 4 })}>
-              {labels[language][id]} {!list.pending && !list.error && list.counts[id]}
+              {labels[language][id]} {list.counts[id]}
             </button>
           ))}
         </div>
@@ -123,7 +128,7 @@ function ShelfList({ userId }: { userId: string }) {
           <button type="submit" aria-label={ko ? "검색" : "Search"} className={ui.icon}><Search size={19} /></button>
         </form>
       </div>
-      <ErrorMessage error={list.error} retry={list.retry} />
+      <ErrorMessage error={list.error} retry={list.fetching ? undefined : list.retry ?? showMore} />
       {list.pending ? <Loading /> : list.entries.length ? (
         <div className={styles.grid}>
           {list.entries.map((entry) => <StudyCard key={`${entry.kind}:${entry.data.id}`} entry={entry} userId={userId} />)}
@@ -134,13 +139,10 @@ function ShelfList({ userId }: { userId: string }) {
           {shelf === "bookmark" ? (ko ? "포럼 보기" : "Browse forum") : (ko ? "새 연구" : "New study")}
         </Link>
       </div>}
-      {list.entries.length < list.counts[shelf] && !list.pending && (
+      {total !== undefined && list.entries.length < total && !list.pending && !list.error && (
         <div className="mt-5 text-center">
-          <button type="button" className={ui.secondary} disabled={list.fetching} onClick={async () => {
-            const next = await list.loadMore();
-            setView(current => current === view ? { ...current, limit: next } : current);
-          }}>
-            {ko ? "더 보기" : "Load more"}　{list.entries.length} / {list.counts[shelf]}
+          <button type="button" className={ui.secondary} disabled={list.fetching} onClick={showMore}>
+            {ko ? "더 보기" : "Load more"}　{list.entries.length} / {total}
           </button>
         </div>
       )}
