@@ -37,20 +37,20 @@ export default function ImportDialog({ game, onChange, onClose }: {
   const [openError, setOpenError] = useState<{ source: Analysis | null; message: string }>();
   const [input, setInput] = useState("");
   const [q, setQuery] = useState("");
-  const [selected, setSelected] = useState(0);
+  const [selected, setSelected] = useState<string | null>(null);
   const file = useRef<HTMLInputElement>(null);
   const community = tab === "Community";
   const isPgn = tab === "PGN";
   const search = useQuery({
     queryKey: ["lab", "forum", q], enabled: community, retry: false,
-    queryFn: ({ signal }) => getForumPosts({ positions: 1, limit: 30, q }, signal),
+    queryFn: ({ signal }) => getForumPosts({ positions: 1, limit: 30, ...(q && { q }) }, signal),
   });
   useEffect(() => {
     const timer = setTimeout(() => setQuery(input.trim()), 250);
     return () => clearTimeout(timer);
   }, [input]);
-  const posts = search.data?.items;
-  const post = posts?.[selected];
+  const posts = search.isError ? undefined : search.data?.items;
+  const post = (selected && posts?.find(item => item.id === selected)) || posts?.[0];
   const parsed = useMemo(() => {
     try {
       if (community) {
@@ -86,15 +86,15 @@ export default function ImportDialog({ game, onChange, onClose }: {
       <label className={styles.lookup}>
         <Glyph name="search" />
         <input type="search" value={input} maxLength={100} placeholder={ko ? "다른 연구 찾기" : "Find another study"}
-          onChange={event => { setSelected(0); setInput(event.target.value); }} />
+          onChange={event => { setSelected(null); setInput(event.target.value); }} />
       </label>
       {waiting ? <p role="status">{ko ? "검색 중…" : "Searching…"}</p> : search.isError
         ? <button onClick={() => search.refetch()}>{ko ? "연구 불러오기 실패 · 다시 시도" : "Could not load studies · Retry"}</button>
         : post && posts ? <div className={styles.preview}>
           <div className={styles.mini}>{parsed && <PositionThumbnail fen={parsed.line[parsed.ply].fen} />}</div>
           <div className={styles.meta}>
-            <select value={selected} onChange={event => setSelected(Number(event.target.value))} aria-label={ko ? "연구 선택" : "Choose a study"}>
-              {posts.map((item, index) => <option key={item.id} value={index}>{item.title}</option>)}
+            <select value={post.id} onChange={event => setSelected(event.target.value)} aria-label={ko ? "연구 선택" : "Choose a study"}>
+              {posts.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
             </select>
             <span>{post.author.display_name}　/　{post.pgn_text ? "PGN" : "FEN"}</span>
           </div>
