@@ -11,7 +11,7 @@ export const myProfileKey = (user: string | null) => ["my-profile", user] as con
 export function useMyProfile() {
   const { data: session, status } = useSession();
   const user = sessionUserKey(session);
-  return useQuery({
+  const { data, error, isPending, refetch } = useQuery({
     queryKey: myProfileKey(user),
     enabled: status === "authenticated" && !!user,
     queryFn: async ({ signal }) => {
@@ -20,4 +20,7 @@ export function useMyProfile() {
       return getMeProfile(token, signal);
     },
   });
+  // A failed background refresh keeps the last successful data in Query.
+  // Don't expose that identity or its privileges until a read succeeds.
+  return { data: error ? undefined : data, error, isPending, refetch };
 }
