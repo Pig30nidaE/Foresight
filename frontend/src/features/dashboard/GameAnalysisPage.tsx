@@ -7,7 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import { signIn, useSession } from "next-auth/react";
 
 import { gameLookup } from "./api";
-import { parsePlayedAt } from "@/shared/lib/gameAnalysisHref";
+import { parsePlayedAt, parseReviewDepth } from "@/shared/lib/gameAnalysisHref";
 import GameAnalysisPanel from "@/features/dashboard/components/GameAnalysisPanel";
 import { useAnalysisQueue } from "./contexts/AnalysisQueueContext";
 import { dashboardHref as recordsHref } from "./records";
@@ -69,8 +69,7 @@ function GameAnalysisPageContent({ saved }: { saved?: SavedAnalyzedGameDetail })
   const timeClassParam = search.get("timeClass");
   const timeClass: TimeClass = timeClassParam === "bullet" || timeClassParam === "rapid" || timeClassParam === "classical" ? timeClassParam : "blitz";
   const gameId = saved?.game_id ?? (params.get("gameId") ?? "").trim();
-  const requestedDepth = saved?.depth ?? Number(params.get("depth"));
-  const depth = [12, 18, 24].includes(requestedDepth) ? requestedDepth : stockfishDepth;
+  const depth = parseReviewDepth(saved?.depth ?? params.get("depth")) ?? stockfishDepth;
   const autoStart = !!saved || params.get("autostart") === "1";
   const reviewKey = JSON.stringify([platform, gameId, depth, saved?.id]);
   const autoStarted = useRef<string | null>(null);

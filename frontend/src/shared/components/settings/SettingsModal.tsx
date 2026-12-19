@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useModalDialog } from "@/shared/hooks/useModalDialog";
+import { REVIEW_DEPTHS } from "@/shared/lib/gameAnalysisHref";
 import { useTranslation } from "../../lib/i18n";
 import { useSettings, type Language, type Theme } from "./SettingsContext";
 
@@ -45,7 +46,7 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
       </label>
       <label className="grid gap-2 font-medium">{t("settings.depth")}
         <select name="depth" className={inputClass} defaultValue={stockfishDepth}>
-          {[12, 18, 24].map(depth => <option key={depth}>{depth}</option>)}
+          {REVIEW_DEPTHS.map(depth => <option key={depth}>{depth}</option>)}
         </select>
         <span className="text-xs font-normal text-chess-muted">{t("settings.depthHint")}</span>
       </label>

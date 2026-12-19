@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Search, X } from "lucide-react";
 import { useTranslation } from "@/shared/lib/i18n";
+import { parseReviewDepth, REVIEW_DEPTHS } from "@/shared/lib/gameAnalysisHref";
 import { getMyAnalyzedGames } from "./api";
 import { ErrorMessage, Loading, Pager, profileToken, shortDate } from "./controls";
 import GameDialog, { GameResult, Side } from "./GameDialog";
@@ -45,10 +46,10 @@ export default function Games({ userId }: { userId: string }) {
       {(filters || filtered) && (
         <form className="mb-3 flex flex-wrap items-center gap-2 text-sm" onSubmit={(event) => { event.preventDefault(); setPage(1); setQuery(input.trim()); }}>
           {filters && <>
-            <input className={`${ui.field} min-w-36 flex-1`} type="search" aria-label={t("mypage.analyzedGameSearch")} placeholder={ko ? "상대, 날짜, 이벤트" : "Opponent, date, event"} value={input} onChange={(e) => setInput(e.target.value)} />
-            <label><select className={ui.field} value={depth ?? ""} aria-label={t("mypage.analyzedGameDepthFilter")} onChange={(e) => { setPage(1); setDepth(Number(e.target.value) || undefined); }}>
+            <input className={`${ui.field} min-w-36 flex-1`} type="search" maxLength={100} aria-label={t("mypage.analyzedGameSearch")} placeholder={ko ? "상대, 날짜, 이벤트" : "Opponent, date, event"} value={input} onChange={(e) => setInput(e.target.value)} />
+            <label><select className={ui.field} value={depth ?? ""} aria-label={t("mypage.analyzedGameDepthFilter")} onChange={(e) => { setPage(1); setDepth(parseReviewDepth(e.target.value)); }}>
               <option value="">{t("mypage.analyzedGameDepthAll")}</option>
-              {[12, 18, 24].map((value) => <option value={value} key={value}>D{value}</option>)}
+              {REVIEW_DEPTHS.map((value) => <option value={value} key={value}>D{value}</option>)}
             </select></label>
             <button className={ui.primary} type="submit">{t("mypage.analyzedGameSearch")}</button>
           </>}

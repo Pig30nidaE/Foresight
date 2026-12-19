@@ -11,6 +11,7 @@ import {
 import { useSession } from "next-auth/react";
 import { sessionUserKey } from "@/shared/lib/sessionUserKey";
 import { settingsKey } from "@/shared/lib/accountStorage";
+import { parseReviewDepth } from "@/shared/lib/gameAnalysisHref";
 
 export type Language = "ko" | "en";
 export type Theme = "light" | "dark";
@@ -66,8 +67,7 @@ function readPersistedSettings(storageKey: string): Settings | null {
     const o = JSON.parse(raw) as Record<string, unknown>;
     const language = isLanguage(o.language) ? o.language : DEFAULT_SETTINGS.language;
     const theme = isTheme(o.theme) ? o.theme : DEFAULT_SETTINGS.theme;
-    const d = Math.round(Number(o.stockfishDepth));
-    const stockfishDepth = [12, 18, 24].includes(d) ? d : DEFAULT_SETTINGS.stockfishDepth;
+    const stockfishDepth = parseReviewDepth(o.stockfishDepth) ?? DEFAULT_SETTINGS.stockfishDepth;
     return { language, theme, stockfishDepth };
   } catch {
     return null;
