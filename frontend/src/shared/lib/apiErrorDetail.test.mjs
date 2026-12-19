@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { AxiosError, AxiosHeaders, CanceledError, isAxiosError, isCancel } from "axios";
-import { apiErrorDetail, isNetworkFailure, rejectApiError, retryApiRead } from "./apiErrorDetail.ts";
+import { apiErrorDetail, isNetworkFailure, rejectApiError, retryApiRead, retryDeadline } from "./apiErrorDetail.ts";
 
 function failedRequest() {
   const data = new FormData();
@@ -45,6 +45,20 @@ test("a query does not repeat rejected reads after token renewal or race a serve
   for (const error of [http(408), http(502), http(503), new AxiosError("timeout", "ETIMEDOUT")]) {
     assert.equal(retryApiRead(0, error), true);
     assert.equal(retryApiRead(1, error), false);
+  }
+});
+
+test("provider deadlines respect long delays, HTTP dates and an explicit end to backoff", () => {
+  const at = Date.UTC(2026, 11, 31, 23, 59, 50);
+  const deadline = (value, status = 429) => retryDeadline(new AxiosError("busy", undefined, undefined, undefined,
+    { status, headers: { "retry-after": value } }), at);
+  assert.equal(deadline("2592000"), at + 30 * 86400000);
+  assert.equal(deadline("Fri, 01 Jan 2027 00:00:00 GMT", 503), at + 10000);
+  assert.equal(deadline("Thu, 31 Dec 2026 23:59:49 GMT"), 0);
+  assert.equal(deadline("0"), 0);
+  assert.equal(deadline("45", 404), 0);
+  for (const value of [undefined, "", "-2", "1.5", "unavailable", "9".repeat(330)]) {
+    assert.equal(deadline(value), at + 60000);
   }
 });
 

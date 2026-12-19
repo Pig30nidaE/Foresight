@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import axios from "axios";
+import { retryDeadline } from "@/shared/lib/apiErrorDetail";
 import { infiniteQueryOptions, useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSession } from "next-auth/react";
 import { getMyReviewIndex, type ReviewIndexItem } from "@/features/user-profile/api";
@@ -20,21 +20,37 @@ export function useProviderCooldown(results: readonly (ProviderResult | undefine
   const { language } = useTranslation();
   const [expired, setExpired] = useState(0);
   let until = 0;
+  let receivedAt = 0;
   for (const result of results) {
-    if (!result || !axios.isAxiosError(result.error)) continue;
-    const response = result.error.response;
-    if (response?.status === 429 || response?.status === 503) {
-      const seconds = Number(response.headers["retry-after"]) || 60;
-      until = Math.max(until, result.errorUpdatedAt + seconds * 1000);
+    if (!result) continue;
+    const deadline = retryDeadline(result.error, result.errorUpdatedAt);
+    if (deadline > until) {
+      until = deadline;
+      receivedAt = result.errorUpdatedAt;
     }
   }
   useEffect(() => {
-    if (!until) return;
-    const timer = window.setTimeout(() => setExpired(until), Math.max(0, until - Date.now()));
-    return () => window.clearTimeout(timer);
-  }, [until]);
+    if (!until || until <= expired) return;
+    let timer: number;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      const remaining = until - Date.now();
+      if (remaining <= 0) setExpired(until);
+      else timer = window.setTimeout(schedule, Math.min(remaining, 2_147_483_647));
+    };
+    schedule();
+    document.addEventListener("visibilitychange", schedule);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", schedule);
+    };
+  }, [until, expired]);
   if (until <= expired) return null;
-  const time = new Date(until).toLocaleTimeString(language === "en" ? "en-US" : "ko-KR");
+  const deadline = new Date(until);
+  const sameDay = deadline.toDateString() === new Date(receivedAt).toDateString();
+  const time = deadline.toLocaleString(language === "en" ? "en-US" : "ko-KR", {
+    dateStyle: sameDay ? undefined : "medium", timeStyle: "medium",
+  });
   return language === "en" ? `Too many requests. Try again after ${time}.` : `요청이 많습니다. ${time} 이후 다시 시도해 주세요.`;
 }
 

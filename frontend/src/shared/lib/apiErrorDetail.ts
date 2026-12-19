@@ -30,6 +30,18 @@ export function retryApiRead(failures: number, error: unknown): boolean {
   return response.status === 408 || response.status >= 500;
 }
 
+/** Retry-After is a delay in seconds or an absolute HTTP date. */
+export function retryDeadline(error: unknown, receivedAt: number): number {
+  if (!isAxiosError(error)) return 0;
+  const response = error.response;
+  if (response?.status !== 429 && response?.status !== 503) return 0;
+  const value = String(response.headers["retry-after"] ?? "").trim();
+  const deadline = /^\d+$/.test(value) ? receivedAt + Number(value) * 1000
+    : /^[a-z]{3}/i.test(value) ? Date.parse(value) : NaN;
+  if (!Number.isFinite(new Date(deadline).getTime())) return receivedAt + 60_000;
+  return deadline > receivedAt ? deadline : 0;
+}
+
 /** Normalize FastAPI `detail` (string | validation array | object) for UI. */
 export function apiErrorDetail(err: unknown): string {
   const d = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
