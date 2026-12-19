@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, useMemo, useRef, useState } from "react";
+import { Activity, useCallback, useMemo, useRef, useState } from "react";
 import { isAxiosError } from "axios";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -87,10 +87,10 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
   const current = Math.min(paper.ply ?? 0, positions.length - 1);
   const draft: ArticleDraft = { ...attachment, title, body, paper, thumbnail_image_url: thumbnail };
   const cancel = onClose ?? (() => router.replace(board ? "/board" : "/forum"));
-  function changePaper(changes: Partial<Paper>) {
+  const changePaper = useCallback((changes: Partial<Paper>) => {
     if ("variation" in changes || "variation_ply" in changes || "ply" in changes) setAlternativeStep(null);
     setPaper(prev => ({ ...prev, ...changes }));
-  }
+  }, []);
   const openDialog = (next: Dialog) => { setError(""); setMessage(""); setDialog(next); };
   const closeDialog = () => { if (!busy) { setError(""); setDialog(undefined); } };
   const shareUrl = shareToken && typeof window !== "undefined" ? `${window.location.origin}/forum?shared=${encodeURIComponent(shareToken)}` : "";
@@ -173,7 +173,7 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
 
   const overlay = boardOpen && <AttachmentEditor initial={attachment} onClose={() => setBoardOpen(false)} onSave={storeAttachment} />;
   if (board) return <>
-    <BoardComposer draft={draft} paper={paper} kind={kind} setKind={setKind} setTitle={setTitle} setBody={text => setBlocks([paragraph(text)])}
+    <BoardComposer draft={draft} paper={paper} positions={positions} kind={kind} setKind={setKind} setTitle={setTitle} setBody={text => setBlocks([paragraph(text)])}
       changePaper={changePaper} admin={account.me?.role === "admin"} editing={editing} busy={disabled} error={error} onOpen={() => setBoardOpen(true)}
       onAttachment={storeAttachment} onCancel={cancel} onSubmit={() => void submit("publish")} />
     {overlay}

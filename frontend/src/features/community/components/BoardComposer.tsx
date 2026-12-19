@@ -1,18 +1,21 @@
 "use client";
 
-import { useMemo } from "react";
+import { memo } from "react";
 import Link from "next/link";
 import { ChartNoAxesCombined, Import, RefreshCw, Send, Undo2, X } from "lucide-react";
 import PositionThumbnail from "@/shared/components/ui/PositionThumbnail";
 import { useTranslation } from "@/shared/lib/i18n";
 import type { ArticleDraft, BoardKind, Paper } from "../api";
 import { analysisHref, categories, FORUM_BODY_LIMIT, FORUM_TITLE_LIMIT, label, PAPER_LIMITS, topics } from "../lib/forumPaper";
-import { moveLabel, noPosition, positionLine, type Attachment } from "../lib/manuscript";
+import { moveLabel, noPosition, type Attachment } from "../lib/manuscript";
+import type { PgnReplayPosition } from "../lib/forumChess";
+import { observeCurrentMove } from "../lib/observeCurrentMove";
 import styles from "./forum-paper.module.css";
 
 type Props = {
   draft: ArticleDraft;
   paper: Paper;
+  positions: PgnReplayPosition[];
   kind: BoardKind;
   setKind: (kind: BoardKind) => void;
   setTitle: (value: string) => void;
@@ -28,11 +31,16 @@ type Props = {
   onSubmit: () => void;
 };
 
-export default function BoardComposer({ draft, paper, kind, setKind, setTitle, setBody, changePaper, admin, editing, busy, error, onOpen, onAttachment, onCancel, onSubmit }: Props) {
+const AttachedMoves = memo(function AttachedMoves({ positions, ply, changePaper }: Pick<Props, "positions" | "changePaper"> & { ply: number }) {
+  return <p>{positions.map((_, i) => i > 0 && <button type="button" key={i} aria-pressed={i === ply}
+    ref={i === ply ? observeCurrentMove : undefined} className="mr-2 aria-pressed:font-bold aria-pressed:text-chess-accent"
+    onClick={() => changePaper({ ply: i })}>{moveLabel(positions, i)}</button>)}</p>;
+});
+
+export default function BoardComposer({ draft, paper, positions, kind, setKind, setTitle, setBody, changePaper, admin, editing, busy, error, onOpen, onAttachment, onCancel, onSubmit }: Props) {
   const { language, t } = useTranslation();
   const ko = language === "ko";
   const attached = Boolean(draft.fen_initial || draft.pgn_text);
-  const positions = useMemo(() => positionLine(draft.fen_initial, draft.pgn_text), [draft.fen_initial, draft.pgn_text]);
   const ply = Math.min(paper.ply ?? positions.length - 1, positions.length - 1);
   const fen = positions[ply].fen;
   const locked = editing && (kind === "notice" || kind === "patch");
@@ -65,7 +73,8 @@ export default function BoardComposer({ draft, paper, kind, setKind, setTitle, s
         <div><PositionThumbnail fen={fen} /></div>
         <div className="min-w-0 flex-1">
           <input maxLength={PAPER_LIMITS.opening} value={paper.opening} placeholder={ko ? "오프닝" : "Opening"} aria-label={ko ? "오프닝" : "Opening"} onChange={e => changePaper({ opening: e.target.value })} />
-          <p>{positions.length > 1 ? positions.map((_, i) => i > 0 && <button type="button" key={i} aria-pressed={i === ply} className="mr-2 aria-pressed:font-bold aria-pressed:text-chess-accent" onClick={() => changePaper({ ply: i })}>{moveLabel(positions, i)}</button>) : (fen.split(" ")[1] === "w" ? (ko ? "백 차례" : "White to move") : (ko ? "흑 차례" : "Black to move"))}</p>
+          {positions.length > 1 ? <AttachedMoves positions={positions} ply={ply} changePaper={changePaper} />
+            : <p>{fen.split(" ")[1] === "w" ? (ko ? "백 차례" : "White to move") : (ko ? "흑 차례" : "Black to move")}</p>}
         </div>
         <div className={styles.actions}>
           <button type="button" className={styles.iconButton} aria-label={ko ? "국면 변경" : "Change position"} onClick={onOpen}><RefreshCw size={19} /></button>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useMemo, useState, type KeyboardEvent } from "react";
 import Link from "next/link";
 import { ChartNoAxesCombined, ChevronFirst, ChevronLast, ChevronLeft, ChevronRight } from "lucide-react";
 import { Chessboard } from "react-chessboard";
@@ -9,6 +9,7 @@ import { useTranslation } from "@/shared/lib/i18n";
 import { highlightsToSquareStyles, mergeAnnotationsForReplayIndex, normalizeBoardAnnotationsFromApi } from "../lib/forumBoardAnnotations";
 import { moveLabel } from "../lib/manuscript";
 import { analysisHref } from "../lib/forumPaper";
+import { observeCurrentMove } from "../lib/observeCurrentMove";
 import { variationLine, type PgnReplayPosition } from "../lib/forumChess";
 import type { Paper, PaperSummary } from "../api";
 import ForumBoardAnnotationLayer from "./ForumBoardAnnotationLayer";
@@ -43,7 +44,6 @@ export default function ForumPgnReplay({ positions, pgn, annotations, paper, boa
   const last = line.length - 1;
   const index = Math.min(step, last);
   const fen = line[index].fen;
-  const activeRef = useRef<HTMLButtonElement>(null);
   const annBase = useMemo(() => normalizeBoardAnnotationsFromApi(annotations), [annotations]);
   const ann = useMemo(() => mergeAnnotationsForReplayIndex(annBase, alt ? -1 : index), [annBase, alt, index]);
   const squareStyles = useMemo(() => {
@@ -56,16 +56,6 @@ export default function ForumPgnReplay({ positions, pgn, annotations, paper, boa
   const note = !alt && manuscript?.notes[index];
   const analysisLabel = ko ? "분석에서 열기" : "Open in analysis";
   const analyze = <Link className={styles.iconButton} href={analysisHref(fen, published && !alt ? pgn : null, index)} title={analysisLabel} aria-label={analysisLabel}><ChartNoAxesCombined size={19} aria-hidden /></Link>;
-
-  useEffect(() => {
-    const active = activeRef.current;
-    const list = active?.parentElement;
-    if (!active || !list) return;
-    const visible = list.getBoundingClientRect();
-    const target = active.getBoundingClientRect();
-    if (target.top < visible.top) list.scrollTop += target.top - visible.top;
-    else if (target.bottom > visible.bottom) list.scrollTop += target.bottom - visible.bottom;
-  }, [index, alt]);
 
   function select(target: number, branch = Boolean(alt)) {
     if (control) control.select(target, branch);
@@ -89,7 +79,7 @@ export default function ForumPgnReplay({ positions, pgn, annotations, paper, boa
       <div>{row.map((_, i) => {
         if (!i) return null;
         const current = i === index && branch === Boolean(alt);
-        return <button key={i} type="button" ref={current ? activeRef : undefined} aria-current={current ? "step" : undefined}
+        return <button key={i} type="button" ref={current ? observeCurrentMove : undefined} aria-current={current ? "step" : undefined}
           aria-label={moveLabel(row, i, true)} onClick={() => select(i, branch)}>{moveLabel(row, i)}</button>;
       })}</div>
     </div>;
