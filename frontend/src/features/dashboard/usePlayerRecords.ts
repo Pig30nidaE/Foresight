@@ -40,10 +40,13 @@ export function useProviderCooldown(results: readonly (ProviderResult | undefine
 
 export function usePlayerRecords(platform: Platform, username: string, control: TimeFilter, focusId: string | null, playedAt?: number) {
   const client = useQueryClient();
+  const { status } = useSession();
   const name = username.toLowerCase();
   const profile = useQuery({
     ...options,
     queryKey: ["profile", platform, name],
+    // The provisional guest query client is replaced when a session resolves.
+    enabled: status !== "loading",
     queryFn: ({ signal }) => getPlayerProfile(platform, username, signal),
   });
   const canonical = profile.data?.username || username;

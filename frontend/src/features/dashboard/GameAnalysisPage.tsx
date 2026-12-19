@@ -79,10 +79,11 @@ function GameAnalysisPageContent({ saved }: { saved?: SavedAnalyzedGameDetail })
 
   const returnHref = saved ? "/mypage?tab=games" : dashboardHref;
   const existingReview = queue.getItem(platform, gameId, depth, saved?.pgn);
-  const { data: recentGame, isLoading, isError, refetch } = useQuery({
+  const needsGame = Boolean(!saved && username && gameId && !existingReview);
+  const { data: recentGame, isPending, isError, refetch } = useQuery({
     ...gameLookup(platform, username, timeClass, gameId, playedAt),
     retry: false,
-    enabled: Boolean(!saved && username && gameId && !existingReview),
+    enabled: needsGame && status !== "loading",
     staleTime: 5 * 60 * 1000,
     gcTime: 30 * 60 * 1000,
     refetchOnWindowFocus: false,
@@ -115,7 +116,7 @@ function GameAnalysisPageContent({ saved }: { saved?: SavedAnalyzedGameDetail })
     if (window.opener) window.close();
     else router.push(returnHref);
   };
-  const notFound = !saved && gameId && username && !queueItem && !isLoading && !isError && !targetGame;
+  const notFound = needsGame && !isPending && !isError && !targetGame;
   const analysisData = result && {
     ...result,
     opening: {
@@ -134,7 +135,7 @@ function GameAnalysisPageContent({ saved }: { saved?: SavedAnalyzedGameDetail })
         <Link href={returnHref} className="text-sm text-chess-muted">{language === "en" ? "← Back to records" : "← 전적으로 돌아가기"}</Link>
       </header>}
       {!saved && !username && !queueItem && <div role="alert" className="text-sm text-chess-loss">{t("ga.page.missingSearchContext")}</div>}
-      {isLoading && !queueItem && <p role="status" className="text-sm text-chess-muted">{t("ga.page.loadingGame")}</p>}
+      {needsGame && isPending && <p role="status" className="text-sm text-chess-muted">{t("ga.page.loadingGame")}</p>}
       {!saved && username && isError && !queueItem && (
         <div role="alert" className="flex gap-3 text-chess-loss">
           <p>{t("gh.error")}</p>

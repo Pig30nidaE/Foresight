@@ -32,7 +32,7 @@ function Ledger({ username, platform, control, focusId, playedAt }: PlayerProps)
   const { profile, history, rows, focusIndex, finding, pinned, target, refresh } = usePlayerRecords(platform, username, control, focusId, playedAt);
   const [details, setDetails] = useState(false);
   const stats = useMemo(() => summary(rows), [rows]);
-  const busy = profile.isFetching || history.isFetching || !!target?.isFetching;
+  const busy = profile.isPending || profile.isFetching || history.isFetching || !!target?.isFetching;
   const failed = profile.error ? profile : history.error ? history : target;
   const error = failed?.error;
   const status = axios.isAxiosError(error) ? error.response?.status : null;
