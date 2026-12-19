@@ -2,12 +2,12 @@ import { useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useSettings } from "@/shared/components/settings/SettingsContext";
-import { missed, type Drills } from "./history";
+import type { Drills } from "./history";
 import { Diagram } from "../Diagram";
 import { LabIcon } from "../LabIcon";
 import { usePractice } from "../PracticeProgress";
 import { text } from "../practice";
-import { byId, fromInput, labels, legalMate } from "./catalog";
+import { byId, fromInput, labels, legalMate, reviewIds } from "./catalog";
 import common from "../practice.module.css";
 import styles from "./puzzles.module.css";
 
@@ -56,7 +56,7 @@ export function PuzzleHistory({ drills }: { drills: Drills }) {
   const [page, setPage] = useState(0);
   const pageSize = 10;
   const attempts = progress.attempts.slice(page * pageSize, (page + 1) * pageSize);
-  const missedCount = useMemo(() => missed(progress.attempts, drills).length, [progress.attempts, drills]);
+  const missedCount = useMemo(() => reviewIds(progress, drills).length, [progress, drills]);
   const dateFormat = useMemo(() => new Intl.DateTimeFormat(ko ? "ko-KR" : "en-US", {
     dateStyle: "medium", timeStyle: "short",
   }), [ko]);

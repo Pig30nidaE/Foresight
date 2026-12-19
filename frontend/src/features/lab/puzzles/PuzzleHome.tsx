@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSettings } from "@/shared/components/settings/SettingsContext";
-import { missed, weekSummary, type Drills } from "./history";
+import { weekSummary, type Drills } from "./history";
 import { Diagram } from "../Diagram";
 import { LabIcon } from "../LabIcon";
 import { usePractice } from "../PracticeProgress";
 import { text } from "../practice";
-import { byId, catalog, daily, labels, legalMate, levels, playableRun, topics, type Topic } from "./catalog";
+import { byId, catalog, daily, labels, legalMate, levels, playableRun, reviewIds, topics, type Topic } from "./catalog";
 import common from "../practice.module.css";
 import styles from "./puzzles.module.css";
 
@@ -55,7 +55,7 @@ export default function PuzzleHome({ drills, drillStatus }: Props) {
     const timer = window.setTimeout(() => setNow(new Date()), refreshAt - Date.now());
     return () => window.clearTimeout(timer);
   }, [refreshAt]);
-  const review = useMemo(() => missed(progress.attempts, drills), [progress.attempts, drills]);
+  const review = useMemo(() => reviewIds(progress, drills), [progress, drills]);
   const firstMiss = review.length ? byId(review[0], drills, progress) : null;
   const seed = catalog.find(seed => seed.id === firstMiss?.id);
   const recommended = seed?.themes[1] && firstMiss ? firstMiss : legalMate;

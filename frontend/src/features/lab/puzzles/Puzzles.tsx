@@ -10,8 +10,8 @@ import type { AnalysisReport, ReportDrill } from "@/features/user-profile/types"
 import { PracticeProgress, usePractice } from "../PracticeProgress";
 import { LabIcon } from "../LabIcon";
 import { drillId } from "@/features/user-profile/drillId";
-import { byId, daily, fromInput, labels, shuffledDeck, type Mode, type Puzzle } from "./catalog";
-import { missed, noDrills, type Drills } from "./history";
+import { byId, daily, fromInput, labels, reviewIds, shuffledDeck, type Mode, type Puzzle } from "./catalog";
+import { noDrills, type Drills } from "./history";
 import PuzzleHome from "./PuzzleHome";
 import { PuzzleHistory, PuzzleInput } from "./PuzzleTools";
 import { PuzzleRound, TimeAttack } from "./PuzzleRound";
@@ -39,7 +39,7 @@ function Session({ mode, drills, input }: { mode: Mode; drills: Drills; input: P
         const id = params.get("id");
         return id === null ? Array.from(drills.keys()) : drills.has(id) ? [id] : [];
       }
-      case "review": return missed(progress.attempts, drills);
+      case "review": return reviewIds(progress, drills);
       case "daily": return [daily(new Date()).id];
       case "custom": return input ? [input.id] : [];
       case "lesson": return [`lesson:${params.get("id")}`];
@@ -93,7 +93,7 @@ function PracticeRoutes() {
     retry: false, refetchOnWindowFocus: false,
   });
   const input = useMemo(() => hasInput ? fromInput(params.get("fen") ?? "", params.get("solution") ?? "", params.get("before"), params.get("last")) : null, [hasInput, params]);
-  const drills = query.data ?? noDrills;
+  const drills = query.isSuccess ? query.data : noDrills;
   if (!mode) return <PuzzleHome drills={drills} drillStatus={signedIn ? query.status : "guest"} />;
   if (mode === "custom" && !input) return <PuzzleInput key={params.toString()} invalid={hasInput} />;
   if (mode === "timed") return <TimeAttack />;

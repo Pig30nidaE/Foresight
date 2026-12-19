@@ -14,7 +14,7 @@ test("a broken entry cannot erase valid attempts or make history dates unrendera
     { ...miss, result: "not-played" }, miss,
   ] });
   assert.deepEqual(attempts, [solved, miss]);
-  assert.deepEqual(missed(attempts, noDrills), []);
+  assert.deepEqual(missed(attempts, noDrills, id => id === "legal"), []);
   const week = weekSummary(attempts, new Date(now), "legal");
   assert.deepEqual([week.total, week.correct, week.todayDone], [2, 1, true]);
 });

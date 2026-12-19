@@ -1,7 +1,7 @@
 import { Chess, type Move } from "chess.js";
 import type { ReportDrill } from "@/features/user-profile/types";
 import { drillId } from "@/features/user-profile/drillId";
-import type { Drills } from "./history";
+import { missed, type Drills } from "./history";
 import { roundDuration, type Progress, type TimedRun } from "../practiceState";
 import { lessons } from "../lessons/course";
 import { moveLabel, readLine, text, trap, type Copy } from "../practice";
@@ -110,7 +110,19 @@ export function byId(id: string, drills: Drills, progress: Pick<Progress, "custo
   const drill = drills.get(id);
   if (drill) return fromDrill(drill);
   const custom = progress.custom[id];
-  return id.startsWith("custom:") && custom ? fromInput(custom.fen, custom.solution) : null;
+  if (!id.startsWith("custom:") || !custom) return null;
+  const puzzle = fromInput(custom.fen, custom.solution);
+  return puzzle?.id === id ? puzzle : null;
+}
+
+function inDeck(id: string) {
+  return id === legalMate.id || library.has(id);
+}
+
+export function reviewIds(progress: Progress, drills: Drills) {
+  // Keep unavailable attempts in history, but never put a dead end in a run.
+  // Built-in puzzles need only an ID lookup, not a replay of the whole library.
+  return missed(progress.attempts, drills, id => inDeck(id) || !!byId(id, drills, progress));
 }
 
 export function shuffledDeck(theme: string | null, level: number) {
@@ -127,7 +139,7 @@ export function shuffledDeck(theme: string | null, level: number) {
 
 // A saved shuffle can outlive an entry in the puzzle library.
 export function playableRun(run?: TimedRun) {
-  return run?.ids.every(id => id === legalMate.id || library.has(id)) ? run : undefined;
+  return run?.ids.every(inDeck) ? run : undefined;
 }
 
 export function startTimed(): TimedRun {

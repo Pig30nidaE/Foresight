@@ -4,11 +4,13 @@ import { missed, weekSummary } from "./history.ts";
 
 test("review prioritizes the latest attempt and excludes deleted personal games", () => {
   const history = [
+    { id: "custom:lost", result: "miss" }, { id: "lesson:removed", result: "assisted" },
     { id: "mine:deleted:1", result: "miss" }, { id: "mate", result: "solved" },
     { id: "fork", result: "assisted" }, { id: "mine:active:3", result: "revealed" },
     { id: "mate", result: "miss" }, { id: "fork", result: "solved" },
   ];
-  assert.deepEqual(missed(history, new Map([["mine:active:3", {}]])), ["fork", "mine:active:3"]);
+  const available = id => id === "fork" || id === "mate";
+  assert.deepEqual(missed(history, new Map([["mine:active:3", {}]]), available), ["fork", "mine:active:3"]);
 });
 
 test("the practice week starts on local Monday and a previous day's solve is not today's", () => {
