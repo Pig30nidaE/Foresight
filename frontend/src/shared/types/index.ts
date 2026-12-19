@@ -22,47 +22,14 @@ export interface PlayerProfile {
   preferred_time_class?: string;
 }
 
-export interface GameSummary {
-  game_id: string;
-  platform: Platform;
-  white: string;
-  black: string;
-  result: GameResult;
-  time_class: TimeClass;
-  opening_eco?: string;
-  opening_name?: string;
-  pgn?: string;
-  played_at?: string;
-  url?: string;
-}
-
-export interface OpeningStats {
-  eco: string;
-  name: string;
-  games: number;
-  wins: number;
-  losses: number;
-  draws: number;
-  win_rate: number;
-}
-
-export interface PerformanceSummary {
-  username: string;
-  platform: Platform;
-  time_class: TimeClass;
-  total_games: number;
-  wins: number;
-  losses: number;
-  draws: number;
-  win_rate: number;
-  top_openings: OpeningStats[];
-}
-
 // ─────────────────────────────────────────────
 // Game review grades
 // ─────────────────────────────────────────────
 
-export type MoveTier = "theory" | "forced" | "insight" | "best" | "precise" | "solid" | "slip" | "mistake" | "collapse";
+export type MoveTier =
+  | "brilliant" | "great" | "best" | "excellent" | "good"
+  | "inaccuracy" | "mistake" | "miss" | "blunder"
+  | "book" | "forced";
 
 export interface ReviewLine {
   uci: string;
@@ -92,6 +59,7 @@ export interface AnalyzedMove {
   refined: boolean;
   cp_loss: number | null;
   tier: MoveTier | null;
+  annotation: "!!" | "!" | "?!" | "?" | "??" | null;
   user_move_rank: number;
   is_only_best: boolean;
   sacrifice_value: number;

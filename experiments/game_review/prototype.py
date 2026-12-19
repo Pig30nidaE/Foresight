@@ -8,13 +8,16 @@ from contextlib import asynccontextmanager
 import json
 import logging
 from pathlib import Path
+import re
 import shutil
 import sys
 import threading
 import time
-from typing import AsyncIterator
+from typing import AsyncIterator, Literal
+from urllib.error import HTTPError, URLError
 
 import anyio
+import httpx
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -22,12 +25,17 @@ from starlette.responses import FileResponse, JSONResponse, StreamingResponse
 import uvicorn
 
 ROOT = Path(__file__).resolve().parents[2]
-EXAMPLES_FILE = ROOT / ".artifacts/game_review/prototype-examples.json"
-sys.path.insert(0, str(ROOT / "backend"))
+sys.path[:0] = [str(ROOT / "backend"), str(ROOT)]
 from app.core.config import settings
 from app.ml import game_analyzer as model
 from app.ml.review_engine_pool import ReviewEnginePool
 from app.shared.services import opening_db
+from app.models.schemas import Platform
+from app.shared.services.lichess import LichessRateLimitedError, LichessService
+from experiments.game_review.prototype_examples import EXAMPLE_COUNT, EXAMPLES_FILE, fetch_chesscom_games, reviewable_game
+
+GAME_COUNT = 20
+ARCHIVE_LIMIT = 6
 
 logger = logging.getLogger(__name__)
 
@@ -81,9 +89,65 @@ async def model_info():
 @app.get("/api/examples")
 async def examples():
     headers = {"Cache-Control": "no-store"}
-    if not EXAMPLES_FILE.is_file():
-        return JSONResponse({"games": []}, headers=headers)
-    return FileResponse(EXAMPLES_FILE, media_type="application/json", headers=headers)
+    if EXAMPLES_FILE.is_file():
+        data = json.loads(EXAMPLES_FILE.read_text(encoding="utf-8"))
+        if (data.get("policy_version") == model.REVIEW_POLICY_VERSION and data.get("depth") == model.DEFAULT_REVIEW_DEPTH
+                and len(data["games"]) == EXAMPLE_COUNT and all(game.get("brilliants") for game in data["games"])):
+            return JSONResponse(data, headers=headers)
+    return JSONResponse({"games": []}, headers=headers)
+
+
+async def _lichess_games(username: str, time_class: str) -> dict:
+    # Limit even the mixed list to standard chess, not variants such as Chess960.
+    speeds = "bullet,blitz,rapid,classical" if time_class == "all" else time_class
+    recent = await LichessService().get_recent_games(username, max_games=GAME_COUNT, perf_type=speeds)
+    games = []
+    skipped = 0
+    for item in recent:
+        game = reviewable_game(item.pgn, username, item.url, item.white, item.black,
+                               item.rating_white, item.rating_black)
+        if not game:
+            skipped += 1
+            continue
+        game["played_at"] = item.played_at
+        games.append(game)
+        if len(games) == GAME_COUNT:
+            break
+    return {"platform": "Lichess", "username": username, "time_class": time_class,
+            "skipped_unreviewable": skipped, "games": games}
+
+
+@app.get("/api/games")
+async def player_games(platform: Platform, username: str,
+                       time_class: Literal["all", "rapid", "blitz", "bullet", "classical"] = "all"):
+    username = username.strip().lower()
+    if not re.fullmatch(r"[a-z0-9_-]{1,50}", username):
+        raise HTTPException(422, "사용자명은 영문, 숫자, 밑줄, 하이픈으로 입력하세요.")
+    if platform == Platform.chessdotcom and time_class == "classical":
+        raise HTTPException(422, "클래시컬은 Lichess에서만 선택할 수 있습니다.")
+    try:
+        async with asyncio.timeout(30):
+            if platform == Platform.chessdotcom:
+                data = await asyncio.to_thread(fetch_chesscom_games, username, time_class, GAME_COUNT, ARCHIVE_LIMIT)
+            else:
+                data = await _lichess_games(username, time_class)
+    except (HTTPError, httpx.HTTPStatusError, LichessRateLimitedError) as exc:
+        if isinstance(exc, HTTPError):
+            status = exc.code
+        elif isinstance(exc, httpx.HTTPStatusError):
+            status = exc.response.status_code
+        else:
+            status = 429
+        if status in (404, 410):
+            raise HTTPException(404, "사용자를 찾을 수 없습니다. 플랫폼과 사용자명을 확인하세요.") from exc
+        if status == 429:
+            raise HTTPException(429, "대국 조회 요청이 많습니다. 잠시 후 다시 검색하세요.") from exc
+        raise HTTPException(502, f"공개 대국을 불러오지 못했습니다. (HTTP {status})") from exc
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        raise HTTPException(504, "대국 조회 시간이 초과됐습니다. 다시 검색하세요.") from exc
+    except (URLError, httpx.RequestError, json.JSONDecodeError, KeyError) as exc:
+        raise HTTPException(502, "플랫폼의 공개 대국을 읽을 수 없습니다. 잠시 후 다시 검색하세요.") from exc
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
 
 def _summary(player: model.PlayerAnalysisResult) -> dict:

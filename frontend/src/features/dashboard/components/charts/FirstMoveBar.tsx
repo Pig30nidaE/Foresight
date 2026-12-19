@@ -3,10 +3,7 @@
 import { useState, useEffect, useMemo } from "react";
 import type { FirstMoveEntry } from "@/features/dashboard/types";
 import { useTranslation } from "@/shared/lib/i18n";
-import {
-  usePrefersReducedMotion as usePrefersReducedMotionFromHook,
-  readPrefersReducedMotion,
-} from "@/shared/hooks/usePrefersReducedMotion";
+import { usePrefersReducedMotion } from "@/shared/hooks/usePrefersReducedMotion";
 
 interface Props {
   data: FirstMoveEntry[];
@@ -73,26 +70,23 @@ function StackedSegment({
 
 export default function FirstMoveBar({ data, side }: Props) {
   const { t } = useTranslation();
-  const reducedMotion = usePrefersReducedMotionFromHook();
-  const [drawBars, setDrawBars] = useState(readPrefersReducedMotion);
+  const reducedMotion = usePrefersReducedMotion();
+  const [visibleChart, setVisibleChart] = useState("");
 
   const sorted = useMemo(
     () => [...data].sort((a, b) => b.games - a.games).slice(0, 8),
     [data],
   );
-  const dataKey = useMemo(() => sorted.map((e) => `${e.eco}:${e.games}`).join("|"), [sorted]);
+  const chartKey = useMemo(() => `${side}:${sorted.map(e => `${e.eco}:${e.games}`).join("|")}`, [sorted, side]);
+  const drawBars = reducedMotion || visibleChart === chartKey;
 
   useEffect(() => {
-    if (reducedMotion) {
-      setDrawBars(true);
-      return;
-    }
-    setDrawBars(false);
-    const id = requestAnimationFrame(() => {
-      requestAnimationFrame(() => setDrawBars(true));
+    if (drawBars) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setVisibleChart(chartKey));
     });
-    return () => cancelAnimationFrame(id);
-  }, [dataKey, side, reducedMotion]);
+    return () => cancelAnimationFrame(frame);
+  }, [chartKey, drawBars]);
 
   if (!data.length) {
     return (

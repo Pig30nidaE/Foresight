@@ -2,7 +2,6 @@
 Profile list pagination: /me/posts, /me/comments, /users/{id}
 Ensures total count + page slicing contract for deploy verification.
 """
-import sys
 import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -14,78 +13,42 @@ from httpx import ASGITransport, AsyncClient
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
-# Avoid native python-magic load during forum import (Windows / CI).
-_magic = MagicMock()
-_magic.from_buffer = MagicMock(return_value="image/png")
-sys.modules.setdefault("magic", _magic)
-
-from app.api.routes import profile as profile_router  # noqa: E402
-from app.api.deps import get_current_user_completed, get_optional_current_user  # noqa: E402
-from app.core.limiter import limiter  # noqa: E402
-from app.db.session import get_async_session  # noqa: E402
+from app.api.deps import get_current_user_completed, get_optional_current_user
+from app.api.routes import profile as profile_router
+from app.core.limiter import limiter
+from app.db.session import get_async_session
 
 
-class _ScalarCount:
-    def __init__(self, n: int):
-        self._n = n
-
-    def scalar_one(self):
-        return self._n
+def _rows(*items):
+    result = MagicMock()
+    result.all.return_value = items
+    return result
 
 
-class _RowsPosts:
-    def __init__(self, posts):
-        self._posts = posts
-
-    def scalars(self):
-        return self
-
-    def all(self):
-        return self._posts
-
-
-class _RowsPostsWithTotal:
-    def __init__(self, rows):
-        self._rows = rows
-
-    def all(self):
-        return self._rows
-
-
-class _RowsCommentsJoin:
-    def __init__(self, pairs):
-        self._pairs = pairs
-
-    def all(self):
-        return self._pairs
-
-
-class _RowsCommentsWithTotal:
-    def __init__(self, rows):
-        self._rows = rows
-
-    def all(self):
-        return self._rows
-
-
-def _post(i: int):
+def _post(i: int, total: int):
     return SimpleNamespace(
         id=uuid.uuid4(),
         public_id=f"p{i}",
         title=f"Title {i}",
-        body="x" * 50,
+        body_preview="x" * 50,
+        is_hidden=False,
+        _total=total,
         created_at=datetime(2020, 1, 1 + i, tzinfo=timezone.utc),
         updated_at=datetime(2020, 1, 1 + i, tzinfo=timezone.utc),
         board_category=None,
     )
 
 
-def _comment(i: int, post):
+def _comment(i: int, post, total: int):
     return SimpleNamespace(
         id=uuid.uuid4(),
         body=f"comment {i}",
         created_at=datetime(2020, 2, 1 + i, tzinfo=timezone.utc),
         post_id=post.id,
+        post_public_id=post.public_id,
+        post_title=post.title,
+        post_board_category=post.board_category,
+        _total=total,
     )
 
 
@@ -102,27 +65,8 @@ def app_me():
     async def override_me():
         return me
 
-    posts = [_post(i) for i in range(12)]
-
-    exec_calls: list = []
-
-    async def fake_execute(stmt):
-        exec_calls.append(stmt)
-        n = len(exec_calls)
-        # get_my_posts: single query with COUNT(*) OVER() + page rows
-        if n == 1:
-            # desc by created_at: i=11 newest; page 2 → i=6..2
-            return _RowsPostsWithTotal([
-                (posts[6], 12),
-                (posts[5], 12),
-                (posts[4], 12),
-                (posts[3], 12),
-                (posts[2], 12),
-            ])
-        raise AssertionError(f"unexpected execute call {n}")
-
     mock_session = MagicMock()
-    mock_session.execute = AsyncMock(side_effect=fake_execute)
+    mock_session.execute = AsyncMock(return_value=_rows(*(_post(i, 12) for i in range(6, 1, -1))))
 
     async def override_db():
         yield mock_session
@@ -155,23 +99,9 @@ def app_me_comments():
     user_id = uuid.uuid4()
     me = SimpleNamespace(id=user_id, signup_completed=True)
 
-    posts = [_post(i) for i in range(3)]
-    comments = [_comment(i, posts[i % 3]) for i in range(10)]
-
-    exec_calls: list = []
-
-    async def fake_execute(stmt):
-        exec_calls.append(stmt)
-        n = len(exec_calls)
-        # get_my_comments: single query with COUNT(*) OVER() + page rows
-        if n == 1:
-            # desc: i=9..0; page 2 → i=4..0
-            rows = [(comments[i], posts[i % 3], 10) for i in range(4, -1, -1)]
-            return _RowsCommentsWithTotal(rows)
-        raise AssertionError(f"unexpected execute call {n}")
-
+    post = _post(0, 3)
     mock_session = MagicMock()
-    mock_session.execute = AsyncMock(side_effect=fake_execute)
+    mock_session.execute = AsyncMock(return_value=_rows(*(_comment(i, post, 10) for i in range(4, -1, -1))))
 
     async def override_db():
         yield mock_session
@@ -203,9 +133,6 @@ def app_public_user():
 
     target_id = uuid.uuid4()
 
-    posts = [_post(i) for i in range(8)]
-    comments = [_comment(i, posts[0]) for i in range(4)]
-
     user_row = SimpleNamespace(
         id=target_id,
         public_id="pubu1",
@@ -215,24 +142,11 @@ def app_public_user():
         created_at=datetime.now(timezone.utc),
     )
 
-    exec_calls: list = []
-
-    async def fake_execute(stmt):
-        exec_calls.append(stmt)
-        n = len(exec_calls)
-        # posts_total, posts rows, comments_total, comments rows
-        if n == 1:
-            return _ScalarCount(8)
-        if n == 2:
-            return _RowsPosts([posts[4], posts[3], posts[2]])
-        if n == 3:
-            return _ScalarCount(4)
-        if n == 4:
-            return _RowsCommentsJoin([(comments[2], posts[0])])
-        raise AssertionError(f"unexpected execute call {n}")
-
     mock_session = MagicMock()
-    mock_session.execute = AsyncMock(side_effect=fake_execute)
+    mock_session.execute = AsyncMock(side_effect=[
+        _rows(*(_post(i, 8) for i in (4, 3, 2))),
+        _rows(_comment(2, _post(0, 8), 4)),
+    ])
     mock_session.get = AsyncMock(return_value=user_row)
 
     async def override_db():

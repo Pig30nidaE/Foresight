@@ -5,6 +5,14 @@ import Google from "next-auth/providers/google";
 import Lichess from "@/auth/providers/lichess";
 import { getAuthSecret } from "@/auth/authSecret";
 
+declare module "next-auth" {
+  interface Session {
+    provider?: string;
+    providerAccountId?: string;
+    authTime?: number;
+  }
+}
+
 const providers = [];
 
 if (process.env.AUTH_GOOGLE_ID && process.env.AUTH_GOOGLE_SECRET) {
@@ -93,6 +101,8 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     async jwt({ token, profile, account }) {
       if (account?.provider) {
         token.provider = account.provider;
+        // Only an OAuth sign-in establishes recency, not a rolling session refresh.
+        token.authTime = Math.floor(Date.now() / 1000);
       }
       if (account?.providerAccountId) {
         token.providerAccountId = account.providerAccountId;
@@ -103,9 +113,9 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       return token;
     },
     async session({ session, token }) {
-      const s = session as any;
-      s.provider = token.provider;
-      s.providerAccountId = token.providerAccountId;
+      if (typeof token.provider === "string") session.provider = token.provider;
+      if (typeof token.providerAccountId === "string") session.providerAccountId = token.providerAccountId;
+      if (typeof token.authTime === "number") session.authTime = token.authTime;
       if (session.user) {
         session.user.email = (token.email as string) ?? session.user.email;
       }

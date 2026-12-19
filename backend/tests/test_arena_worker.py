@@ -1,6 +1,7 @@
 """Worker integration tests require an explicitly disposable PostgreSQL database."""
 import asyncio
 import os
+from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import httpx
@@ -231,6 +232,85 @@ def test_cancelled_turn_write_does_not_block_next_game():
             async with asyncio.timeout(2):
                 await providers.wait_for_capacity(config, 10)
                 providers.release_capacity()
+
+    asyncio.run(scenario())
+
+
+def test_shutdown_waits_for_cancelled_match_cleanup(monkeypatch):
+    async def scenario():
+        started = asyncio.Event()
+        cleaning = asyncio.Event()
+        release = asyncio.Event()
+        cleaned = asyncio.Event()
+        closed = asyncio.Event()
+        interrupted = False
+
+        class Pool:
+            async def close(self):
+                assert cleaned.is_set()
+                closed.set()
+
+        class Ownership:
+            def __init__(self, conn):
+                self.lost = asyncio.Event()
+                self.reviews = Pool()
+
+            @asynccontextmanager
+            async def guard(self):
+                yield
+
+        class Result:
+            def scalars(self):
+                return []
+
+        class Connection:
+            async def execute(self, query):
+                await started.wait()
+                return Result()
+
+        class Row:
+            id = uuid4()
+
+        row = Row()
+
+        async def claim(conn):
+            nonlocal row
+            claimed, row = row, None
+            return claimed
+
+        async def run_match(row, ownership):
+            nonlocal interrupted
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cleaning.set()
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    interrupted = True
+                    raise
+                cleaned.set()
+
+        monkeypatch.setattr(worker, "_Ownership", Ownership)
+        monkeypatch.setattr(worker, "claim", claim)
+        monkeypatch.setattr(worker, "_run_match", run_match)
+        coordinator = asyncio.create_task(worker._coordinate(Connection(), 1))
+        try:
+            await asyncio.wait_for(cleaning.wait(), 2)
+            coordinator.cancel()
+            await asyncio.sleep(0)
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(coordinator, 2)
+            assert not interrupted
+            assert cleaned.is_set()
+            assert closed.is_set()
+        finally:
+            release.set()
+            if not coordinator.done():
+                coordinator.cancel()
+                await asyncio.gather(coordinator, return_exceptions=True)
 
     asyncio.run(scenario())
 

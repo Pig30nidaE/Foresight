@@ -7,18 +7,23 @@ import json
 import logging
 import threading
 import time
+import zlib
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 from functools import partial
 from typing import Any, AsyncIterator, Callable, Literal
+from uuid import UUID
 
 import anyio
-from fastapi import APIRouter, Body, Depends, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.responses import StreamingResponse
 
 from app.api.deps import get_current_user
 from app.core.config import settings
+from app.features.profile.services.review_proof import verify_review_game
+from app.features.profile.services.review_service import persist_review
 from app.ml.game_analyzer import (
     DEFAULT_REVIEW_DEPTH,
     MAX_PGN_LENGTH,
@@ -29,6 +34,7 @@ from app.ml.game_analyzer import (
     analyze_game_streaming,
 )
 from app.ml.review_engine_pool import ReviewEnginePool
+from app.models.schemas import Platform, StoredText
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -112,9 +118,14 @@ _analysis_stream_cache: OrderedDict[CacheKey, _StreamCacheEntry] = OrderedDict()
 
 
 class _StreamCacheEntry:
-    def __init__(self, events: list[dict]) -> None:
-        self.events = events
+    def __init__(self, payloads: list[str]) -> None:
+        # JSON escapes literal newlines. Keep only the wire data, not the object
+        # tree for every engine line or any requester-specific persistence state.
+        self.compressed = zlib.compress("\n".join(payloads).encode(), level=1)
         self.ts = time.monotonic()
+
+    def payloads(self) -> list[str]:
+        return zlib.decompress(self.compressed).decode().split("\n")
 
     def fresh(self) -> bool:
         return time.monotonic() - self.ts < _CACHE_TTL_SEC
@@ -147,9 +158,12 @@ def _cache_set(key: CacheKey, entry: _StreamCacheEntry) -> None:
 
 
 class GameAnalysisRequest(BaseModel):
-    pgn: str = Field(min_length=1, max_length=MAX_PGN_LENGTH)
-    game_id: str = Field(default="", max_length=120)
+    pgn: StoredText = Field(min_length=1, max_length=MAX_PGN_LENGTH, pattern=r"\S")
+    game_id: StoredText = Field(default="", max_length=120)
     stockfish_depth: Literal[12, 18, 24] = DEFAULT_REVIEW_DEPTH
+    platform: Platform | None = None
+    review_proof: StoredText | None = Field(default=None, max_length=4096)
+    saved_game_id: UUID | None = None
 
 
 def _summary_from_result(result: PlayerAnalysisResult) -> dict:
@@ -172,32 +186,32 @@ def _result_event(kind: str, result: BothPlayersAnalysisResult) -> dict:
 
 
 def _run_analysis(
-    emit: Callable[[dict], None],
+    publish: Callable[[dict, str], None],
     request: GameAnalysisRequest,
     cache_key: CacheKey,
     cancel_event: threading.Event,
 ) -> None:
-    final_events: list[dict] = []
+    final_payloads: list[str] = []
     phase = "preview"
 
+    def emit(event: dict, *, keep: bool = False) -> None:
+        payload = json.dumps(event, ensure_ascii=False)
+        if keep:
+            final_payloads.append(payload)
+        if event["type"] == "complete":
+            _cache_set(cache_key, _StreamCacheEntry(final_payloads))
+        publish(event, payload)
+
     def on_init(data: dict) -> None:
-        event = {"type": "init", **data}
-        final_events.append(event)
-        emit(event)
+        emit({"type": "init", **data}, keep=True)
 
     def on_phase(value: str, depth: int) -> None:
         nonlocal phase
         phase = value
-        event = {"type": "phase", "phase": phase, "depth": depth}
-        if phase == "refining":
-            final_events.append(event)
-        emit(event)
+        emit({"type": "phase", "phase": phase, "depth": depth}, keep=phase == "refining")
 
     def on_move(data: dict) -> None:
-        event = {"type": "move", "data": data}
-        if phase == "refining":
-            final_events.append(event)
-        emit(event)
+        emit({"type": "move", "data": data}, keep=phase == "refining")
 
     try:
         result = analyze_game_streaming(
@@ -208,10 +222,7 @@ def _run_analysis(
         )
         if result is None:
             return
-        complete = _result_event("complete", result)
-        final_events.append(complete)
-        _cache_set(cache_key, _StreamCacheEntry(final_events))
-        emit(complete)
+        emit(_result_event("complete", result), keep=True)
     except ValueError as exc:
         emit({"type": "error", "message": str(exc)})
     except Exception:
@@ -232,24 +243,57 @@ async def analyze_game_stream(
     """Stream a free preview followed by refined analysis, with per-phase progress."""
     requester_key = _resolve_requester_key(http_request, current_user)
     ck = _cache_key(game_req.game_id, game_req.pgn, game_req.stockfish_depth)
+    source = None
+    if game_req.review_proof:
+        source = verify_review_game(game_req.review_proof, game_req.platform, game_req.game_id, ck[1])
+        if source is None:
+            raise HTTPException(status_code=422, detail="Invalid game source. Refresh the records and retry.")
+
+    # This sink is request-local: identical cached events may belong to two users
+    # with different linked players. Never cache an award or a persistence error.
+    final_moves: list[dict] | None = None
+
+    async def render(event: dict | None, payload: str) -> str:
+        nonlocal final_moves
+        if source is not None:
+            if event is None:
+                event = json.loads(payload)
+            if event["type"] == "phase" and event["phase"] == "refining":
+                final_moves = []
+            elif event["type"] == "move" and final_moves is not None:
+                final_moves.append(event["data"])
+            elif event["type"] == "complete" and final_moves is not None:
+                try:
+                    saved = await persist_review(
+                        user=current_user, platform=game_req.platform, source=source,
+                        proof=game_req.review_proof, pgn=game_req.pgn, final=event, moves=final_moves,
+                        saved_game_id=game_req.saved_game_id,
+                    )
+                    if not saved:
+                        return _sse({"type": "error", "message": "Saved game not found"})
+                except SQLAlchemyError as exc:
+                    # The database exception may contain private game data in SQL parameters.
+                    logger.error("Could not save completed review (%s)", type(exc).__name__)
+                    return _sse({"type": "error", "message": "Could not save the review. Please retry."})
+        return f"data: {payload}\n\n"
 
     async def event_generator():
         yield _sse({"type": "queued"})
         cached = _cache_get(ck)
         if cached is not None:
-            for event in cached.events:
+            for payload in await asyncio.to_thread(cached.payloads):
                 if await http_request.is_disconnected():
                     return
-                yield _sse(event)
+                yield await render(None, payload)
             return
 
         loop = asyncio.get_running_loop()
-        events: asyncio.Queue[dict | None] = asyncio.Queue()
+        events: asyncio.Queue[tuple[dict | None, str] | None] = asyncio.Queue()
         cancel_event = threading.Event()
         worker_started = False
 
-        def emit(event: dict) -> None:
-            loop.call_soon_threadsafe(events.put_nowait, event)
+        def publish(event: dict, payload: str) -> None:
+            loop.call_soon_threadsafe(events.put_nowait, (event if source else None, payload))
 
         async def run():
             nonlocal worker_started
@@ -258,11 +302,11 @@ async def analyze_game_stream(
                     # A matching review may have finished while this request was queued.
                     cached_after_wait = _cache_get(ck)
                     if cached_after_wait is not None:
-                        for event in cached_after_wait.events:
-                            events.put_nowait(event)
+                        for payload in await asyncio.to_thread(cached_after_wait.payloads):
+                            events.put_nowait((None, payload))
                         return
                     worker_started = True
-                    await loop.run_in_executor(None, partial(_run_analysis, emit, game_req, ck, cancel_event))
+                    await loop.run_in_executor(None, partial(_run_analysis, publish, game_req, ck, cancel_event))
             finally:
                 events.put_nowait(None)
 
@@ -278,7 +322,7 @@ async def analyze_game_stream(
                     continue
                 if event is None:
                     break
-                yield _sse(event)
+                yield await render(*event)
         finally:
             cancel_event.set()
             # Drop queued work immediately. An active search holds its execution

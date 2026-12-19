@@ -1,160 +1,73 @@
 "use client";
 
-import { Suspense, useEffect, useMemo } from "react";
+import { Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { signOut, useSession } from "next-auth/react";
-
-import api from "@/shared/lib/api";
-import { clearBackendJwtCache, getBackendJwt } from "@/shared/lib/backendJwt";
-import {
-  computeAnalysisQueueUserKey,
-  disposeAnalysisQueueForUserKey,
-} from "@/features/dashboard/contexts/AnalysisQueueContext";
+import { signOut } from "next-auth/react";
+import { disposeAnalysisQueueForUserKey } from "@/features/dashboard/contexts/AnalysisQueueContext";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { AuthPanel } from "@/shared/components/signup/AuthPanel";
+import { getSignupAccount, SIGN_IN_URL } from "@/shared/components/signup/signupAccount";
+import { useSignupAccount } from "@/shared/components/signup/useSignupAccount";
+import styles from "@/shared/components/signup/auth.module.css";
+import { clearBackendJwtCache } from "@/shared/lib/backendJwt";
 import { useTranslation } from "@/shared/lib/i18n";
-
-type MeSignup = {
-  signup_completed?: boolean;
-  email_conflict?: boolean;
-};
 
 function SignupConsentContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { status, data: session } = useSession();
+  const { account, owner, authenticated, failed } = useSignupAccount("/");
+  const client = useQueryClient();
   const { t } = useTranslation();
-  const conflictMessage = useMemo(() => {
-    const code = searchParams.get("code");
-    if (code !== "email_conflict") return null;
-    const masked = searchParams.get("email");
-    return masked
-      ? t("signup.conflict.masked").replace("{email}", masked)
-      : t("signup.conflict.default");
-  }, [searchParams, t]);
+  const redirectedConflict = searchParams.get("code") === "email_conflict";
+  const conflict = redirectedConflict || account?.email_conflict;
+  const masked = account?.masked_conflict_email || (redirectedConflict && searchParams.get("email"));
 
-  useEffect(() => {
-    if (status === "unauthenticated") {
-      router.replace("/");
-    }
-  }, [router, status]);
-
-  useEffect(() => {
-    if (status !== "authenticated") return;
-    const run = async () => {
-      try {
-        const token = await getBackendJwt();
-        if (!token) return;
-        const { data } = await api.get("/me", {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (data?.signup_completed) {
-          router.replace("/");
-        }
-      } catch {
-        // ignore; user may still need consent
+  const action = useMutation({
+    mutationFn: async (callbackUrl: string | null) => {
+      if (callbackUrl) {
+        if (owner) disposeAnalysisQueueForUserKey(owner);
+        clearBackendJwtCache();
+        await signOut({ callbackUrl });
+        return;
       }
-    };
-    void run();
-  }, [status, router]);
-
-  const disposeQueueIfSignedIn = () => {
-    const key = computeAnalysisQueueUserKey(session ?? null);
-    if (key) disposeAnalysisQueueForUserKey(key);
-  };
-
-  const onReject = async () => {
-    disposeQueueIfSignedIn();
-    clearBackendJwtCache();
-    await signOut({ callbackUrl: "/" });
-  };
-
-  const signInAgainUrl = "/api/auth/signin?callbackUrl=%2Fpost-login";
-
-  if (conflictMessage) {
-    return (
-      <section className="mx-auto w-full max-w-xl pixel-frame bg-chess-surface/75 p-6 text-center">
-        <h1 className="text-xl font-bold text-chess-primary">{t("signup.conflict.title")}</h1>
-        <p className="mt-3 text-sm leading-relaxed text-chess-muted">{t("signup.conflict.lead")}</p>
-        <p className="mt-4 rounded-md border border-red-400 bg-red-50 px-3 py-3 text-sm font-semibold leading-relaxed text-red-800 dark:border-red-600 dark:bg-red-950/50 dark:text-red-100">
-          {conflictMessage}
-        </p>
-        <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-          <button
-            type="button"
-            onClick={async () => {
-              disposeQueueIfSignedIn();
-              clearBackendJwtCache();
-              await signOut({ callbackUrl: signInAgainUrl });
-            }}
-            className="rounded-md bg-chess-accent px-4 py-2 text-sm font-semibold text-white"
-          >
-            {t("signup.conflict.ctaSignIn")}
-          </button>
-          <button
-            type="button"
-            onClick={onReject}
-            className="rounded-md border border-chess-border px-4 py-2 text-sm text-chess-primary"
-          >
-            {t("signup.conflict.ctaHome")}
-          </button>
-        </div>
-      </section>
-    );
+      // Another tab may have finished registration while this page was open.
+      return getSignupAccount(client, owner);
+    },
+  });
+  const busy = !authenticated || action.isPending;
+  function accept() {
+    action.mutate(null, {
+      onSuccess: current => current?.signup_completed ? router.replace("/") : router.push("/signup"),
+      // The registration form checks again, including when a session has expired.
+      onError: () => router.push("/signup"),
+    });
   }
 
   return (
-    <section className="mx-auto w-full max-w-xl pixel-frame bg-chess-surface/75 p-6 text-center">
-      <h1 className="text-xl font-bold text-chess-primary">{t("signupConsent.title")}</h1>
-      <p className="mt-3 text-sm text-chess-muted">
-        {t("signupConsent.desc")}
-      </p>
-      <div className="mt-5 flex items-center justify-center gap-3">
-        <button
-          type="button"
-          onClick={async () => {
-            try {
-              const token = await getBackendJwt();
-              if (!token) {
-                router.push("/signup");
-                return;
-              }
-              const { data } = await api.get<MeSignup>("/me", {
-                headers: { Authorization: `Bearer ${token}` },
-              });
-              if (data?.signup_completed) {
-                router.replace("/");
-                return;
-              }
-              router.push("/signup");
-            } catch {
-              router.push("/signup");
-            }
-          }}
-          className="rounded-md bg-chess-accent px-4 py-2 text-sm font-semibold text-white"
-        >
-          {t("signupConsent.accept")}
+    <AuthPanel title={t(conflict ? "signup.conflict.title" : "signupConsent.title")}>
+      <p className={styles.description}>{t(conflict ? "signup.conflict.lead" : "signupConsent.desc")}</p>
+      {conflict && (
+        <p className={styles.error} role="alert">
+          {masked ? t("signup.conflict.masked").replace("{email}", masked) : t("signup.conflict.default")}
+        </p>
+      )}
+      {failed && !conflict && <p className={styles.error} role="alert">{t("postLogin.failed")}</p>}
+      <div className={styles.actions}>
+        <button type="button" className={styles.primary} disabled={busy} onClick={conflict ? () => action.mutate(SIGN_IN_URL) : accept}>
+          {t(conflict ? "signup.conflict.ctaSignIn" : "signupConsent.accept")}
         </button>
-        <button
-          type="button"
-          onClick={onReject}
-          className="rounded-md border border-chess-border px-4 py-2 text-sm text-chess-primary"
-        >
-          {t("signupConsent.reject")}
+        <button type="button" className={styles.secondary} disabled={busy} onClick={() => action.mutate("/")}>
+          {t(conflict ? "signup.conflict.ctaHome" : "signupConsent.reject")}
         </button>
       </div>
-    </section>
+    </AuthPanel>
   );
 }
 
 export default function SignupConsentPage() {
   const { t } = useTranslation();
   return (
-    <Suspense
-      fallback={
-        <section className="mx-auto w-full max-w-xl pixel-frame bg-chess-surface/75 p-6 text-center text-sm text-chess-muted">
-          {t("forum.loadingShort")}
-        </section>
-      }
-    >
+    <Suspense fallback={<p role="status" className={styles.panel}>{t("forum.loadingShort")}</p>}>
       <SignupConsentContent />
     </Suspense>
   );

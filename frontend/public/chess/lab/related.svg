@@ -1,0 +1,8 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="&#240;&#159;&#147;&#150;">
+<path id="Pixel   /   analysis" d="M3 2H7V3H11V2H15V3H16V4H17V16H10V17H8V16H1V4H2V3H3V2Z" fill-rule="evenodd" clip-rule="evenodd" fill="#254235"/>
+<path id="Pixel   /   lagoon" d="M2 5H3V14H7V15H2V5ZM15 5H16V15H11V14H15V5Z" fill-rule="evenodd" clip-rule="evenodd" fill="#50B5A4"/>
+<path id="Pixel   /   canvas" d="M3 3H7V4H8V14H7V13H3V3ZM11 3H15V13H11V14H10V4H11V3ZM5 6H4V7H7V6H5ZM12 6H11V7H14V6H12ZM5 8H4V9H7V8H5ZM12 8H11V9H14V8H12ZM5 10H4V11H6V10H5ZM13 10H12V11H14V10H13Z" fill-rule="evenodd" clip-rule="evenodd" fill="#FDF9F1"/>
+<path id="Pixel   /   cocoa" d="M4 6H7V7H4V6ZM11 6H14V7H11V6ZM4 8H7V9H4V8ZM11 8H14V9H11V8ZM4 10H6V11H4V10ZM12 10H14V11H12V10Z" fill-rule="evenodd" clip-rule="evenodd" fill="#55423F"/>
+</g>
+</svg>

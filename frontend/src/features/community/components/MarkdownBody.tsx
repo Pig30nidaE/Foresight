@@ -91,6 +91,7 @@ export default function MarkdownBody({ children, className, paper = false }: Pro
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={src}
+                referrerPolicy="no-referrer"
                 loading="lazy"
                 className="my-2 max-w-full rounded-lg border border-chess-border/30"
                 style={{ maxHeight: "600px", objectFit: "contain" }}
@@ -99,12 +100,13 @@ export default function MarkdownBody({ children, className, paper = false }: Pro
               />
             );
           },
-          a: ({ children: linkChildren, href: rawHref }) => {
+          a: ({ children: linkChildren, href: rawHref, id }) => {
             const href = safeMarkdownUrl(rawHref);
             if (!href) return <span>{linkChildren}</span>;
             return (
               <a
                 href={href}
+                id={id?.startsWith("user-content-fnref-") ? id : undefined}
                 target={paper && href.startsWith("#") ? undefined : "_blank"}
                 rel="noopener noreferrer"
                 className="text-chess-accent underline underline-offset-2 hover:brightness-110"

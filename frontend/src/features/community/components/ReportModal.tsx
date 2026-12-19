@@ -1,86 +1,45 @@
 "use client";
 
-import { FormEvent, useState } from "react";
-
+import { useState } from "react";
 import { useTranslation } from "@/shared/lib/i18n";
+import { apiErrorDetail } from "@/shared/lib/apiErrorDetail";
+import CommunityDialog from "./CommunityDialog";
+import styles from "./forum-paper.module.css";
 
-type Props = {
-  open: boolean;
-  title: string;
-  busy: boolean;
-  onClose: () => void;
-  onSubmit: (reason: string) => Promise<void>;
-};
+type Props = { title: string; onClose: () => void; onSubmit: (reason: string) => Promise<void> };
 
-export function ReportModal({ open, title, busy, onClose, onSubmit }: Props) {
-  const { t } = useTranslation();
-  const [reason, setReason] = useState("");
-  const [localError, setLocalError] = useState<string | null>(null);
-
-  if (!open) return null;
-
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    setLocalError(null);
-    const trimmed = reason.trim();
-    if (trimmed.length < 5) {
-      setLocalError(t("forum.report.reasonMin"));
-      return;
-    }
-    try {
-      await onSubmit(trimmed);
-      setReason("");
-      onClose();
-    } catch {
-      /* parent shows error; keep dialog open */
-    }
-  };
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="report-modal-title"
-    >
-      <form
-        onSubmit={(e) => void handleSubmit(e)}
-        className="w-full max-w-md rounded-xl border border-chess-border bg-chess-surface p-4 shadow-lg"
-      >
-        <h2 id="report-modal-title" className="text-lg font-semibold text-chess-primary">
-          {title}
-        </h2>
-        <p className="mt-1 text-xs text-chess-muted">{t("forum.report.reasonHint")}</p>
-        <textarea
-          value={reason}
-          onChange={(e) => setReason(e.target.value)}
-          rows={4}
-          maxLength={500}
-          className="mt-3 w-full rounded-md border border-chess-border bg-chess-bg px-3 py-2 text-sm text-chess-primary"
-          placeholder={t("forum.report.placeholder")}
-        />
-        {localError && <p className="mt-2 text-sm text-red-500">{localError}</p>}
-        <div className="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setReason("");
-              setLocalError(null);
-              onClose();
-            }}
-            className="rounded-md border border-chess-border px-3 py-2 text-sm text-chess-primary"
-          >
-            {t("settings.cancel")}
-          </button>
-          <button
-            type="submit"
-            disabled={busy}
-            className="rounded-md bg-chess-accent px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
-          >
-            {busy ? t("forum.report.submitting") : t("forum.report.submit")}
-          </button>
-        </div>
-      </form>
-    </div>
-  );
+export function ReportModal({ title, onClose, onSubmit }: Props) {
+  const { t, language } = useTranslation();
+  const ko = language === "ko";
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const close = () => { if (!busy) onClose(); };
+  return <CommunityDialog title={title} onClose={close}>
+    <form onSubmit={async e => {
+      e.preventDefault();
+      const data = new FormData(e.currentTarget);
+      const reason = [data.get("category"), String(data.get("reason")).trim()].filter(Boolean).join(": ");
+      if (reason.length < 5) { setError(t("forum.report.reasonMin")); return; }
+      if (reason.length > 500) { setError(ko ? "신고 사유는 500자까지 입력할 수 있습니다." : "Use at most 500 characters."); return; }
+      setBusy(true);
+      try { await onSubmit(reason); onClose(); }
+      catch (err) { setError(apiErrorDetail(err)); setBusy(false); }
+    }}>
+      <label>{ko ? "신고 사유" : "Reason"}
+        <select name="category">
+          <option value="">{ko ? "직접 입력" : "Other"}</option>
+          <option>{ko ? "스팸·광고" : "Spam or advertising"}</option>
+          <option>{ko ? "욕설·괴롭힘" : "Abuse or harassment"}</option>
+          <option>{ko ? "부적절한 내용" : "Inappropriate content"}</option>
+        </select>
+      </label>
+      <textarea name="reason" rows={4} maxLength={500} aria-label={t("forum.report.placeholder")} placeholder={ko ? "덧붙일 내용이 있으면 적어 주세요." : "Add details here."} />
+      <p className="text-sm text-chess-muted">{ko ? "작성자에게 신고자의 정보는 공개되지 않습니다." : "The author will not see who reported this."}</p>
+      {error && <p role="alert" className={styles.error}>{error}</p>}
+      <footer>
+        <button type="button" disabled={busy} className={styles.button} onClick={close}>{t("settings.cancel")}</button>
+        <button type="submit" disabled={busy} className={styles.primary}>{t(busy ? "forum.report.submitting" : "forum.report.submit")}</button>
+      </footer>
+    </form>
+  </CommunityDialog>;
 }

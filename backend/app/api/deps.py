@@ -1,7 +1,8 @@
 from typing import Annotated
 
-from fastapi import Depends, Header, HTTPException, status
-from sqlalchemy import delete, select
+from fastapi import Depends, Header, HTTPException, Path, Query, Request, status
+from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,6 +11,11 @@ from app.db.models.forum import User
 from app.db.session import get_async_session
 from app.shared.public_ids import next_unique_user_public_id
 from app.shared.protected_admin import is_protected_admin_email, protected_admin_display_name
+from app.shared.signup_helpers import lock_profile, mask_email_for_display, provider_identity
+
+PageNumber = Annotated[int, Query(ge=1, le=100_000)]
+TEXT_PATTERN = r"^[^\x00]*$"
+LookupKey = Annotated[str, Path(pattern=TEXT_PATTERN)]
 
 
 def _bearer_token(authorization: str | None) -> str | None:
@@ -34,15 +40,19 @@ async def get_token_payload(
 
 
 async def get_optional_token_payload(
+    request: Request,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
 ) -> dict | None:
-    token = _bearer_token(authorization)
-    if not token:
+    if authorization is None:
         return None
     try:
-        return decode_access_token(token)
-    except HTTPException:
-        return None
+        return await get_token_payload(authorization)
+    except HTTPException as exc:
+        # Public reads tolerate expired sessions. Never turn a signed write into
+        # an anonymous one: the client needs a 401 to renew and retry as its owner.
+        if request.method in {"GET", "HEAD"} and exc.status_code == 401:
+            return None
+        raise
 
 
 async def upsert_user_from_claims(db: AsyncSession, claims: dict) -> User:
@@ -51,13 +61,7 @@ async def upsert_user_from_claims(db: AsyncSession, claims: dict) -> User:
     If a different provider already owns the same completed email, reject the sign-in.
     If the duplicate row is still incomplete, clean it up so the user can retry cleanly.
     """
-    provider = str(claims.get("provider") or "").strip()
-    provider_account_id = str(claims.get("provider_account_id") or "").strip()
-    if not provider or not provider_account_id:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token: missing provider identity",
-        )
+    provider, provider_account_id = provider_identity(claims)
     email = claims.get("email")
     if email is not None:
         email = str(email).strip() or None
@@ -66,64 +70,68 @@ async def upsert_user_from_claims(db: AsyncSession, claims: dict) -> User:
     if avatar is not None:
         avatar = str(avatar).strip() or None
 
-    result = await db.execute(
-        select(User).where(
-            User.provider == provider,
-            User.provider_account_id == provider_account_id,
-        )
-    )
-    user = result.scalar_one_or_none()
+    identity = select(User).where(User.provider == provider, User.provider_account_id == provider_account_id)
+    user = (await db.execute(identity)).scalar_one_or_none()
 
-    conflict_user = None
     if email:
-        conflict_user = (
-            await db.execute(
-                select(User).where(
-                    User.email == email,
-                    ~(
-                        (User.provider == provider)
-                        & (User.provider_account_id == provider_account_id)
-                    ),
-                )
-            )
-        ).scalar_one_or_none()
-
-    if conflict_user is not None:
-        if conflict_user.signup_completed:
+        # Reuse the signup index, but never extend incomplete-account cleanup
+        # to a different spelling of the address or an ambiguous set of rows.
+        conflicts = (await db.execute(
+            select(User.id, User.signup_completed).where(
+                func.lower(User.email) == func.lower(email),
+                User.email == email,
+                ~((User.provider == provider) & (User.provider_account_id == provider_account_id)),
+            ).limit(2)
+        )).all()
+        if conflicts and (len(conflicts) > 1 or conflicts[0].signup_completed or not await db.scalar(
+            delete(User).where(
+                User.id == conflicts[0].id, User.email == email, User.signup_completed.is_(False),
+            ).returning(User.id)
+        )):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail={
                     "code": "EMAIL_CONFLICT",
-                    "masked_email": email,
+                    "masked_email": mask_email_for_display(email),
                 },
             )
-        await db.execute(delete(User).where(User.id == conflict_user.id))
-        await db.flush()
-
-    if user:
-        user.email = email
-        if getattr(user, "avatar_sync_oauth", True):
-            user.avatar_url = avatar
-        if not user.signup_completed:
-            user.display_name = display_name
-    else:
-        pub = await next_unique_user_public_id(db)
-        user = User(
-            public_id=pub,
-            provider=provider,
-            provider_account_id=provider_account_id,
-            email=email,
-            display_name=display_name,
-            avatar_url=avatar,
-            avatar_sync_oauth=True,
-        )
-        db.add(user)
-
-    if is_protected_admin_email(user.email):
-        user.role = "admin"
-        user.display_name = protected_admin_display_name()
 
     try:
+        if user is None:
+            # The first authenticated page can start several requests in parallel.
+            # Only the provider identity conflict represents the same account.
+            user = await db.scalar(
+                insert(User).values(
+                    public_id=await next_unique_user_public_id(db),
+                    provider=provider, provider_account_id=provider_account_id,
+                    email=email, display_name=display_name, avatar_url=avatar,
+                ).on_conflict_do_nothing(constraint="uq_user_provider_account").returning(User)
+            )
+            if user is None:
+                user = (await db.execute(identity)).scalar_one()
+
+        # Most API calls carry the same claims. Lock only if the provider
+        # would write, then honor any signup or custom photo saved meanwhile.
+        protected = is_protected_admin_email(email)
+        if protected:
+            display_name = protected_admin_display_name()
+        if (
+            user.email != email
+            or (user.avatar_sync_oauth and user.avatar_url != avatar)
+            or ((protected or not user.signup_completed) and user.display_name != display_name)
+            or (protected and user.role != "admin")
+        ):
+            user = await lock_profile(db, user)
+            user.email = email
+            if user.avatar_sync_oauth:
+                user.avatar_url = avatar
+            if protected or not user.signup_completed:
+                user.display_name = display_name
+            if protected:
+                user.role = "admin"
+
+        # The request session keeps loaded attributes after commit. Do not start
+        # another transaction (and hold a connection through an SSE response).
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
@@ -131,7 +139,6 @@ async def upsert_user_from_claims(db: AsyncSession, claims: dict) -> User:
             status_code=status.HTTP_409_CONFLICT,
             detail="계정 정보를 동기화하는 중 충돌이 발생했습니다. 잠시 후 다시 시도해 주세요.",
         ) from exc
-    await db.refresh(user)
     return user
 
 

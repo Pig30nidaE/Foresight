@@ -1,7 +1,7 @@
 import Link from "next/link";
 
 import AvatarThumb from "@/shared/components/ui/AvatarThumb";
-import { PixelCrownGlyph } from "@/shared/components/ui/PixelGlyphs";
+import { Crown } from "lucide-react";
 import { userProfileHref } from "@/shared/lib/userProfileHref";
 
 export type ForumAuthor = {
@@ -39,7 +39,7 @@ export function AuthorNameLink({ author, href, className, avatarSize = 24 }: Aut
       href={to}
       className={`group/author inline-flex min-w-0 max-w-full items-center gap-2.5 ${className ?? ""}`}
     >
-      <span className="relative shrink-0" aria-hidden>
+      {avatarSize > 0 && <span className="relative shrink-0" aria-hidden>
         <AvatarThumb
           src={author.avatar_url}
           alt=""
@@ -47,12 +47,12 @@ export function AuthorNameLink({ author, href, className, avatarSize = 24 }: Aut
           variant="hud"
           className="transition-[filter] group-hover/author:brightness-105"
         />
-      </span>
+      </span>}
       <span className="inline-flex min-w-0 items-center gap-0.5 leading-snug">
         <span className="truncate">{author.display_name}</span>
         {isAdmin ? (
           <span title="관리자" aria-label="관리자" className="shrink-0 inline-flex select-none text-chess-accent">
-            <PixelCrownGlyph size={14} />
+            <Crown size={14} aria-hidden />
           </span>
         ) : null}
       </span>
@@ -71,14 +71,14 @@ export function AuthorNameInline({ author, className, avatarSize = 24 }: AuthorN
   const isAdmin = (author.role ?? "").toLowerCase().trim() === "admin";
   return (
     <span className={`inline-flex min-w-0 max-w-full items-center gap-2.5 ${className ?? ""}`}>
-      <span className="shrink-0" aria-hidden>
+      {avatarSize > 0 && <span className="shrink-0" aria-hidden>
         <AvatarThumb src={author.avatar_url} alt="" size={avatarSize} variant="hud" />
-      </span>
+      </span>}
       <span className="inline-flex min-w-0 items-center gap-0.5 leading-snug">
         <span className="truncate">{author.display_name}</span>
         {isAdmin ? (
           <span title="관리자" aria-label="관리자" className="shrink-0 inline-flex select-none text-chess-accent">
-            <PixelCrownGlyph size={14} />
+            <Crown size={14} aria-hidden />
           </span>
         ) : null}
       </span>

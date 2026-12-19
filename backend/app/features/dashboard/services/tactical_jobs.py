@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -22,9 +24,25 @@ class TacticalJob:
     total_games: int = 0
     analyzed_games: int = 0
     error: Optional[str] = None
+    error_status: int = 500
+    error_headers: dict[str, str] | None = None
     result: Any = None
+    finished: asyncio.Event = field(default_factory=asyncio.Event)
+    cancel_event: threading.Event = field(default_factory=threading.Event)
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
+
+    def advance(self, percent: int, stage: str, message: str, analyzed: int, total: int) -> None:
+        # An executor thread can still report progress after a timeout or cancellation.
+        if self.finished.is_set():
+            return
+        self.status = "running"
+        self.progress_percent = percent
+        self.stage = stage
+        self.message = message
+        self.analyzed_games = analyzed
+        self.total_games = total
+        self.updated_at = time.time()
 
     def to_dict(self) -> dict:
         return {
@@ -41,67 +59,61 @@ class TacticalJob:
             "total_games": self.total_games,
             "analyzed_games": self.analyzed_games,
             "error": self.error,
-            "result": self.result,
+            **({} if self.status == "completed" else {"result": None}),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
 
 
 class TacticalJobStore:
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._jobs: dict[str, TacticalJob] = {}
-        self._latest_by_request: dict[str, str] = {}
+    """Owned by the event loop. Only in-flight requests and their waiters need a result."""
+
+    def __init__(self, history_size: int = 512) -> None:
+        self._active: dict[str, TacticalJob] = {}
+        self._recent: OrderedDict[str, dict] = OrderedDict()
+        self._history_size = history_size
 
     def create_job(self, request_key: str, username: str, platform: str, time_class: str, max_games: int) -> TacticalJob:
-        with self._lock:
-            job = TacticalJob(
-                job_id=str(uuid.uuid4()),
-                request_key=request_key,
-                username=username,
-                platform=platform,
-                time_class=time_class,
-                max_games=max_games,
-            )
-            self._jobs[job.job_id] = job
-            self._latest_by_request[request_key] = job.job_id
-            return job
+        job = TacticalJob(str(uuid.uuid4()), request_key, username, platform, time_class, max_games)
+        self._recent.pop(request_key, None)
+        self._active[request_key] = job
+        return job
 
-    def get_job(self, job_id: str) -> Optional[TacticalJob]:
-        with self._lock:
-            return self._jobs.get(job_id)
+    def active(self, request_key: str) -> TacticalJob | None:
+        return self._active.get(request_key)
 
-    def get_latest_for_request(self, request_key: str) -> Optional[TacticalJob]:
-        with self._lock:
-            job_id = self._latest_by_request.get(request_key)
-            return self._jobs.get(job_id) if job_id else None
+    def last_progress(self, request_key: str) -> dict | None:
+        return self._recent.get(request_key)
 
-    def update_job(self, job_id: str, **updates) -> Optional[TacticalJob]:
-        with self._lock:
-            job = self._jobs.get(job_id)
-            if job is None:
-                return None
-            for key, value in updates.items():
-                if hasattr(job, key):
-                    setattr(job, key, value)
-            job.updated_at = time.time()
-            return job
+    def _finish(self, job: TacticalJob) -> None:
+        del self._active[job.request_key]
+        job.updated_at = time.time()
+        self._recent[job.request_key] = job.to_dict()
+        if len(self._recent) > self._history_size:
+            self._recent.popitem(last=False)
+        job.finished.set()
 
-    def fail_job(self, job_id: str, error: str) -> Optional[TacticalJob]:
-        return self.update_job(job_id, status="failed", error=error, message=error)
+    def fail_job(
+        self, job: TacticalJob, error: str, status: int = 500, headers: dict[str, str] | None = None,
+    ) -> None:
+        if job.finished.is_set():
+            return
+        job.status = "failed"
+        job.cancel_event.set()
+        job.error = job.message = error
+        job.error_status = status
+        job.error_headers = headers
+        self._finish(job)
 
-    def complete_job(self, job_id: str, result: Any, total_games: int = 0) -> Optional[TacticalJob]:
-        return self.update_job(
-            job_id,
-            status="completed",
-            progress_percent=100,
-            stage="completed",
-            message="완료",
-            result=result,
-            total_games=total_games,
-            analyzed_games=total_games,
-            error=None,
-        )
+    def complete_job(self, job: TacticalJob, result: Any, total_games: int) -> None:
+        if job.finished.is_set():
+            return
+        job.status = job.stage = "completed"
+        job.progress_percent = 100
+        job.message = "완료"
+        job.result = result
+        job.total_games = job.analyzed_games = total_games
+        self._finish(job)
 
 
 tactical_job_store = TacticalJobStore()

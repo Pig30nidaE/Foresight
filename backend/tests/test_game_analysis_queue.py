@@ -81,6 +81,9 @@ def test_cache_identity_includes_pgn_depth_and_policy(monkeypatch):
     key = game_analysis._cache_key("g1", PGN, 12)
     monkeypatch.setattr(game_analysis.settings, "STOCKFISH_REVIEW_MAX_NODES", 10_000)
     assert key != game_analysis._cache_key("g1", PGN, 12)
+    key = game_analysis._cache_key("g1", PGN, 12)
+    monkeypatch.setattr(game_analysis, "REVIEW_POLICY_VERSION", "previous-policy")
+    assert key != game_analysis._cache_key("g1", PGN, 12)
 
 
 def test_review_rejects_unsupported_depth():
@@ -88,12 +91,29 @@ def test_review_rejects_unsupported_depth():
         game_analysis.GameAnalysisRequest(pgn=PGN, stockfish_depth=100)
 
 
+@pytest.mark.parametrize("field,value", [
+    ("pgn", " \t\n"), ("pgn", "1. e4 {\x00} *"), ("game_id", "a\x00b"),
+    ("review_proof", "a\x00b"), ("review_proof", "\udfff"), ("pgn", "1. e4 {\udfff} *"),
+    ("stockfish_depth", 17.7),
+])
+def test_invalid_review_fields_fail_before_queueing(field, value):
+    with pytest.raises(ValidationError) as exc:
+        game_analysis.GameAnalysisRequest.model_validate({"pgn": PGN, **{field: value}})
+    assert exc.value.errors()[0]["loc"] == (field,)
+
+
 @pytest.mark.anyio
-async def test_invalid_pgn_not_cached():
-    request = game_analysis.GameAnalysisRequest(pgn="not a game", game_id="invalid")
+@pytest.mark.parametrize("pgn", [
+    "not a game", "1. e4 {cut", "1. e4 e5 2. Nf", "1. e4 e5 2.",
+    "1. e4 (1. d4", "1. e4 e5 (1... c5 2. e7) *", "1. e4 *\n\n1. d4 *",
+    '[FEN "private-position"]\n\n1. e4 *',
+    '[White "private-position"] 1. e4 *', '[White "A"][Black "B"]\n\n1. e4 *',
+])
+async def test_invalid_pgn_not_cached(pgn, caplog):
+    request = game_analysis.GameAnalysisRequest(pgn=pgn, game_id="invalid")
     events = await _events(request)
-    assert events[0] == {"type": "queued"}
-    assert events[-1]["type"] == "error"
+    assert [event["type"] for event in events] == ["queued", "error"]
+    assert "private-position" not in events[-1]["message"] and "private-position" not in caplog.text
     assert not game_analysis._analysis_stream_cache
 
 
@@ -113,7 +133,7 @@ async def test_free_two_pass_review_and_final_only_cache_replay():
     assert preview["depth"] == 8 and final["depth"] == 12
     assert final["engine"] == preview["engine"]
     assert final["wdl_model"] == "stockfish-native"
-    assert final["policy_version"] == "review-v17"
+    assert final["policy_version"] == game_analysis.REVIEW_POLICY_VERSION
     assert final["nodes_budget"] >= preview["nodes_budget"]
     assert final["opening"]["eco"] == "A00" and final["opening"]["name"] == "Uncommon Opening"
     for phase_moves in (events[3:7], events[9:13]):
@@ -136,8 +156,12 @@ async def test_free_two_pass_review_and_final_only_cache_replay():
         assert chess.Board(mating["fen_after"]).is_checkmate()
     cached = await _events(request, DummyUser("u2"))
     assert cached == events[:2] + events[8:]
-    for player in (final["white"], final["black"]):
-        assert sum(player["tier_counts"].values()) + player["unclassified_moves"] == player["total_moves"]
+    grades = {"brilliant", "great", "best", "excellent", "good", "inaccuracy",
+              "mistake", "miss", "blunder", "book", "forced"}
+    for summary in (preview, final):
+        for player in (summary["white"], summary["black"]):
+            assert player["tier_counts"].keys() == player["tier_percentages"].keys() == grades
+            assert sum(player["tier_counts"].values()) + player["unclassified_moves"] == player["total_moves"]
 
 
 @pytest.mark.skipif(not (shutil.which(STOCKFISH_PATH) or os.path.isfile(STOCKFISH_PATH)), reason="Stockfish is not installed")
@@ -266,8 +290,9 @@ def test_idle_pool_expires_and_closes_incompatible_or_returned_engines():
 async def test_cancellation_stops_worker_before_releasing_slot(monkeypatch):
     completed = []
 
-    def worker(emit, request, cache_key, cancel):
-        emit({"type": "init", "total_moves": 1})
+    def worker(publish, request, cache_key, cancel):
+        event = {"type": "init", "total_moves": 1}
+        publish(event, json.dumps(event))
         completed.append(cancel.wait(2))
 
     monkeypatch.setattr(game_analysis, "_run_analysis", worker)
@@ -294,6 +319,27 @@ async def test_waiting_review_can_be_cancelled(monkeypatch):
         assert (await anext(iterator)).startswith(": keepalive")
         await iterator.aclose()
     assert called == [] and not game_analysis._user_analysis_locks
+
+
+@pytest.mark.anyio
+async def test_queued_review_reuses_completed_frames_without_splitting_player_names(monkeypatch):
+    request = game_analysis.GameAnalysisRequest(pgn=PGN, game_id="g1", stockfish_depth=12)
+    calls = []
+    monkeypatch.setattr(game_analysis, "_run_analysis", lambda *args: calls.append(True))
+    events = [
+        {"type": "init", "white": "백\n백", "black": "흑\u2028흑"},
+        {"type": "phase", "phase": "refining", "depth": 12},
+        {"type": "complete", "game_id": "g1"},
+    ]
+    async with game_analysis._analysis_execution_slot("another-user"):
+        response = await game_analysis.analyze_game_stream(_make_request(), request, DummyUser("u1"))
+        iterator = response.body_iterator
+        assert json.loads((await anext(iterator))[6:]) == {"type": "queued"}
+        assert (await anext(iterator)).startswith(": keepalive")
+        entry = game_analysis._StreamCacheEntry([json.dumps(event, ensure_ascii=False) for event in events])
+        game_analysis._cache_set(game_analysis._cache_key("g1", PGN, 12), entry)
+    assert [json.loads(chunk[6:]) async for chunk in iterator if chunk.startswith("data: ")] == events
+    assert not calls
 
 
 @pytest.mark.anyio

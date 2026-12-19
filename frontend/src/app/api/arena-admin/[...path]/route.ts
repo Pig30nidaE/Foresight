@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
-import { ADMIN_COOKIE, adminJson, adminToken, checkAdminRequest, verifyAdminSession } from "@/features/arena/admin/serverAuth";
+import { readAdminBody } from "@/features/arena/admin/requestBody";
+import { ADMIN_COOKIE, adminJson, adminSessionExpiry, adminToken, checkAdminRequest } from "@/features/arena/admin/serverAuth";
 import { resolveApiBaseUrl } from "@/shared/lib/apiBaseUrl";
 
 type RouteContext = { params: Promise<{ path: string[] }> };
@@ -12,6 +13,7 @@ function endpointFor(method: string, path: string[]): string | null {
   if (path.length === 1) {
     if (path[0] === "models" && (method === "POST" || method === "GET")) return "models";
     if (path[0] === "providers" && method === "GET") return "providers";
+    if (path[0] === "openings" && ["GET", "PUT", "POST"].includes(method)) return "openings";
     if (path[0] === "matches" && method === "GET") return "matches";
     if (path[0] === "schedules" && (method === "GET" || method === "POST")) return "schedules";
     if (path[0] === "rules" && (method === "PUT" || method === "GET")) return "rules";
@@ -31,15 +33,15 @@ function endpointFor(method: string, path: string[]): string | null {
 async function forward(request: NextRequest, context: RouteContext) {
   const rejection = checkAdminRequest(request);
   if (rejection) return rejection;
-  if (!await verifyAdminSession(request.cookies.get(ADMIN_COOKIE)?.value)) return adminJson({ detail: "관리자 로그인이 필요합니다." }, 401);
+  if (!await adminSessionExpiry(request.cookies.get(ADMIN_COOKIE)?.value)) return adminJson({ detail: "관리자 로그인이 필요합니다." }, 401);
   const endpoint = endpointFor(request.method, (await context.params).path);
   if (!endpoint) return adminJson({ detail: "Not found" }, 404);
 
   let body: string | undefined;
   if (request.method !== "GET") {
-    if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json") return adminJson({ detail: "JSON 요청이 필요합니다." }, 415);
-    body = await request.text();
-    if (Buffer.byteLength(body, "utf8") > 4 * 1024 * 1024) return adminJson({ detail: "요청이 너무 큽니다." }, 413);
+    const result = await readAdminBody(request, 4 * 1024 * 1024);
+    if ("status" in result) return adminJson({ detail: result.detail }, result.status);
+    body = result.text;
   }
   const base = (process.env.FORESIGHT_INTERNAL_API_URL || resolveApiBaseUrl()).replace(/\/+$/, "");
   try {

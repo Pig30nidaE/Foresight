@@ -4,11 +4,15 @@ import {
   createContext,
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useState,
   ReactNode,
 } from "react";
 import { useSession } from "next-auth/react";
+import { sessionUserKey } from "@/shared/lib/sessionUserKey";
+import { settingsKey } from "@/shared/lib/accountStorage";
+import { parseReviewDepth } from "@/shared/lib/gameAnalysisHref";
 
 export type Language = "ko" | "en";
 export type Theme = "light" | "dark";
@@ -18,10 +22,6 @@ export interface Settings {
   theme: Theme;
   stockfishDepth: number;
 }
-
-/** 계정별 설정 저장 키 prefix (localStorage) */
-const USER_SETTINGS_KEY_PREFIX = "foresight.user.settings";
-const GUEST_SETTINGS_KEY = `${USER_SETTINGS_KEY_PREFIX}.guest`;
 
 const DEFAULT_SETTINGS: Settings = {
   language: "ko",
@@ -68,35 +68,38 @@ function readPersistedSettings(storageKey: string): Settings | null {
     const o = JSON.parse(raw) as Record<string, unknown>;
     const language = isLanguage(o.language) ? o.language : DEFAULT_SETTINGS.language;
     const theme = isTheme(o.theme) ? o.theme : DEFAULT_SETTINGS.theme;
-    const d = Math.round(Number(o.stockfishDepth));
-    const stockfishDepth = [12, 18, 24].includes(d) ? d : DEFAULT_SETTINGS.stockfishDepth;
+    const stockfishDepth = parseReviewDepth(o.stockfishDepth) ?? DEFAULT_SETTINGS.stockfishDepth;
     return { language, theme, stockfishDepth };
   } catch {
     return null;
   }
 }
 
-function writePersistedSettings(storageKey: string, s: Settings) {
-  if (typeof window === "undefined") return;
+function writePersistedSettings(storageKey: string, settings: Settings, previousKey: string | null) {
   try {
-    localStorage.setItem(storageKey, JSON.stringify(s));
+    localStorage.setItem(storageKey, JSON.stringify(settings));
+    if (previousKey) localStorage.removeItem(previousKey);
+    return true;
   } catch {
-    /* quota / private mode */
+    return false;
   }
 }
 
-function resolveSettingsStorageKey(identity: string | null): string {
-  if (!identity) return GUEST_SETTINGS_KEY;
-  return `${USER_SETTINGS_KEY_PREFIX}.${encodeURIComponent(identity.trim().toLowerCase())}`;
+function legacySettingsKey(identity?: string | null) {
+  const name = identity?.trim().toLowerCase();
+  return name && name !== "guest" ? `foresight.user.settings.${encodeURIComponent(name)}` : null;
 }
 
 interface SettingsContextProps extends Settings {
-  setLanguage: (lang: Language) => void;
-  setTheme: (theme: Theme) => void;
-  setStockfishDepth: (depth: number) => void;
+  applySettings: (changes: Partial<Settings>) => boolean;
 }
 
 const SettingsContext = createContext<SettingsContextProps | undefined>(undefined);
+
+// Route errors can also render outside the signed-in site providers.
+export function usePageLanguage() {
+  return useContext(SettingsContext)?.language ?? DEFAULT_SETTINGS.language;
+}
 
 export function useSettings() {
   const ctx = useContext(SettingsContext);
@@ -106,37 +109,32 @@ export function useSettings() {
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
   const { status, data: session } = useSession();
+  const owner = sessionUserKey(session);
+  const storageKey = status === "loading" ? null : settingsKey(owner);
+  const legacyKey = owner ? legacySettingsKey(session?.user?.email ?? session?.user?.name) : null;
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
-  const [storageKey, setStorageKey] = useState<string>(GUEST_SETTINGS_KEY);
-  const [hydrated, setHydrated] = useState(false);
-  const { language, theme, stockfishDepth } = settings;
+  const [temporary, setTemporary] = useState<Partial<Settings> | null>(null);
+  if (storageKey && storageKey !== loadedKey) {
+    setLoadedKey(storageKey);
+    setTemporary(null);
+    setSettings(readPersistedSettings(storageKey) ?? (legacyKey ? readPersistedSettings(legacyKey) : null)
+      ?? { ...DEFAULT_SETTINGS, language: inferLanguageFromNavigator() });
+  }
+  const current = temporary ? { ...settings, ...temporary } : settings;
+  const { language, theme } = current;
 
-  const setLanguage = (lang: Language) => setSettings((prev) => ({ ...prev, language: lang }));
-  const setTheme = (next: Theme) => setSettings((prev) => ({ ...prev, theme: next }));
-  const setStockfishDepth = (depth: number) =>
-    setSettings((prev) => ({ ...prev, stockfishDepth: depth }));
-
-  // 로그인 사용자별(또는 guest) 설정 로드
-  useEffect(() => {
-    if (status === "loading") return;
-    const identity =
-      session?.user?.email ??
-      session?.user?.name ??
-      null;
-    const key = resolveSettingsStorageKey(identity);
-    setStorageKey(key);
-
-    const stored = readPersistedSettings(key);
-    if (stored) {
-      setSettings(stored);
-    } else {
-      setSettings({
-        ...DEFAULT_SETTINGS,
-        language: inferLanguageFromNavigator(),
-      });
-    }
-    setHydrated(true);
-  }, [status, session?.user?.email, session?.user?.name]);
+  function applySettings(changes: Partial<Settings>) {
+    // Merge pending edits with the latest disk values, even after the dialog
+    // was closed or another tab changed a different preference.
+    const patch = temporary ? { ...temporary, ...changes } : changes;
+    const latest = storageKey ? readPersistedSettings(storageKey) : null;
+    const next = { ...(latest ?? settings), ...patch };
+    const stored = storageKey !== null && writePersistedSettings(storageKey, next, legacyKey);
+    if (stored) setSettings(next);
+    setTemporary(stored ? null : patch);
+    return stored;
+  }
 
   // 테마는 paint 전에 반영해 깜빡임 최소화
   useLayoutEffect(() => {
@@ -147,15 +145,21 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     document.documentElement.dataset.uiLang = language;
   }, [language]);
 
+  const persistInitial = useEffectEvent((key: string) => writePersistedSettings(key, settings, legacyKey));
   useEffect(() => {
-    if (!hydrated) return;
-    writePersistedSettings(storageKey, settings);
-  }, [hydrated, settings, storageKey]);
+    if (!storageKey) return;
+    // Migrate once per account. Never write a received storage event back.
+    persistInitial(storageKey);
+    const sync = (event: StorageEvent) => {
+      if (event.key !== storageKey && event.key !== null) return;
+      setSettings(readPersistedSettings(storageKey) ?? { ...DEFAULT_SETTINGS, language: inferLanguageFromNavigator() });
+    };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, [storageKey]);
 
   return (
-    <SettingsContext.Provider
-      value={{ language, theme, stockfishDepth, setLanguage, setTheme, setStockfishDepth }}
-    >
+    <SettingsContext.Provider value={{ ...current, applySettings }}>
       {children}
     </SettingsContext.Provider>
   );

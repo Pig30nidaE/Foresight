@@ -45,6 +45,7 @@ export default function ForumBoardAnnotationLayer({
                   : undefined
               }
               role={interactive ? "button" : undefined}
+              aria-label={interactive ? square : undefined}
               tabIndex={interactive ? 0 : undefined}
             >
               {emoji ? (

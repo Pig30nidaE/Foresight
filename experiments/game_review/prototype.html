@@ -6,17 +6,47 @@
   <title>Foresight 게임 리뷰 프로토타입</title>
   <style>
     * { box-sizing: border-box; }
-    body { margin: 0; color: #222; background: #fff; font: 14px/1.5 system-ui, sans-serif; }
+    [hidden] { display: none !important; }
+    body { margin: 0; color: #202c25; background: #fff; font: 14px/1.5 system-ui, sans-serif; font-variant-numeric: tabular-nums; }
     main { max-width: 1120px; margin: auto; padding: 24px; }
-    h1 { font-size: 24px; margin: 0 0 8px; }
+    h1 { font-size: 24px; margin: 0; letter-spacing: -.04em; }
+    header { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 10px; }
+    header details[open] { width: 100%; }
+    summary, input[type=radio] { cursor: pointer; }
+    summary, a { color: #275940; }
     h2 { font-size: 19px; }
     h3 { font-size: 16px; margin-top: 0; }
     section, form { margin: 20px 0; }
     textarea { display: block; width: 100%; min-height: 140px; margin: 6px 0 10px; padding: 8px; font: inherit; font-family: ui-monospace, monospace; }
     button, select, input { font: inherit; }
-    button, select { padding: 4px 10px; }
+    button, select, input[type=search] { padding: 7px 12px; border: 1px solid #bbc7bd; border-radius: 6px; background: white; color: inherit; }
     button:not(:disabled) { cursor: pointer; }
+    button:not(:disabled):hover { background: #eef0e8; }
+    :disabled { opacity: .55; }
+    :focus-visible { outline: 3px solid #19708a; outline-offset: 2px; }
     button[aria-pressed="true"], button[aria-current="true"] { font-weight: bold; text-decoration: underline; }
+    #sources { border-bottom: 1px solid #c6d0bf; margin-top: 20px; }
+    #sources button { border: 0; border-radius: 0; padding: 10px 16px; color: #516058; }
+    #sources [aria-pressed=true] { box-shadow: inset 0 -3px #274a36; color: #274a36; text-decoration: none; }
+    #search-form { display: grid; grid-template-columns: 150px 1fr 150px auto; gap: 12px; align-items: end; margin-bottom: 12px; }
+    #search-form label { display: grid; gap: 5px; font-weight: 600; min-width: 0; }
+    #search-form :is(input, select, button) { width: 100%; height: 40px; min-width: 0; font-weight: 400; }
+    #search-form button, #start { background: #274a36; border-color: #274a36; color: white; font-weight: 600; padding-inline: 22px; }
+    #search-form button:enabled:hover, #start:enabled:hover { background: #163421; }
+    #search-status { color: #526056; margin: 8px 0; }
+    #search-status.error { color: #ab2d16; }
+    #game-list { padding: 0; margin: 0; min-width: 0; border: 0; max-height: 308px; overflow-y: auto; accent-color: #274a36; }
+    .game { display: grid; grid-template-columns: 22px minmax(0, 1fr) 50px 50px 140px 68px 165px; align-items: center; gap: 10px;
+            padding: 10px; cursor: pointer; border-bottom: 1px solid #e3e8e1; }
+    .game:hover { background: #f6f8f4; }
+    .game:has(:checked) { background: #eef3e7; box-shadow: inset 3px 0 #274a36; }
+    .game:focus-within { outline: 2px solid #19708a; outline-offset: -2px; }
+    .opponent { font-weight: 600; overflow-wrap: anywhere; }
+    .game time, .plies { font-size: 13px; color: #536257; text-align: right; }
+    .win { color: #167140; }
+    .loss { color: #ae301c; }
+    #target { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; margin: 12px 0; overflow-wrap: anywhere; }
+    #review-controls { border-top: 1px solid #c6d0bf; padding-top: 16px; margin-top: 16px; }
     .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
     #pgn-file, #example-select { max-width: 100%; }
     #model-info, #result-meta, #progress-text { color: #555; }
@@ -39,6 +69,14 @@
     #fen { font: 12px/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
     @media (max-width: 700px) {
       main { padding: 16px; }
+      #search-form { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 8px; }
+      .game { grid-template-columns: 18px minmax(0, 1fr) auto auto; gap: 3px 8px; padding: 9px; }
+      .game input { grid-row: 1 / 3; }
+      .game time { grid-column: 3 / 5; font-size: 11px; }
+      .speed { font-size: 12px; }
+      .plies { display: none; }
+      #game-list { max-height: 265px; }
+      #search-form button, #start { padding-inline: 12px; }
       .position { grid-template-columns: minmax(0, 1fr); }
       #move-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
       #move-table, #move-table tbody, #move-table tr, #move-table td { display: block; }
@@ -50,27 +88,62 @@
 </head>
 <body>
 <main>
-  <h1>Foresight 게임 리뷰 프로토타입</h1>
-  <p id="model-info">모델 정보를 불러오는 중입니다.</p>
-  <form id="review-form">
-    <div class="controls">
-      <label for="example-select">예제 기보:</label>
-      <select id="example-select" disabled>
-        <option value="sample">기본 예제 (Fool's mate)</option>
-      </select>
-      <button type="button" id="sample" disabled>예제 불러오기</button>
+  <header>
+    <h1>Foresight 게임 리뷰</h1>
+    <details><summary>분석 엔진 정보</summary>
+      <p id="model-info">모델 정보를 불러오는 중입니다.</p>
+    </details>
+  </header>
+  <div id="sources">
+    <button type="button" id="online" aria-pressed="true" aria-controls="player-source" disabled>사용자 대국</button>
+    <button type="button" id="manual" aria-pressed="false" aria-controls="manual-source" disabled>PGN · 예제</button>
+  </div>
+  <div id="player-source">
+    <form id="search-form">
+      <label>플랫폼
+        <select id="platform" name="platform" disabled>
+          <option value="chess.com">Chess.com</option>
+          <option value="lichess">Lichess</option>
+        </select>
+      </label>
+      <label>사용자명
+        <input id="username" name="username" type="search" maxlength="50" placeholder="예: Hikaru" required
+               spellcheck="false" autocapitalize="none" autocomplete="off" disabled>
+      </label>
+      <label>대국 유형
+        <select id="time-class" name="time_class" disabled>
+          <option value="all">전체</option>
+          <option value="rapid">래피드</option>
+          <option value="blitz">블리츠</option>
+          <option value="bullet">불릿</option>
+          <option id="classical" value="classical" hidden disabled>클래시컬</option>
+        </select>
+      </label>
+      <button id="search" type="submit" disabled>대국 검색</button>
+    </form>
+    <p id="search-status" role="status">정확한 사용자명으로 최근 공개 대국을 최대 20경기까지 조회합니다.</p>
+    <fieldset id="game-list" aria-label="분석할 대국 선택" hidden></fieldset>
+    <div id="target" hidden>
+      <strong id="match"></strong>
+      <a id="original" target="_blank" rel="noopener noreferrer">원본 대국 보기</a>
     </div>
-    <p id="example-info">개인 예제 목록을 불러오는 중입니다.</p>
-    <label for="pgn"><strong>PGN 기보</strong> (여러 대국이 있으면 첫 대국 분석)</label>
-    <textarea id="pgn" rows="7" required spellcheck="false">[Event "Fool's mate"]
-[White "White"]
-[Black "Black"]
-[Result "0-1"]
-
-1. f3 e5 2. g4 Qh4# 0-1</textarea>
-    <div class="controls">
-      <label for="pgn-file">PGN 파일:</label>
-      <input id="pgn-file" type="file" accept=".pgn,text/plain" disabled>
+  </div>
+  <form id="review-form">
+    <div id="manual-source" hidden>
+      <div class="controls">
+        <label for="example-select">Brilliant 예제:</label>
+        <select id="example-select" disabled></select>
+        <button type="button" id="sample" disabled>예제 불러오기</button>
+      </div>
+      <p id="example-info">개인 예제 목록을 불러오는 중입니다.</p>
+      <label for="pgn"><strong>PGN 기보</strong> (여러 대국이 있으면 첫 대국 분석)</label>
+      <textarea id="pgn" rows="7" spellcheck="false" placeholder="분석할 PGN을 붙여 넣거나 파일을 여세요."></textarea>
+      <div class="controls">
+        <label for="pgn-file">PGN 파일:</label>
+        <input id="pgn-file" type="file" accept=".pgn,text/plain" disabled>
+      </div>
+    </div>
+    <div class="controls" id="review-controls" hidden>
       <label for="depth">정밀 분석 Depth:</label>
       <select id="depth" required disabled></select>
       <button type="submit" id="start" disabled>리뷰 시작</button>
@@ -130,23 +203,150 @@
         <tbody></tbody>
       </table>
     </div>
-    <p>Insight(통찰수)는 결정적인 희생 또는 전술적 발견에 부여하며, 같은 전술의 후속 실행은 별도로 집계하지 않습니다. Collapse(치명적 실수)는 극단적인 국면 역전 또는 결정적인 전술 허용에 부여합니다. 대국별 발생 개수를 제한하지 않습니다. WDL 및 기대점수는 수를 둔 색의 관점입니다. 정확도는 정규화된 품질 감점을 기준으로 하며 이론수, 강제수와 판정 보류 수는 제외합니다. 품질 감점과 엔진 추정치는 실제 승률이나 다른 서비스의 정확도와 다릅니다.</p>
+    <p>Brilliant(!!)는 검증된 자발적 희생입니다. Great(!)는 결정적 전술이나 상대 실수에 대한 유일한 응수, Miss(?)는 승리·무승부 기회를 놓친 수입니다. Blunder(??)는 Miss보다 우선합니다. WDL 및 기대점수는 수를 둔 색의 관점입니다. 정확도는 정규화된 품질 감점을 기준으로 하며 Book, Forced와 판정 보류 수는 제외합니다. 품질 감점과 엔진 추정치는 실제 승률이나 다른 서비스의 정확도와 다릅니다.</p>
   </section>
 </main>
 <script>
   const $ = id => document.getElementById(id);
   const tiers = {
-    theory: ['이론수', '#7c3aed'], forced: ['강제수', '#0284c7'], insight: ['통찰수', '#0891b2'],
-    best: ['최선수', '#16a34a'], precise: ['정밀수', '#4d7c0f'], solid: ['안정수', '#84a300'],
-    slip: ['부정확수', '#d97706'], mistake: ['실수', '#ea580c'], collapse: ['치명적 실수', '#dc2626'],
+    brilliant: ['Brilliant', '#0891b2'], great: ['Great', '#2563eb'], best: ['Best', '#16a34a'],
+    excellent: ['Excellent', '#4d7c0f'], good: ['Good', '#84a300'], inaccuracy: ['Inaccuracy', '#d97706'],
+    mistake: ['Mistake', '#ea580c'], miss: ['Miss', '#bb4444'], blunder: ['Blunder', '#dc2626'],
+    book: ['Book', '#7c3aed'], forced: ['Forced', '#64748b'],
   };
   const pieces = {K:'♔', Q:'♕', R:'♖', B:'♗', N:'♘', P:'♙', k:'♚', q:'♛', r:'♜', b:'♝', n:'♞', p:'♟'};
-  const sample = $('pgn').value;
   const summaryBody = $('summary').tBodies[0];
   const linesBody = $('lines').tBodies[0];
   const movesBody = $('move-table').tBodies[0];
   let modelInfo, active, snapshots = {}, view, selected = 0;
   let personalExamples = [];
+  const results = {win: '승', loss: '패', draw: '무'};
+  const speeds = {rapid: '래피드', blitz: '블리츠', bullet: '불릿', classical: '클래시컬'};
+  const gameDate = new Intl.DateTimeFormat('ko-KR', {
+    timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hour12: false,
+  });
+  const playerName = (name, rating) => rating == null ? name : `${name} (${rating})`;
+  const searchHint = $('search-status').textContent;
+  let lookup, selectedGame;
+
+  function setSource(manual) {
+    $('manual-source').hidden = !manual;
+    $('player-source').hidden = manual;
+    $('pgn').required = manual;
+    $('online').setAttribute('aria-pressed', String(!manual));
+    $('manual').setAttribute('aria-pressed', String(manual));
+    $('review-controls').hidden = !manual && !selectedGame;
+    $('status').textContent = '';
+    clearReview();
+  }
+
+  function resetSearch() {
+    lookup?.abort();
+    lookup = selectedGame = undefined;
+    $('game-list').replaceChildren();
+    $('game-list').hidden = $('target').hidden = true;
+    $('search-status').textContent = searchHint;
+    $('search-status').classList.remove('error');
+    $('search').disabled = false;
+    $('search').textContent = '대국 검색';
+    if (!$('player-source').hidden) setSource(false);
+  }
+
+  function showGames(data) {
+    const {username, platform, games} = data;
+    if (!games.length) {
+      const scope = platform === 'Chess.com' ? '최근 6개 월별 기록에 ' : '';
+      $('search-status').textContent = `${username}의 ${scope}분석 가능한 대국이 없습니다. 대국 유형을 바꿔 보세요.`;
+      return;
+    }
+    const skipped = data.skipped_unreviewable ? ` · 분석 불가 ${data.skipped_unreviewable}경기 제외` : '';
+    $('search-status').textContent = `${platform} ${username}의 최근 ${games.length}경기 · 한국시간 · 검색한 사용자 기준${skipped}`;
+    const list = document.createDocumentFragment();
+    for (const [index, game] of games.entries()) {
+      const line = document.createElement('label');
+      line.className = 'game';
+      const radio = document.createElement('input');
+      radio.type = 'radio';
+      radio.name = 'game';
+      radio.checked = index === 0;
+      const opponent = playerName(game.opponent, game.opponent_rating);
+      const color = game.color === 'white' ? '백' : '흑';
+      const control = game.time_control?.match(/^(\d+)(?:\+(\d+))?$/);
+      const clock = control ? ` ${control[1] % 60 ? control[1] + '초' : control[1] / 60}+${control[2] ?? 0}` : '';
+      const date = gameDate.format(new Date(game.played_at || game.end_time * 1000));
+      line.append(radio);
+      for (const [name, text] of [['opponent', opponent], ['color', color], [game.result, results[game.result]],
+        ['speed', speeds[game.time_class] + clock], ['plies', `${game.plies}반수`], ['date', date]]) {
+        const item = document.createElement(name === 'date' ? 'time' : 'span');
+        item.className = name;
+        item.textContent = text;
+        line.append(item);
+      }
+      function choose() {
+        selectedGame = game;
+        const player = playerName(username, game.rating);
+        $('match').textContent = `${player} (${color}) vs ${opponent} · ${date}`;
+        $('original').href = game.url;
+        $('review-controls').hidden = $('target').hidden = false;
+        $('status').textContent = '';
+        clearReview();
+      }
+      radio.addEventListener('change', choose);
+      if (radio.checked) choose();
+      list.append(line);
+    }
+    $('game-list').replaceChildren(list);
+    $('game-list').hidden = false;
+    $('game-list').scrollTop = 0;
+  }
+
+  $('manual').addEventListener('click', () => {
+    if ($('manual-source').hidden) {
+      if (lookup) resetSearch();
+      setSource(true);
+    }
+  });
+  $('online').addEventListener('click', () => {
+    if ($('player-source').hidden) setSource(false);
+  });
+  $('username').addEventListener('input', resetSearch);
+  $('time-class').addEventListener('change', resetSearch);
+  $('platform').addEventListener('change', () => {
+    const chessCom = $('platform').value === 'chess.com';
+    $('classical').hidden = $('classical').disabled = chessCom;
+    if (chessCom && $('time-class').value === 'classical') $('time-class').value = 'all';
+    $('username').placeholder = chessCom ? '예: Hikaru' : '예: DrNykterstein';
+    resetSearch();
+  });
+  $('search-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    if (active || lookup || !modelInfo) return;
+    resetSearch();
+    const params = new URLSearchParams(new FormData(event.currentTarget));
+    const controller = new AbortController();
+    lookup = controller;
+    $('search').disabled = true;
+    $('search').textContent = '검색 중';
+    $('search-status').textContent = '공개 대국을 가져오는 중입니다.';
+    try {
+      const response = await fetch(`/api/games?${params}`, {signal: controller.signal});
+      const data = await response.json();
+      if (controller !== lookup) return;
+      if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : '검색 조건을 확인하세요.');
+      showGames(data);
+    } catch (error) {
+      if (controller !== lookup) return;
+      $('search-status').textContent = `검색 실패: ${error.message}`;
+      $('search-status').classList.add('error');
+    } finally {
+      if (controller === lookup) {
+        lookup = undefined;
+        $('search').disabled = false;
+        $('search').textContent = '대국 검색';
+      }
+    }
+  });
 
   function score(line) {
     if (!line) return '—';
@@ -154,11 +354,11 @@
     return line.cp === null ? '—' : `${line.cp > 0 ? '+' : ''}${line.cp} cp`;
   }
   const percent = (value, unit = '%') => value == null ? '—' : `${(value * 100).toFixed(2)}${unit}`;
-  function grade(tier) {
+  function grade(tier, annotation) {
     const label = document.createElement('span');
     label.className = 'grade';
     label.style.setProperty('--grade-color', tier ? tiers[tier][1] : '#64748b');
-    label.textContent = tier ? tiers[tier][0] : '판정 보류';
+    label.textContent = tier ? tiers[tier][0] + (annotation ? ` ${annotation}` : '') : '판정 보류';
     return label;
   }
   const notation = move => `${move.move_number}${move.color === 'white' ? '.' : '...'} ${move.san}`;
@@ -205,7 +405,7 @@
     if (move.is_only_best) facts.push('유일한 좋은 수');
     if (move.sacrifice_value) facts.push(`희생 가치 ${move.sacrifice_value}`);
     if (move.uncertainty) facts.push(move.uncertainty);
-    $('move-info').replaceChildren(grade(move.tier), document.createTextNode(` / ${facts.join(' / ')}`));
+    $('move-info').replaceChildren(grade(move.tier, move.annotation), document.createTextNode(` / ${facts.join(' / ')}`));
     linesBody.replaceChildren();
     function addLine(label, line) {
       const wdl = line ? [line.wdl.wins, line.wdl.draws, line.wdl.losses].map(v => (v / 10).toFixed(1)).join(' / ') : '—';
@@ -233,7 +433,9 @@
     row(summaryBody, ['정확도', ...players.map(p => p.accuracy == null ? '—' : `${p.accuracy}%`)]);
     row(summaryBody, ['평균 CP 손실', ...players.map(p => p.avg_cp_loss)]);
     row(summaryBody, ['수', ...players.map(p => p.total_moves)]);
-    for (const tier of Object.keys(tiers)) row(summaryBody, [grade(tier), ...players.map(p => p.tier_counts[tier])]);
+    for (const tier of Object.keys(tiers)) {
+      row(summaryBody, [grade(tier), ...players.map(p => p.tier_counts[tier])]);
+    }
     row(summaryBody, [grade(null), ...players.map(p => p.unclassified_moves)]);
     movesBody.replaceChildren();
     for (const [index, move] of view.moves.entries()) {
@@ -242,7 +444,7 @@
       button.textContent = notation(move);
       button.addEventListener('click', () => selectMove(index));
       const best = move.top_moves[0];
-      row(movesBody, [button, grade(move.tier), score(move.played), best ? `${best.san} (${score(best)})` : '—', percent(move.expected_score_loss, '%p'), percent(move.quality_loss), move.refined ? '예' : '—']);
+      row(movesBody, [button, grade(move.tier, move.annotation), score(move.played), best ? `${best.san} (${score(best)})` : '—', percent(move.expected_score_loss, '%p'), percent(move.quality_loss), move.refined ? '예' : '—']);
       const labels = ['수', '등급', '실제 수 평가', '추천 수', '기대점수 손실', '품질 감점', '정밀 검증'];
       for (const [i, cell] of [...movesBody.lastElementChild.cells].entries()) cell.dataset.label = labels[i];
     }
@@ -278,7 +480,9 @@
   }
 
   function setInputsDisabled(disabled) {
-    for (const id of ['start', 'pgn', 'pgn-file', 'example-select', 'sample', 'depth']) $(id).disabled = disabled;
+    for (const id of ['start', 'pgn', 'pgn-file', 'depth', 'platform', 'username', 'time-class',
+      'search', 'online', 'manual', 'game-list']) $(id).disabled = disabled;
+    $('example-select').disabled = $('sample').disabled = disabled || !personalExamples.length;
   }
 
   function setRunning(running) {
@@ -306,7 +510,11 @@
   $('review-form').addEventListener('submit', async event => {
     event.preventDefault();
     if (active || !modelInfo) return;
-    const pgn = $('pgn').value.trim();
+    const pgn = $('manual-source').hidden ? selectedGame?.pgn : $('pgn').value.trim();
+    if (!pgn) {
+      $('status').textContent = '분석할 대국을 선택하거나 PGN을 입력하세요.';
+      return;
+    }
     const depth = Number($('depth').value);
     const controller = new AbortController();
     active = controller;
@@ -353,9 +561,10 @@
   });
 
   function loadExample() {
-    const value = $('example-select').value;
-    setPgn(value === 'sample' ? sample : personalExamples[Number(value)].pgn);
-    $('status').textContent = '예제 기보를 불러왔습니다.';
+    const example = personalExamples[Number($('example-select').value)];
+    setPgn(example.pgn);
+    $('depth').value = modelInfo.default_depth;
+    $('status').textContent = `예제 기보를 불러왔습니다. Brilliant: ${example.brilliants.join(', ')}`;
   }
 
   async function loadExamples() {
@@ -365,28 +574,20 @@
     if (!Array.isArray(data.games)) throw new Error('예제 파일의 형식이 올바르지 않습니다.');
     personalExamples = data.games;
     if (!personalExamples.length) {
-      $('example-info').textContent = '개인 예제가 없습니다. 기본 예제 또는 직접 입력한 PGN을 사용하세요.';
+      $('example-info').textContent = '현재 분석 정책으로 선별된 예제가 없습니다. PGN을 직접 입력하거나 파일을 여세요.';
       return;
     }
     const group = document.createElement('optgroup');
-    group.label = `${data.username} 최근 Rapid ${personalExamples.length}경기`;
-    const results = {win: '승', loss: '패', draw: '무'};
+    group.label = `${data.username} · Brilliant가 나온 최근 래피드 ${personalExamples.length}경기`;
     for (const [index, game] of personalExamples.entries()) {
-      const date = new Date(game.end_time * 1000).toLocaleString('ko-KR', {
-        timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
-        hour: '2-digit', minute: '2-digit', hour12: false,
-      });
-      const name = game.opponent_rating == null ? game.opponent : `${game.opponent} (${game.opponent_rating})`;
-      const label = `${index + 1}. ${date} / ${name} / ${game.color === 'white' ? '백' : '흑'} ${results[game.result]} / ${game.plies}반수`;
+      const date = gameDate.format(new Date(game.end_time * 1000));
+      const name = playerName(game.opponent, game.opponent_rating);
+      const label = `${index + 1}. ${date} / ${name} / ${game.color === 'white' ? '백' : '흑'} ${results[game.result]} / ${game.brilliants.join(', ')} / ${game.plies}반수`;
       group.append(new Option(label, String(index)));
     }
     $('example-select').prepend(group);
-    const skipped = data.skipped_unreviewable ? ` / 분석 불가 ${data.skipped_unreviewable}경기 제외` : '';
-    $('example-info').textContent = `${data.platform} ${data.username} / 최신 Rapid ${personalExamples.length}경기 / 최근순·한국시간${skipped}`;
-    if ($('pgn').value === sample) {
-      $('example-select').value = '0';
-      loadExample();
-    }
+    $('example-info').textContent = `${data.platform} ${data.username} · 백 또는 흑이 !!를 둔 최근 래피드 ${personalExamples.length}경기 · 정밀 Depth ${data.depth} 기준 · 한국시간`;
+    if (!$('pgn').value) loadExample();
   }
 
   $('example-select').addEventListener('change', loadExample);
@@ -437,12 +638,12 @@
       $('depth').value = modelInfo.default_depth;
       $('pgn').maxLength = modelInfo.max_pgn_length;
       $('model-info').textContent = `${modelInfo.policy_version} / ${modelInfo.wdl_model} / 빠른 Depth ${modelInfo.preview_depth} / 최대 ${modelInfo.max_game_plies}반수 / 작업자 최대 ${modelInfo.workers}, 엔진당 ${modelInfo.threads}스레드·${modelInfo.hash_mb}MiB Hash / 검색당 최대 ${modelInfo.max_nodes.toLocaleString()}노드`;
-      $('status').textContent = 'PGN을 입력하고 리뷰 시작을 누르세요.';
       try {
         await loadExamples();
       } catch (error) {
         $('example-info').textContent = `개인 예제 읽기 실패: ${error.message}`;
       }
+      setSource(false);
       setInputsDisabled(false);
     } catch (error) {
       $('status').textContent = `모델 연결 실패: ${error.message}`;

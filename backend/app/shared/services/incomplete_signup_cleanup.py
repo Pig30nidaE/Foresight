@@ -4,6 +4,7 @@
 
 import asyncio
 import logging
+from contextlib import suppress
 from datetime import datetime, timedelta
 
 from sqlalchemy import delete, select
@@ -70,10 +71,9 @@ async def start_incomplete_signup_cleanup_task() -> asyncio.Task:
     return task
 
 
-def stop_incomplete_signup_cleanup_task(task: asyncio.Task) -> None:
-    """
-    미완료 가입자 정리 태스크를 중지합니다.
-    """
-    if task and not task.done():
-        task.cancel()
-        logger.info("[Shutdown] 미완료 가입자 정리 스케줄러 중지")
+async def stop_incomplete_signup_cleanup_task(task: asyncio.Task) -> None:
+    """DB 연결 풀을 닫기 전에 정리 작업의 종료를 기다립니다."""
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
+    logger.info("[Shutdown] 미완료 가입자 정리 스케줄러 중지")

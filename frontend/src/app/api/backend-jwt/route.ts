@@ -21,8 +21,7 @@ export async function GET() {
     });
   }
 
-  const provider = String((session as any).provider ?? "");
-  const providerAccountId = String((session as any).providerAccountId ?? "");
+  const { provider, providerAccountId } = session;
 
   if (!provider || !providerAccountId) {
     return new Response(JSON.stringify({ detail: "Missing provider claims in session" }), {
@@ -38,6 +37,7 @@ export async function GET() {
   const token = await new SignJWT({
     provider,
     provider_account_id: providerAccountId,
+    auth_time: session.authTime,
     email: session.user.email ?? null,
     name: session.user.name ?? null,
     picture: session.user.image ?? null,

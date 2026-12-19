@@ -1,36 +1,36 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
+import { useSettings } from "@/shared/components/settings/SettingsContext";
+import { AuthPanel } from "@/shared/components/signup/AuthPanel";
+import { SIGN_IN_URL } from "@/shared/components/signup/signupAccount";
+import styles from "@/shared/components/signup/auth.module.css";
 
 export default function SignupVerifyEmailPage() {
   const router = useRouter();
   const { status } = useSession();
-  const [info, setInfo] = useState<string | null>(null);
+  const { language } = useSettings();
+  const korean = language === "ko";
 
   useEffect(() => {
-    if (status === "unauthenticated") {
-      router.replace("/api/auth/signin?callbackUrl=%2Fpost-login");
-    }
-  }, [router, status]);
-
-  useEffect(() => {
+    if (status === "unauthenticated") router.replace(SIGN_IN_URL);
     if (status !== "authenticated") return;
-    setInfo("Email secondary verification was removed. Redirecting to sign-up.");
-    const timer = window.setTimeout(() => {
-      router.replace("/signup");
-    }, 1200);
+    const timer = window.setTimeout(() => router.replace("/signup"), 1200);
     return () => window.clearTimeout(timer);
   }, [status, router]);
 
   return (
-    <section className="mx-auto w-full max-w-lg pixel-frame bg-chess-surface/75 p-6">
-      <h1 className="text-xl font-bold text-chess-primary">Authentication Flow Updated</h1>
-      <p className="mt-2 text-sm text-chess-muted">
-        Email secondary verification is no longer used. You can continue sign-up directly with OAuth login.
+    <AuthPanel title={korean ? "회원가입 절차 변경" : "Sign-up has changed"}>
+      <p className={styles.description}>
+        {korean
+          ? "이제 소셜 로그인 후 추가 이메일 인증 없이 회원가입을 마칠 수 있습니다."
+          : "You can now sign up directly after OAuth login without a second email verification."}
       </p>
-      {info && <p className="mt-3 text-sm text-chess-accent">{info}</p>}
-    </section>
+      {status === "authenticated" && (
+        <p className={styles.status} role="status">{korean ? "회원가입 화면으로 이동 중…" : "Redirecting to sign-up…"}</p>
+      )}
+    </AuthPanel>
   );
 }

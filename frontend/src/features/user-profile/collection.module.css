@@ -1,0 +1,44 @@
+.grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px; }
+.jade { --paper: #153f35; --foil: #e5c280; --trim: url(/chess/profile/jade.png); }
+.navy { --paper: #202f4c; --foil: #b9d5ed; --trim: url(/chess/profile/navy.png); }
+.wine { --paper: #682b29; --foil: #f0bd84; --trim: url(/chess/profile/wine.png); }
+.plum { --paper: #392a45; --foil: #ddbee9; --trim: url(/chess/profile/plum.png); }
+.card, dialog.expanded { background-color: var(--paper); color: #fdf9f1; border: 1.25px solid var(--foil); font-family: var(--font-display); }
+.card {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  aspect-ratio: 270 / 334;
+  border-radius: 14px;
+  background-image: var(--trim);
+  background-size: 100% 100%;
+  box-shadow: 0 4px 9px -2px #2d201b29;
+  overflow: hidden;
+}
+button.card:enabled:hover { text-decoration: none; box-shadow: 0 5px 14px -2px #2d201b55; }
+.card small, .expanded small, .expanded time, .card time, .card em, .expanded em { color: var(--foil); font-style: normal; font-weight: 600; }
+.byline, .caption, .expandedCaption, .expanded footer { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.byline, .caption { width: 80.6%; text-align: left; white-space: nowrap; }
+.byline { height: 20.15cqw; font-size: 8.2cqw; }
+.byline small, .caption time { font-size: 4.85cqw; }
+.caption { height: 19.4cqw; font-size: 6.34cqw; }
+.caption strong { text-overflow: ellipsis; overflow: hidden; }
+.board { width: 82.1%; border: 2px solid var(--foil); }
+dialog.expanded { border-width: 2px; }
+.expanded > div { padding: 12px clamp(16px, 6vw, 50px); }
+.expanded .board { width: 100%; }
+.expandedHeader { height: 62px; display: grid; align-items: center; grid-template-columns: 1fr auto 1fr; margin: 0 -12px; }
+.expandedHeader small { font-size: clamp(12px, 3vw, 16px); }
+.expandedHeader h2 { font: 700 clamp(21px, 6.5vw, 32px)/1 var(--font-signature); }
+.expandedHeader button { justify-self: end; }
+.expanded button { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; }
+.expanded button:hover { background: #fff2; }
+.expanded button:focus-visible { outline-color: var(--foil); }
+.expandedCaption { min-height: 76px; padding-block: 10px; border-bottom: 1px solid color-mix(in srgb, var(--foil) 45%, transparent); }
+.expandedCaption b { font-size: clamp(20px, 6vw, 32px); white-space: nowrap; }
+.expandedCaption strong { font-size: clamp(15px, 4vw, 20px); text-align: end; }
+.expanded footer { height: 54px; margin: 0 -14px; }
+@media (max-width: 940px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; } }
+@media (max-width: 480px) { .grid { grid-template-columns: 1fr; justify-items: center; } .card { width: min(100%, 335px); } }

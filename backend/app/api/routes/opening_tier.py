@@ -66,7 +66,7 @@ async def get_global_opening_tiers(
     q: str | None = Query(None, min_length=1, max_length=80, description="오프닝 검색어 (ECO/이름)"),
     allow_cold_fetch: bool = Query(
         False,
-        description="true면 캐시 미존재 시 즉시 계산(무거움). 기본값 false면 warming 상태를 반환.",
+        description="true면 직전 달 캐시가 없을 때 요청한 구간만 수집합니다. 기본값 false는 로컬 캐시만 조회합니다.",
     ),
 ):
     """레이팅 구간별 오프닝 티어 랭킹 반환.
@@ -91,13 +91,13 @@ async def get_global_opening_tiers(
                 "speed": speed,
                 "color": color,
                 "retry_after_seconds": 8,
-                "detail": "opening tier cache warming in progress",
+                "detail": "No cached tiers yet. Request allow_cold_fetch=true to collect this bracket.",
                 "data_period": "",
                 "collected_at": "",
                 "openings": [],
                 "total_openings": 0,
             }
-        raise HTTPException(status_code=503, detail=str(exc))
+        raise HTTPException(status_code=503, detail="Opening tiers unavailable") from exc
     openings = _service.filter_openings(openings, q)
     if not (q or "").strip():
         openings = [row for row in openings if not row.get("is_minor", False)]
@@ -149,7 +149,7 @@ async def get_opening_detail_route(
     try:
         result = await get_opening_detail(eco=eco, name=name, color=color)
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        raise HTTPException(status_code=502, detail="Opening data unavailable") from exc
     return result
 
 
@@ -182,7 +182,7 @@ async def export_opening_tiers(
             rating, speed, color, allow_fetch_if_missing=True
         )
     except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        raise HTTPException(status_code=502, detail="Opening data unavailable") from exc
 
     if format == "csv":
         content = _service.export_to_csv(openings, rating, speed, color)

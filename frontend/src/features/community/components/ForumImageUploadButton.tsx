@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ImagePlus, Loader2 } from "lucide-react";
 
 import { uploadForumImage } from "@/features/community/api";
@@ -24,8 +24,11 @@ export default function ForumImageUploadButton({ onUploaded, onError, className,
   const { t } = useTranslation();
   const inputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
 
   const handleFile = async (file: File) => {
+    if (active.current) return;
     if (file.size > MAX_SIZE) {
       onError?.(t("forum.image.tooLarge"));
       return;
@@ -34,18 +37,22 @@ export default function ForumImageUploadButton({ onUploaded, onError, className,
       onError?.(t("forum.image.unsupportedType"));
       return;
     }
+    const controller = new AbortController();
+    active.current = controller;
     setUploading(true);
     onUploadChange?.(true);
     onError?.("");
     try {
       const token = await getBackendJwt();
+      if (controller.signal.aborted) return;
       if (!token) throw new Error("No token");
-      const res = await uploadForumImage(token, file);
-      onUploaded(res.url);
+      const res = await uploadForumImage(token, file, controller.signal);
+      if (!controller.signal.aborted) onUploaded(res.url);
     } catch {
-      onError?.(t("forum.image.uploadFailed"));
+      if (!controller.signal.aborted) onError?.(t("forum.image.uploadFailed"));
     } finally {
-      setUploading(false);
+      active.current = null;
+      if (!controller.signal.aborted) setUploading(false);
       onUploadChange?.(false);
     }
   };

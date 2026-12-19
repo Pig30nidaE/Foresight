@@ -3,7 +3,24 @@ import api from "@/shared/lib/api";
 const authHeaders = (token?: string) =>
   token ? { Authorization: `Bearer ${token}` } : undefined;
 
-export type BoardKind = "notice" | "patch" | "free";
+export type BoardKind = "notice" | "patch" | "question" | "free";
+export type PaperKind = "research" | "insight";
+export type PaperTopic = "tactics" | "strategy" | "opening" | "endgame";
+
+export type PaperSummary = {
+  kind: PaperKind;
+  topic: PaperTopic | null;
+  abstract: string;
+  opening: string;
+  ply: number | null;
+};
+
+export type Paper = PaperSummary & {
+  discussion: string;
+  notes: Record<string, string>;
+  variation: string;
+  variation_ply: number;
+};
 
 export type CommunityAuthor = {
   id: string;
@@ -27,38 +44,15 @@ export type ForumPostItem = {
   has_pgn?: boolean;
   has_fen?: boolean;
   pgn_text?: string | null;
-  board_category?: string | null;
+  board_category?: BoardKind | null;
+  paper?: PaperSummary | null;
 };
 
 export type ForumPostListResponse = {
+  counts?: Record<string, number> | null;
   items: ForumPostItem[];
   next_cursor: string | null;
   next_page?: number | null;
-};
-
-export type BoardPostItem = {
-  id: string;
-  public_id: string;
-  title: string;
-  board_category?: string | null;
-  author: CommunityAuthor;
-  created_at: string;
-  like_count: number;
-  comment_count: number;
-  thumbnail_fen?: string | null;
-  thumbnail_image_url?: string | null;
-};
-
-export type BoardPostListResponse = {
-  items: BoardPostItem[];
-  next_cursor?: string | null;
-  next_page?: number | null;
-};
-
-export type MeSummary = {
-  id?: string;
-  signup_completed?: boolean;
-  role?: string;
 };
 
 export type ForumCommentItem = {
@@ -66,9 +60,8 @@ export type ForumCommentItem = {
   body: string;
   created_at: string;
   parent_comment_id?: string | null;
-  can_edit?: boolean;
   author: CommunityAuthor;
-};
+} & ({ can_edit: true; revision: string } | { can_edit: false; revision: null });
 
 export type ForumPostDetail = {
   id: string;
@@ -78,10 +71,14 @@ export type ForumPostDetail = {
   pgn_text: string | null;
   fen_initial: string | null;
   board_annotations?: unknown;
-  board_category?: string | null;
+  paper?: Paper | null;
+  accepted_comment_id: string | null;
+  bookmark_id: string | null;
+  board_category?: BoardKind | null;
   thumbnail_image_url?: string | null;
   author: CommunityAuthor;
   created_at: string;
+  updated_at: string;
   like_count: number;
   comment_count: number;
   liked_by_me: boolean;
@@ -89,29 +86,28 @@ export type ForumPostDetail = {
   comments: ForumCommentItem[];
 };
 
-export type CreateForumPostPayload = {
+export type ArticleDraft = {
   title: string;
   body: string;
   pgn_text: string | null;
   fen_initial: string | null;
   board_annotations: unknown | null;
-  thumbnail_image_url?: string | null;
+  paper: Paper | null;
+  thumbnail_image_url: string | null;
 };
 
-export type CreateBoardPostPayload = {
-  title: string;
-  body: string;
-  kind: BoardKind;
+export type SavedArticle = Pick<ArticleDraft, "title" | "fen_initial" | "thumbnail_image_url"> & {
+  id: string;
+  kind: "draft" | "bookmark";
+  post_public_id: string | null;
+  paper: PaperSummary | null;
+  thumbnail_fen: string | null;
+  updated_at: string;
 };
 
-export type UpdateForumPostPayload = {
-  title: string;
-  body: string;
-  pgn_text: string | null;
-  fen_initial: string | null;
-  board_annotations?: unknown | null;
-  thumbnail_image_url?: string | null;
-};
+type CreateForumPostPayload = ArticleDraft & { draft_id?: string; draft_updated_at?: string };
+type CreateBoardPostPayload = ArticleDraft & { kind: BoardKind };
+type UpdateForumPostPayload = (ArticleDraft & { kind?: "question" | "free" }) | { accepted_comment_id: string | null };
 
 export type CreateForumCommentPayload = {
   body: string;
@@ -125,22 +121,63 @@ export type CreateForumReportPayload = {
   reason: string;
 };
 
-export const getForumPosts = async (params: Record<string, string | number>): Promise<ForumPostListResponse> => {
-  const { data } = await api.get<ForumPostListResponse>("/forum/posts", { params });
+export const getForumPosts = async (params: Record<string, string | number>, signal: AbortSignal): Promise<ForumPostListResponse> => {
+  const { data } = await api.get<ForumPostListResponse>("/forum/posts", { params, signal });
   return data;
 };
 
-export const getBoardPosts = async (params: Record<string, string | number>): Promise<BoardPostListResponse> => {
-  const { data } = await api.get<BoardPostListResponse>("/forum/board/posts", { params });
+export const getBoardPosts = async (params: Record<string, string | number>, signal: AbortSignal): Promise<ForumPostListResponse> => {
+  const { data } = await api.get<ForumPostListResponse>("/forum/board/posts", { params, signal });
   return data;
 };
 
-export const getMeSummary = async (token: string): Promise<MeSummary> => {
-  const { data } = await api.get<MeSummary>("/me", {
-    headers: authHeaders(token),
+type SavedPage = { items: SavedArticle[]; total: number; drafts: number; bookmarks: number };
+
+export async function getSavedArticles(
+  token: string, page: number, pageSize: number, kind: SavedArticle["kind"] | undefined, q: string, signal: AbortSignal,
+) {
+  return (await api.get<SavedPage>("/forum/saved", {
+    headers: authHeaders(token), signal, params: { page, page_size: pageSize, kind, q: q || undefined },
+  })).data;
+}
+
+export async function deleteSavedArticle(token: string, id: string, draftUpdatedAt?: string): Promise<void> {
+  await api.delete(`/forum/saved/${encodeURIComponent(id)}`, {
+    headers: authHeaders(token), params: { draft_updated_at: draftUpdatedAt },
+    // A bookmark removed in another tab is already gone. Draft conflicts must remain visible.
+    validateStatus: status => status === 204 || (draftUpdatedAt === undefined && status === 404),
   });
-  return data;
-};
+}
+
+export async function bookmarkArticle(token: string, postId: string) {
+  return (await api.post<{ id: string }>(`/forum/saved/bookmarks/${postId}`, {}, { headers: authHeaders(token) })).data;
+}
+
+export type DraftRevision = { id: string; updated_at: string; share_token: string | null };
+
+export async function getArticleDraft(token: string, id: string, signal: AbortSignal) {
+  const { data } = await api.get<Omit<DraftRevision, "id"> & { draft: ArticleDraft }>(
+    `/forum/saved/drafts/${encodeURIComponent(id)}`, { headers: authHeaders(token), signal },
+  );
+  const { draft, ...meta } = data;
+  return { draft, revision: { id, ...meta } };
+}
+
+export async function saveArticleDraft(token: string, draft: ArticleDraft, revision?: DraftRevision) {
+  return (await api.post<DraftRevision>("/forum/saved/drafts", draft, {
+    headers: authHeaders(token), params: { draft_id: revision?.id, draft_updated_at: revision?.updated_at },
+  })).data;
+}
+
+export async function shareArticleDraft(token: string, revision: DraftRevision, enabled: boolean) {
+  return (await api.put<DraftRevision>(`/forum/saved/drafts/${encodeURIComponent(revision.id)}/share`, null, {
+    headers: authHeaders(token), params: { enabled, draft_updated_at: revision.updated_at },
+  })).data;
+}
+
+export async function getSharedDraft(token: string, signal: AbortSignal) {
+  return (await api.get<{ draft: ArticleDraft; author: string }>(`/forum/shared/${encodeURIComponent(token)}`, { signal })).data;
+}
 
 export const createForumPost = async (
   token: string | null | undefined,
@@ -162,9 +199,9 @@ export const createBoardPost = async (
   return data;
 };
 
-export const getForumPostDetail = async (postId: string, token?: string): Promise<ForumPostDetail> => {
-  const { data } = await api.get<ForumPostDetail>(`/forum/posts/${postId}`, {
-    headers: authHeaders(token),
+export const getForumPostDetail = async (postId: string, signal: AbortSignal, token?: string): Promise<ForumPostDetail> => {
+  const { data } = await api.get<ForumPostDetail>(`/forum/posts/${encodeURIComponent(postId)}`, {
+    headers: authHeaders(token), signal,
   });
   return data;
 };
@@ -198,19 +235,19 @@ export const createForumComment = async (
   return data;
 };
 
-export const updateForumComment = async (commentId: string, token: string, body: string): Promise<void> => {
+export const updateForumComment = async (commentId: string, token: string, body: string, revision: string): Promise<void> => {
   await api.patch(
     `/forum/comments/${commentId}`,
-    { body },
+    { body, revision },
     {
       headers: authHeaders(token),
     },
   );
 };
 
-export const deleteForumComment = async (commentId: string, token: string): Promise<void> => {
+export const deleteForumComment = async (commentId: string, token: string, revision: string): Promise<void> => {
   await api.delete(`/forum/comments/${commentId}`, {
-    headers: authHeaders(token),
+    headers: authHeaders(token), params: { revision },
   });
 };
 
@@ -223,16 +260,16 @@ export const createForumReport = async (token: string, payload: CreateForumRepor
 export const updateForumPost = async (
   postId: string,
   token: string,
-  payload: UpdateForumPostPayload,
+  payload: UpdateForumPostPayload & { post_updated_at: string },
 ): Promise<void> => {
   await api.patch(`/forum/posts/${postId}`, payload, {
     headers: authHeaders(token),
   });
 };
 
-export const deleteForumPost = async (postId: string, token: string): Promise<void> => {
+export const deleteForumPost = async (postId: string, token: string, updatedAt: string): Promise<void> => {
   await api.delete(`/forum/posts/${postId}`, {
-    headers: authHeaders(token),
+    headers: authHeaders(token), params: { post_updated_at: updatedAt },
   });
 };
 
@@ -243,16 +280,18 @@ export type UploadImageResponse = {
 
 export type RecognizeBoardResponse = {
   fen: string;
-  confidence: number | null;
+  confidence: number;
 };
 
 export const recognizeBoardImage = async (
   token: string,
   file: File,
+  signal: AbortSignal,
 ): Promise<RecognizeBoardResponse> => {
   const form = new FormData();
   form.append("file", file);
   const { data } = await api.post<RecognizeBoardResponse>("/forum/recognize-board", form, {
+    signal,
     headers: {
       ...authHeaders(token),
       "Content-Type": "multipart/form-data",
@@ -265,10 +304,12 @@ export const recognizeBoardImage = async (
 export const uploadForumImage = async (
   token: string,
   file: File,
+  signal: AbortSignal,
 ): Promise<UploadImageResponse> => {
   const form = new FormData();
   form.append("file", file);
   const { data } = await api.post<UploadImageResponse>("/forum/upload", form, {
+    signal,
     headers: {
       ...authHeaders(token),
       "Content-Type": "multipart/form-data",

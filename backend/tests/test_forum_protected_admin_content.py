@@ -1,43 +1,32 @@
-from types import SimpleNamespace
-
 import pytest
-from fastapi import HTTPException
 
-from app.features.community.services.forum_service import _assert_not_protected_content
-
-
-class FakeDB:
-    def __init__(self, users):
-        self.users = users
-
-    async def get(self, model, object_id):
-        _ = model
-        return self.users.get(object_id)
+from app.core.config import settings
+from app.db.models.forum import Comment, Post, User
+from app.features.community.domain.permissions import can_edit, protected_from
 
 
-@pytest.mark.asyncio
-async def test_protected_admin_can_manage_own_post():
-    admin_id = object()
-    protected_email = "admin@foresight.app"
-    actor = SimpleNamespace(id=admin_id, role="admin", email=protected_email)
-    author = SimpleNamespace(id=admin_id, role="admin", email=protected_email)
-    post = SimpleNamespace(author_id=admin_id)
+@pytest.mark.parametrize("role", ["admin", "moderator", "user"])
+def test_staff_cannot_manage_other_protected_content(monkeypatch, role):
+    monkeypatch.setattr(settings, "FORUM_PROTECTED_ADMIN_EMAIL", "owner@example.org")
+    owner = User(id=1, role="admin", email="Owner@Example.org")
+    actor = User(id=2, role=role, email=None)
+    for item in (Post(author_id=owner.id), Comment(author_id=owner.id)):
+        assert can_edit(owner, item, owner)
+        assert not can_edit(actor, item, owner)
+        assert not can_edit(None, item, owner)
+    assert protected_from(None, owner)
+    assert not protected_from(owner, owner)
 
-    db = FakeDB({admin_id: author})
 
-    await _assert_not_protected_content(db, actor=actor, post=post)
-
-
-@pytest.mark.asyncio
-async def test_protected_admin_cannot_manage_other_protected_content():
-    owner_id = object()
-    actor_id = object()
-    protected_email = "admin@foresight.app"
-    actor = SimpleNamespace(id=actor_id, role="admin", email=protected_email)
-    author = SimpleNamespace(id=owner_id, role="admin", email=protected_email)
-    post = SimpleNamespace(author_id=owner_id)
-
-    db = FakeDB({owner_id: author})
-
-    with pytest.raises(HTTPException):
-        await _assert_not_protected_content(db, actor=actor, post=post)
+@pytest.mark.parametrize("role", ["admin", "moderator", "user"])
+def test_regular_and_unauthored_content_keep_board_policies(role):
+    actor = User(id=1, role=role)
+    author = User(id=2)
+    for owner in (author, None):
+        owner_id = owner.id if owner else None
+        for item in (Post(author_id=owner_id), Comment(author_id=owner_id)):
+            assert can_edit(actor, item, owner) == (role in ("admin", "moderator"))
+        for category in ("patch", "notice"):
+            post = Post(author_id=owner_id, board_category=category)
+            assert can_edit(actor, post, owner) == (role == "admin")
+    assert can_edit(actor, Comment(author_id=actor.id), actor)

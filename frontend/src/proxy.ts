@@ -22,6 +22,17 @@ function buildCsp(nonce: string): string {
     connectSrc.push(apiOrigin);
   }
 
+  const imgSrc = ["'self'", "data:", "https:", "blob:"];
+  // Local uploads may use either loopback alias for the configured API port.
+  if (process.env.NODE_ENV !== "production" && apiOrigin) {
+    const api = new URL(apiOrigin);
+    if (api.protocol === "http:" && ["localhost", "127.0.0.1"].includes(api.hostname)) {
+      imgSrc.push(`${api.origin}/uploads/`);
+      api.hostname = api.hostname === "localhost" ? "127.0.0.1" : "localhost";
+      imgSrc.push(`${api.origin}/uploads/`);
+    }
+  }
+
   const scriptSrc = ["'self'", `'nonce-${nonce}'`, "https://vercel.live"];
   const scriptSrcElem = ["'self'", `'nonce-${nonce}'`, "https://vercel.live"];
   if (process.env.NODE_ENV !== "production") {
@@ -35,7 +46,7 @@ function buildCsp(nonce: string): string {
     `script-src ${scriptSrc.join(" ")}`,
     `script-src-elem ${scriptSrcElem.join(" ")}`,
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: https: blob:",
+    `img-src ${imgSrc.join(" ")}`,
     `connect-src ${connectSrc.join(" ")}`,
     `font-src ${fontSrc.join(" ")}`,
     "frame-ancestors 'none'",
@@ -100,7 +111,9 @@ export function proxy(request: NextRequest) {
   response.headers.set("Content-Security-Policy", csp);
   response.headers.set("X-Content-Type-Options", "nosniff");
   response.headers.set("X-Frame-Options", "DENY");
-  response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  // Client-side navigation inherits the first document's policy. Do not
+  // copy shared-draft keys or PGN query strings into same-origin requests.
+  response.headers.set("Referrer-Policy", "strict-origin");
   response.headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
 
   return response;

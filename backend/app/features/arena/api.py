@@ -3,20 +3,25 @@ import json
 import os
 import secrets
 from time import monotonic
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 import chess
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
 
+from app.api.deps import LookupKey
 from app.db import session
+from app.models.schemas import StoredText
 from app.shared.services import opening_db
+from filelock import Timeout as LockTimeout
+
 from . import management, registry, store
 from .comparison import Opening, StudyRequest, build_games, summarize
-from .opening_pool import OpeningPoolUnavailable, draw_opening
+from .opening_pool import OpeningPoolUnavailable, draw_opening, popular_top30
+from .opening_jobs import Schedule, opening_jobs
 from .play import Benchmark, DEFAULT_VARIANT, MAX_CALLS, MATCH_SETTINGS, PromptVariant, public_analysis_requested
 from .provider_catalog import ProviderCatalogError, discover_models, provider_catalog
 from .review import REVIEW_SETTINGS
@@ -24,6 +29,8 @@ from .worker import match_concurrency
 
 router = APIRouter()
 _LOOPBACK = {"localhost", "127.0.0.1", "::1"}
+# SQLAlchemy binds these offsets as PostgreSQL INTEGER.
+PageOffset = Annotated[int, Query(ge=0, le=2_147_483_647)]
 
 
 class MatchRequest(Opening):
@@ -31,8 +38,8 @@ class MatchRequest(Opening):
 
     benchmark: Benchmark = "timed"
     prompt_variant: PromptVariant = DEFAULT_VARIANT
-    white: str = Field(default="gpt-6.1-terra", max_length=100)
-    black: str = Field(default="gpt-6-luna", max_length=100)
+    white: StoredText = Field(default="gpt-6.1-terra", max_length=100)
+    black: StoredText = Field(default="gpt-6-luna", max_length=100)
     max_calls: int = Field(default=4, ge=1, le=MAX_CALLS)
     opening_source: Literal["popular_top30"] | None = None
 
@@ -74,7 +81,7 @@ def _creation(request: Request):
 
 def _db():
     if session.engine is None:
-        raise HTTPException(503, "경기 저장소가 연결되지 않았습니다. DATABASE_URL을 확인하세요.")
+        raise HTTPException(503, "경기 저장소에 연결할 수 없습니다.")
     return session.engine
 
 
@@ -112,9 +119,48 @@ async def get_rules():
 
 
 @router.get("/schedules")
-async def get_schedules(limit: int = Query(40, ge=1, le=100), offset: int = Query(0, ge=0)):
+async def get_schedules(limit: int = Query(40, ge=1, le=100), offset: PageOffset = 0):
     async with _db().connect() as conn:
         return await management.list_schedules(conn, limit, offset, include_drafts=False)
+
+
+_OPENING_STATE_ERROR = "오프닝 수집 상태를 읽거나 저장할 수 없습니다. 예약 파일과 저장소를 확인하세요."
+
+
+@router.get("/admin/openings", dependencies=[Depends(_admin)])
+async def admin_openings(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        ranking = popular_top30()
+    except OpeningPoolUnavailable:
+        # A failed read must not prevent the operator from collecting a new pool.
+        ranking = []
+    try:
+        return {"job": opening_jobs.status(), "ranking": ranking}
+    except (OSError, ValidationError) as exc:
+        raise HTTPException(503, _OPENING_STATE_ERROR) from exc
+
+
+@router.put("/admin/openings", dependencies=[Depends(_admin)])
+async def schedule_openings(body: Schedule):
+    try:
+        return opening_jobs.configure(body)
+    except LockTimeout as exc:
+        raise HTTPException(409, "다른 운영자가 수집 설정을 변경 중입니다.") from exc
+    except (OSError, ValidationError) as exc:
+        raise HTTPException(503, _OPENING_STATE_ERROR) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/admin/openings", status_code=202, dependencies=[Depends(_admin)])
+async def collect_openings():
+    try:
+        return opening_jobs.start()
+    except LockTimeout as exc:
+        raise HTTPException(409, "이미 오프닝을 수집 중입니다.") from exc
+    except (OSError, ValidationError) as exc:
+        raise HTTPException(503, _OPENING_STATE_ERROR) from exc
 
 
 @router.get("/admin/providers", dependencies=[Depends(_admin)])
@@ -134,7 +180,7 @@ async def admin_provider_models(provider: str, response: Response):
 
 
 @router.put("/admin/models/{model_id}", dependencies=[Depends(_admin)])
-async def update_model(model_id: str, body: management.ProfileInput):
+async def update_model(model_id: LookupKey, body: management.ProfileInput):
     async with _db().begin() as conn:
         row = (await conn.execute(sa.select(registry.registry).where(registry.registry.c.id == model_id))).mappings().first()
         if row is None:
@@ -154,7 +200,7 @@ async def register_model(body: registry.ModelRegistrationInput):
 
 
 @router.put("/admin/models/{model_id}/runtime", dependencies=[Depends(_admin)])
-async def update_model_runtime(model_id: str, body: registry.RuntimeInput):
+async def update_model_runtime(model_id: LookupKey, body: registry.RuntimeInput):
     async with _db().begin() as conn:
         try:
             model = await registry.update_runtime(conn, model_id, body)
@@ -167,7 +213,7 @@ async def update_model_runtime(model_id: str, body: registry.RuntimeInput):
 
 
 @router.put("/admin/models/{model_id}/activation", dependencies=[Depends(_admin)])
-async def set_model_activation(model_id: str, body: registry.ActivationInput):
+async def set_model_activation(model_id: LookupKey, body: registry.ActivationInput):
     async with _db().begin() as conn:
         try:
             model = await registry.set_activation(conn, model_id, body.active)
@@ -187,7 +233,7 @@ async def update_rules(body: management.RulesInput):
 
 
 @router.get("/admin/schedules", dependencies=[Depends(_admin)])
-async def admin_schedules(limit: int = Query(40, ge=1, le=100), offset: int = Query(0, ge=0)):
+async def admin_schedules(limit: int = Query(40, ge=1, le=100), offset: PageOffset = 0):
     async with _db().connect() as conn:
         return await management.list_schedules(conn, limit, offset, include_drafts=True)
 
@@ -238,7 +284,7 @@ async def _enqueue(white, black, configs, *, benchmark: Benchmark, mode=None):
 
 
 @router.get("/matches")
-async def list_matches(limit: int = Query(40, ge=1, le=100), offset: int = Query(0, ge=0),
+async def list_matches(limit: int = Query(40, ge=1, le=100), offset: PageOffset = 0,
                        active: bool = False):
     async with _db().connect() as conn:
         return await store.list_matches(conn, limit=limit, offset=offset, active=active)
@@ -247,7 +293,7 @@ async def list_matches(limit: int = Query(40, ge=1, le=100), offset: int = Query
 @router.get("/admin/matches", dependencies=[Depends(_admin)])
 async def admin_matches(
     status: Literal["all", "active", "queued", "running", "completed", "interrupted", "limit"] = "all",
-    limit: int = Query(40, ge=1, le=100), offset: int = Query(0, ge=0),
+    limit: int = Query(40, ge=1, le=100), offset: PageOffset = 0,
 ):
     async with _db().connect() as conn:
         return await store.list_matches(conn, limit=limit, offset=offset, active=status == "active",
@@ -272,7 +318,7 @@ async def create_match(body: MatchRequest):
         try:
             game["moves"], game["opening_draw"] = draw_opening()
         except OpeningPoolUnavailable as exc:
-            raise HTTPException(503, str(exc)) from exc
+            raise HTTPException(503, "Popular opening pool unavailable") from exc
     return await _enqueue(body.white, body.black, [game], benchmark=body.benchmark)
 
 
@@ -281,7 +327,7 @@ async def create_study(body: StudyRequest):
     try:
         games = build_games(body)
     except OpeningPoolUnavailable as exc:
-        raise HTTPException(503, str(exc)) from exc
+        raise HTTPException(503, "Popular opening pool unavailable") from exc
     return await _enqueue(body.white, body.black, games, benchmark=body.benchmark, mode=body.mode)
 
 

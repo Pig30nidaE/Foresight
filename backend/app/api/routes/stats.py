@@ -8,24 +8,22 @@ import logging
 import time
 from fastapi import APIRouter, HTTPException, Query
 from typing import Optional
+from urllib.parse import quote
 from app.models.schemas import Platform
-from app.shared.services.chessdotcom import ChessDotComService
-from app.shared.services.lichess import LichessService
+from app.api.routes.games import load_games
 from app.features.dashboard.services.analysis import AnalysisService
-from app.shared.services.pgn_parser import parse_games_bulk
 from app.features.dashboard.services.tactical_analysis import TacticalAnalysisService
-from app.features.dashboard.services.tactical_jobs import tactical_job_store
+from app.features.dashboard.services.tactical_jobs import TacticalJob, tactical_job_store
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-chessdotcom_svc = ChessDotComService()
-lichess_svc = LichessService()
 analysis_svc = AnalysisService()
 tactical_svc = TacticalAnalysisService()
 TACTICAL_REQUEST_VERSION = "v2026-03-14-1"
 TACTICAL_STALE_SEC = 300
 TACTICAL_ANALYZE_TIMEOUT_SEC = 900
+TACTICAL_FAILURE = "전술 분석 실패"
 
 
 def _tactical_request_key(
@@ -39,12 +37,25 @@ def _tactical_request_key(
     return ":".join([
         TACTICAL_REQUEST_VERSION,
         str(platform),
-        username.lower(),
-        time_class,
+        quote(username.lower(), safe=""),
+        quote(time_class, safe=""),
         str(max_games),
-        str(since_ms or ""),
-        str(until_ms or ""),
+        "" if since_ms is None else str(since_ms),
+        "" if until_ms is None else str(until_ms),
     ])
+
+
+def _active_tactical_job(key: str) -> TacticalJob | None:
+    job = tactical_job_store.active(key)
+    if job and time.time() - job.updated_at >= TACTICAL_STALE_SEC:
+        tactical_job_store.fail_job(job, "전술 분석 시간 초과", 504)
+        return None
+    return job
+
+
+def _check_tactical_job(job: TacticalJob) -> None:
+    if job.error is not None:
+        raise HTTPException(status_code=job.error_status, detail=job.error, headers=job.error_headers)
 
 
 @router.get("/tactical-patterns/{platform}/{username}/progress")
@@ -57,37 +68,19 @@ async def get_tactical_pattern_progress(
     until_ms: Optional[int] = Query(default=None),
 ):
     request_key = _tactical_request_key(platform, username, time_class, max_games, since_ms, until_ms)
-    job = tactical_job_store.get_latest_for_request(request_key)
-    if not job:
-        return {
-            "status": "idle",
-            "progress_percent": 0,
-            "stage": "idle",
-            "message": "분석 대기 중",
-            "total_games": 0,
-            "analyzed_games": 0,
-            "job_id": None,
-            "error": None,
-        }
-
-    # 오래 업데이트되지 않은 running/queued job은 실패로 전환해 무한 로딩을 막는다.
-    if job.status in {"queued", "running"} and (time.time() - job.updated_at) > TACTICAL_STALE_SEC:
-        logger.warning(
-            "[tactical-patterns] stale progress auto-fail request_key=%s job_id=%s status=%s progress=%s",
-            request_key,
-            job.job_id,
-            job.status,
-            job.progress_percent,
-        )
-        tactical_job_store.fail_job(job.job_id, "stale tactical job")
-        refreshed = tactical_job_store.get_job(job.job_id)
-        if refreshed is not None:
-            job = refreshed
-
-    payload = job.to_dict()
-    if payload.get("result") is not None:
-        payload.pop("result", None)
-    return payload
+    job = _active_tactical_job(request_key)
+    if job:
+        return job.to_dict()
+    return tactical_job_store.last_progress(request_key) or {
+        "status": "idle",
+        "progress_percent": 0,
+        "stage": "idle",
+        "message": "분석 대기 중",
+        "total_games": 0,
+        "analyzed_games": 0,
+        "job_id": None,
+        "error": None,
+    }
 
 
 @router.get("/first-moves/{platform}/{username}")
@@ -104,39 +97,13 @@ async def get_first_move_stats(
     since_ms / until_ms (Unix ms) 로 기간 필터 가능.
     """
     try:
-        logger.info(f"[First Moves] {platform}:{username} (timeClass={time_class})")
-        if platform == Platform.chessdotcom:
-            since_ts = since_ms // 1000 if since_ms else None
-            until_ts = until_ms // 1000 if until_ms else None
-            games = await chessdotcom_svc.get_recent_games(username, max_games, since_ts=since_ts, until_ts=until_ts, time_class=time_class)
-        else:
-            games = await lichess_svc.get_recent_games(username, max_games, time_class, since_ms=since_ms, until_ms=until_ms)
-
-        logger.info(f"  → API returned {len(games)} games")
-        
-        # Note: games는 이미 get_recent_games() 에서 time_class로 필터됨
-        # → AnalysisService는 pandas 대신 row(dict) 리스트를 반환
-        rows = analysis_svc.build_dataframe(games)
-        cols = sorted(rows[0].keys()) if rows else "EMPTY"
-        logger.info(f"  → Rows: {len(rows)} rows, columns={cols}")
-
-        if rows:
-            tc_dist: dict[str, int] = {}
-            for row in rows:
-                tc = row.get("time_class")
-                if not tc:
-                    continue
-                tc_dist[str(tc)] = tc_dist.get(str(tc), 0) + 1
-            logger.info(
-                f"  → time_class distribution: {tc_dist if tc_dist else 'NO time_class FIELD'}"
-            )
-
-        result = analysis_svc.get_first_move_stats(rows, username.lower())
-        logger.info(f"  → Result: white={len(result['white'])}, black={len(result['black'])}, total_games={result.get('total_games', 'N/A')}")
-        return result
+        games = await load_games(platform, username, time_class, max_games, since_ms, until_ms)
+        return await asyncio.to_thread(analysis_svc.get_first_move_stats, games, username.lower())
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"  → ERROR: {str(e)}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error("First move analysis failed: %s", type(e).__name__)
+        raise HTTPException(status_code=500, detail="First move analysis failed") from e
 
 
 @router.get("/opening-tree/{platform}/{username}")
@@ -155,32 +122,17 @@ async def get_opening_tree(
     - side='white' 또는 'black' 으로 색 필터 가능
     """
     try:
-        if platform == Platform.chessdotcom:
-            since_ts = since_ms // 1000 if since_ms else None
-            until_ts = until_ms // 1000 if until_ms else None
-            games = await chessdotcom_svc.get_recent_games(username, max_games, since_ts=since_ts, until_ts=until_ts, time_class=time_class)
-        else:
-            games = await lichess_svc.get_recent_games(username, max_games, time_class, since_ms=since_ms, until_ms=until_ms)
+        games = await load_games(platform, username, time_class, max_games, since_ms, until_ms)
 
-        # Note: games는 이미 get_recent_games() 에서 time_class로 필터됨
-        rows = analysis_svc.build_dataframe(games)
-        if rows and side:
-            side_lower = side.lower()
-            user_lower = username.lower()
-            if side_lower == "white":
-                rows = [
-                    r for r in rows
-                    if isinstance(r.get("white"), str) and r["white"].lower() == user_lower
-                ]
-            elif side_lower == "black":
-                rows = [
-                    r for r in rows
-                    if isinstance(r.get("black"), str) and r["black"].lower() == user_lower
-                ]
-
-        return analysis_svc.get_opening_tree(rows, depth)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        color = (side or "").lower()
+        if color in {"white", "black"}:
+            player = username.lower()
+            games = [game for game in games if getattr(game, color).lower() == player]
+        return analysis_svc.get_opening_tree(games)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Game statistics unavailable") from exc
 
 
 @router.get("/opening-best-worst/{platform}/{username}")
@@ -197,18 +149,13 @@ async def get_best_worst_openings(
     MVP 섹션 2-B: 오프닝 퍼포먼스 요약 (베스트 / 워스트)
     """
     try:
-        if platform == Platform.chessdotcom:
-            since_ts = since_ms // 1000 if since_ms else None
-            until_ts = until_ms // 1000 if until_ms else None
-            games = await chessdotcom_svc.get_recent_games(username, max_games, since_ts=since_ts, until_ts=until_ts, time_class=time_class)
-        else:
-            games = await lichess_svc.get_recent_games(username, max_games, time_class, since_ms=since_ms, until_ms=until_ms)
+        games = await load_games(platform, username, time_class, max_games, since_ms, until_ms)
 
-        # Note: games는 이미 get_recent_games() 에서 time_class로 필터됨
-        df = analysis_svc.build_dataframe(games)
-        return analysis_svc.get_best_worst_openings(df, min_games)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        return analysis_svc.get_best_worst_openings(games, min_games)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Game statistics unavailable") from exc
 
 
 @router.get("/time-pressure/{platform}/{username}")
@@ -230,18 +177,13 @@ async def get_time_pressure(
     games_with_clock 이 0이면 해당 플랫폼/타임클래스에 클록 데이터가 없음.
     """
     try:
-        if platform == Platform.chessdotcom:
-            since_ts = since_ms // 1000 if since_ms else None
-            until_ts = until_ms // 1000 if until_ms else None
-            games = await chessdotcom_svc.get_recent_games(username, max_games, since_ts=since_ts, until_ts=until_ts, time_class=time_class)
-        else:
-            games = await lichess_svc.get_recent_games(username, max_games, time_class, since_ms=since_ms, until_ms=until_ms)
+        games = await load_games(platform, username, time_class, max_games, since_ms, until_ms)
 
-        # Note: games는 이미 get_recent_games() 에서 time_class로 필터됨
-        parsed = parse_games_bulk(games, pressure_threshold=pressure_threshold)
-        return analysis_svc.get_time_pressure_stats(parsed, username)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        return await asyncio.to_thread(analysis_svc.get_time_pressure_stats, games, username, pressure_threshold)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Game statistics unavailable") from exc
 
 
 @router.get("/tactical-patterns/{platform}/{username}")
@@ -258,55 +200,15 @@ async def get_tactical_patterns(
     시간 압박, 즉각 반응, 핀/포크/백랭크 등 다양한 전술적 패턴을 분석합니다.
     """
     request_key = _tactical_request_key(platform, username, time_class, max_games, since_ms, until_ms)
-    existing_job = tactical_job_store.get_latest_for_request(request_key)
-    if existing_job:
-        if existing_job.status in {"queued", "running"}:
-            now = time.time()
-            if (now - existing_job.updated_at) > TACTICAL_STALE_SEC:
-                logger.warning(
-                    "[tactical-patterns] stale job reset request_key=%s job_id=%s status=%s updated_at=%s",
-                    request_key,
-                    existing_job.job_id,
-                    existing_job.status,
-                    existing_job.updated_at,
-                )
-                tactical_job_store.fail_job(existing_job.job_id, "stale tactical job reset")
-            else:
-                logger.warning(
-                    "[tactical-patterns] duplicate request joined request_key=%s job_id=%s status=%s progress=%s",
-                    request_key,
-                    existing_job.job_id,
-                    existing_job.status,
-                    existing_job.progress_percent,
-                )
-                joined_at = time.time()
-                while True:
-                    await asyncio.sleep(0.5)
-                    latest = tactical_job_store.get_job(existing_job.job_id)
-                    if latest is None:
-                        break
-                    if latest.status == "completed" and latest.result is not None:
-                        logger.info(
-                            "[tactical-patterns] joined request resolved request_key=%s job_id=%s",
-                            request_key,
-                            latest.job_id,
-                        )
-                        return latest.result
-                    if latest.status == "failed":
-                        raise HTTPException(status_code=500, detail=latest.error or "전술 분석 실패")
-                    # 오래 정체된 running/queued job은 무한 대기를 끊고 재시작한다.
-                    if (time.time() - latest.updated_at) > TACTICAL_STALE_SEC or (time.time() - joined_at) > (TACTICAL_STALE_SEC + 30):
-                        logger.warning(
-                            "[tactical-patterns] joined wait timeout request_key=%s job_id=%s status=%s progress=%s",
-                            request_key,
-                            latest.job_id,
-                            latest.status,
-                            latest.progress_percent,
-                        )
-                        tactical_job_store.fail_job(latest.job_id, "joined request timeout; restarting")
-                        break
-        # completed job은 무기한 재사용하지 않는다.
-        # 분석 캐시는 TacticalAnalysisService 내부 TTL/게임ID 기반 캐시에 맡긴다.
+    while existing := _active_tactical_job(request_key):
+        remaining = TACTICAL_STALE_SEC - (time.time() - existing.updated_at)
+        try:
+            await asyncio.wait_for(existing.finished.wait(), timeout=remaining)
+        except asyncio.TimeoutError:
+            # Check for progress since joining before expiring the leader.
+            continue
+        _check_tactical_job(existing)
+        return existing.result
 
     job = tactical_job_store.create_job(
         request_key=request_key,
@@ -317,93 +219,42 @@ async def get_tactical_patterns(
     )
 
     try:
-        logger.info(
-            "[tactical-patterns] start request_key=%s job_id=%s platform=%s username=%s time_class=%s max_games=%d",
-            request_key,
-            job.job_id,
-            platform,
-            username,
-            time_class,
-            max_games,
-        )
-        tactical_job_store.update_job(
-            job.job_id,
-            status="running",
-            progress_percent=5,
-            stage="fetching",
-            message="최근 게임을 수집 중",
-            total_games=max_games,
-            analyzed_games=0,
-        )
+        logger.info("[tactical-patterns] start job_id=%s platform=%s max_games=%d", job.job_id, platform, max_games)
+        job.advance(5, "fetching", "최근 게임을 수집 중", 0, max_games)
 
-        if platform == Platform.chessdotcom:
-            since_ts = since_ms // 1000 if since_ms else None
-            until_ts = until_ms // 1000 if until_ms else None
-            games = await chessdotcom_svc.get_recent_games(username, max_games, since_ts=since_ts, until_ts=until_ts, time_class=time_class)
-        else:
-            games = await lichess_svc.get_recent_games(username, max_games, time_class, since_ms=since_ms, until_ms=until_ms)
-
-        games = [g for g in games if g.time_class == time_class]
-        logger.info(
-            "[tactical-patterns] fetched request_key=%s job_id=%s games=%d",
-            request_key,
-            job.job_id,
-            len(games),
-        )
-        tactical_job_store.update_job(
-            job.job_id,
-            status="running",
-            progress_percent=25,
-            stage="fetched",
-            message="게임 수집 완료, 전술 분석 시작",
-            total_games=len(games),
-            analyzed_games=min(len(games), max_games),
-        )
-
-        loop = asyncio.get_event_loop()
+        games = await load_games(platform, username, time_class, max_games, since_ms, until_ms)
+        _check_tactical_job(job)
+        if time_class != "all":
+            games = [g for g in games if g.time_class == time_class]
+        job.advance(25, "fetched", "게임 수집 완료, 전술 분석 시작", 0, len(games))
+        loop = asyncio.get_running_loop()
         result = await asyncio.wait_for(
-            loop.run_in_executor(
-                None,
-                functools.partial(
-                    tactical_svc.analyze,
-                    games,
-                    username,
-                    progress_callback=lambda percent, stage, message, analyzed_games, total_games: tactical_job_store.update_job(
-                        job.job_id,
-                        status="running",
-                        progress_percent=percent,
-                        stage=stage,
-                        message=message,
-                        analyzed_games=analyzed_games,
-                        total_games=total_games,
-                    ),
-                ),
+            asyncio.to_thread(
+                tactical_svc.analyze, games, username, cancel_event=job.cancel_event,
+                progress_callback=functools.partial(loop.call_soon_threadsafe, job.advance),
             ),
             timeout=TACTICAL_ANALYZE_TIMEOUT_SEC,
         )
-        tactical_job_store.complete_job(job.job_id, result, total_games=len(games))
-        logger.info(
-            "[tactical-patterns] completed request_key=%s job_id=%s total_games=%d",
-            request_key,
-            job.job_id,
-            len(games),
-        )
+        _check_tactical_job(job)
+        tactical_job_store.complete_job(job, result, total_games=len(games))
+        logger.info("[tactical-patterns] completed job_id=%s total_games=%d", job.job_id, len(games))
         return result
-    except HTTPException:
+    except asyncio.CancelledError:
+        tactical_job_store.fail_job(job, "전술 분석 취소", 503)
+        raise
+    except HTTPException as exc:
+        tactical_job_store.fail_job(job, str(exc.detail), exc.status_code, exc.headers)
         raise
     except asyncio.TimeoutError:
-        tactical_job_store.fail_job(job.job_id, "전술 분석 시간 초과")
-        logger.error(
-            "[tactical-patterns] timeout request_key=%s job_id=%s timeout_sec=%s",
-            request_key,
-            job.job_id,
-            TACTICAL_ANALYZE_TIMEOUT_SEC,
-        )
-        raise HTTPException(status_code=504, detail="전술 분석 시간이 초과되었습니다. max_games를 낮춰 다시 시도해주세요.")
+        detail = "전술 분석 시간이 초과되었습니다. max_games를 낮춰 다시 시도해주세요."
+        tactical_job_store.fail_job(job, detail, 504)
+        logger.error("[tactical-patterns] timeout job_id=%s", job.job_id)
+        raise HTTPException(status_code=504, detail=detail)
     except Exception as e:
-        tactical_job_store.fail_job(job.job_id, str(e))
-        logger.exception("[tactical-patterns] 분석 실패 user=%s time_class=%s", username, time_class)
-        raise HTTPException(status_code=500, detail=str(e))
+        _check_tactical_job(job)
+        tactical_job_store.fail_job(job, TACTICAL_FAILURE)
+        logger.error("[tactical-patterns] failed job_id=%s error=%s", job.job_id, type(e).__name__)
+        raise HTTPException(status_code=500, detail=TACTICAL_FAILURE) from e
 
 
 @router.get("/tactical-patterns/{platform}/{username}/ai-insights")
@@ -420,19 +271,11 @@ async def get_tactical_ai_insights(
     OPENAI_API_KEY 없으면 규칙 기반 폴백을 반환합니다.
     """
     try:
-        if platform == Platform.chessdotcom:
-            since_ts = since_ms // 1000 if since_ms else None
-            until_ts = until_ms // 1000 if until_ms else None
-            games = await chessdotcom_svc.get_recent_games(username, max_games, since_ts=since_ts, until_ts=until_ts, time_class=time_class)
-        else:
-            games = await lichess_svc.get_recent_games(username, max_games, time_class, since_ms=since_ms, until_ms=until_ms)
+        games = await load_games(platform, username, time_class, max_games, since_ms, until_ms)
 
-        games = [g for g in games if g.time_class == time_class]
-        loop = asyncio.get_event_loop()
-        analysis = await loop.run_in_executor(
-            None,
-            functools.partial(tactical_svc.analyze, games, username, len(games)),
-        )
+        if time_class != "all":
+            games = [g for g in games if g.time_class == time_class]
+        analysis = await asyncio.to_thread(tactical_svc.analyze, games, username)
 
         from app.features.dashboard.services.ai_insights import generate_tactical_insights
         insights = await generate_tactical_insights(analysis, username)
@@ -446,5 +289,5 @@ async def get_tactical_ai_insights(
     except HTTPException:
         raise
     except Exception as e:
-        logger.exception("[tactical-ai-insights] 분석 실패 user=%s time_class=%s", username, time_class)
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error("[tactical-ai-insights] failed: %s", type(e).__name__)
+        raise HTTPException(status_code=500, detail=TACTICAL_FAILURE) from e

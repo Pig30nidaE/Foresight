@@ -68,7 +68,13 @@ def test_popular_study_reports_unavailable_pool(monkeypatch, tmp_path):
 
     monkeypatch.setenv("ARENA_LOCAL_CONTROL", "1")
     monkeypatch.delenv("ARENA_OPERATOR_TOKEN", raising=False)
+    monkeypatch.setattr(opening_pool, "PUBLISHED_PATH", tmp_path / "unpublished.json")
     monkeypatch.setattr(opening_pool, "_SNAPSHOT", tmp_path / "missing.json")
+
+    async def enqueue(white, black, games, **kwargs):
+        return games
+
+    monkeypatch.setattr(api, "_enqueue", enqueue)
 
     async def scenario():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=arena_app()), base_url="http://localhost:8000") as client:
@@ -77,8 +83,21 @@ def test_popular_study_reports_unavailable_pool(monkeypatch, tmp_path):
                 "opening_source": "popular_top30", "max_calls": 2})
             assert response.status_code == 503
             assert "opening pool unavailable" in response.json()["detail"]
-            single = await client.post("/matches", json={"opening_source": "popular_top30"})
-            assert single.status_code == 503
+            assert str(tmp_path) not in response.text
+            for selection in ({}, {"opening_source": "popular_top30"}):
+                single = await client.post("/matches", json=selection)
+                assert single.status_code == 503
+                assert str(tmp_path) not in single.text
+            for manual in ({"moves": []}, {"moves": ["e2e4"]}, {"opening_source": None},
+                           {"start_fen": api.chess.STARTING_FEN}):
+                single = await client.post("/matches", json=manual)
+                assert single.status_code == 201
+                game = single.json()[0]
+                assert game["moves"] == manual.get("moves", []) and "opening_draw" not in game
+            paired = await client.post("/studies", json={
+                "white": "a", "black": "b", "mode": "paired", "openings": [{}], "max_calls": 2})
+            assert paired.status_code == 201
+            assert all(game["moves"] == [] and "opening_draw" not in game for game in paired.json())
             for manual in ({"moves": []}, {"start_fen": api.chess.STARTING_FEN}):
                 conflict = await client.post("/matches", json={"opening_source": "popular_top30", **manual})
                 assert conflict.status_code == 422
@@ -251,9 +270,9 @@ def test_reconnect_is_read_only_and_restart_never_replays_paid_turn(monkeypatch)
                     ])
                     await conn.execute(store.events.insert(), [
                         {"match_id": ids[2], "seq": 1, "type": "finished", "ply": 0,
-                         "data": {"result": "1-0", "secret": "not public"}},
+                         "data": {"result": "1-0", "reason": "superseded", "secret": "not public"}},
                         {"match_id": ids[2], "seq": 2, "type": "finished", "ply": 0,
-                         "data": {"result": "0-1", "secret": "not public"}},
+                         "data": {"result": "0-1", "reason": "checkmate", "secret": "not public"}},
                     ])
                 first = (await client.get("/matches?limit=2")).json()
                 second = (await client.get("/matches?limit=2&offset=2")).json()
@@ -263,7 +282,7 @@ def test_reconnect_is_read_only_and_restart_never_replays_paid_turn(monkeypatch)
                 completed = first["matches"][1]
                 assert completed == {
                     "id": str(ids[2]), "white": "white-model", "black": "black-model",
-                    "status": "completed", "created_at": timestamp.isoformat(), "result": "0-1",
+                    "status": "completed", "created_at": timestamp.isoformat(), "result": "0-1", "reason": "checkmate",
                     "mode": "paired", "time_control": time_control,
                 }
                 assert all(m["result"] is None for m in first["matches"][:1] + second["matches"])

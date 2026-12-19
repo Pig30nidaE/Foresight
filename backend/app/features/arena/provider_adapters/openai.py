@@ -213,6 +213,8 @@ async def request_move(
                             if kind == "response.completed":
                                 completed = event.get("response")
                                 _mark_response_content(completed)
+                                if isinstance(completed, dict) and completed.get("status") == "completed":
+                                    await summaries.snapshot(completed)
                                 break
                             elif kind == "response.incomplete":
                                 incomplete = event.get("response") or {}
@@ -241,7 +243,6 @@ async def request_move(
         raise ProviderInterrupted("provider_stream_interrupted")
     if completed.get("status") != "completed":
         raise ProviderInterrupted("provider_incomplete")
-    await summaries.snapshot(completed)
     texts = []
     for item in completed.get("output", []):
         if item.get("type") != "message":

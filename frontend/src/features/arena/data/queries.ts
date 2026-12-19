@@ -1,18 +1,39 @@
 "use client";
 import { useQuery } from "@tanstack/react-query";
+import { isAxiosError } from "axios";
 import api from "@/shared/lib/api";
-import type { ArenaConfig, ArenaModel, MatchPage, RulesDocument, SchedulePage } from "./types";
+import type { ArenaConfig, ArenaModel, MatchPage, RulesDocument, SchedulePage, Study } from "./types";
+import { activeMatchPages } from "./selectors";
 
-export function useArenaMatches({ limit = 40, offset = 0, active = false }: { limit?: number; offset?: number; active?: boolean } = {}) {
+function studyEnded(study?: Study) {
+  return study?.matches.every(m => m.status !== "running" && m.status !== "queued");
+}
+
+export function useArenaStudy(id: string) {
+  return useQuery({
+    queryKey: ["arena", "study", id],
+    enabled: !!id,
+    queryFn: async ({ signal }) => (await api.get<Study>(`/arena/studies/${encodeURIComponent(id)}`, { signal })).data,
+    gcTime: 0,
+    retry: false,
+    staleTime: query => studyEnded(query.state.data) ? Infinity : 0,
+    refetchInterval: ({ state: { data, error } }) => {
+      if (studyEnded(data)) return false;
+      if (!error) return 3_000;
+      const status = isAxiosError(error) ? error.response?.status : undefined;
+      if (status && status < 500 && status !== 408 && status !== 429) return false;
+      return status === 429 ? 60_000 : 10_000;
+    },
+  });
+}
+
+export function useArenaMatches({ limit = 40, offset = 0, active = false }: { limit?: number; offset?: number; active?: boolean | "all" } = {}) {
   return useQuery({ queryKey: ["arena", "matches", limit, offset, active], queryFn: async ({ signal }) => {
-    if (!active) return (await api.get<MatchPage>("/arena/matches", { params: { limit, offset, active }, signal })).data;
-    const matches: MatchPage["matches"] = [];
-    let page: MatchPage;
-    do {
-      page = (await api.get<MatchPage>("/arena/matches", { params: { limit: 100, offset: matches.length, active: true }, signal })).data;
-      matches.push(...page.matches);
-    } while (page.has_more && page.matches.length);
-    return { matches: matches.sort((a, b) => Number(b.status === "running") - Number(a.status === "running")), has_more: false };
+    // The server orders running games first. Only Live's selector needs every page.
+    if (active !== "all") return (await api.get<MatchPage>("/arena/matches", { params: { limit, offset, active }, signal })).data;
+    return activeMatchPages(async start => (await api.get<MatchPage>("/arena/matches", {
+      params: { limit: 100, offset: start, active: true }, signal,
+    })).data);
   }, refetchInterval: 5_000, staleTime: 3_000 });
 }
 export function useArenaConfig({ poll = false }: { poll?: boolean } = {}) {

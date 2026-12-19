@@ -120,22 +120,21 @@ async def list_matches(conn: AsyncConnection, *, limit: int, offset: int, active
         return [*first, columns.created_at.desc(), columns.id.desc()]
 
     selected = query.order_by(*ordering(matches.c)).offset(offset).limit(limit + 1).subquery()
-    result = (
-        sa.select(events.c.data["result"].as_string())
-        .where(events.c.match_id == selected.c.id, events.c.type == "finished")
+    # A live match has no closing event. For completed matches project only
+    # the public fields, both from the same latest event, after pagination.
+    closing = (
+        sa.select(
+            events.c.data["result"].as_string().label("result"),
+            events.c.data["reason"].as_string().label("reason"),
+        )
+        .where(selected.c.status.not_in(("queued", "running")),
+               events.c.match_id == selected.c.id, events.c.type == "finished")
         .order_by(events.c.seq.desc())
         .limit(1)
-        .scalar_subquery()
-    )
-    reason = (
-        sa.select(events.c.data["reason"].as_string())
-        .where(events.c.match_id == selected.c.id, events.c.type == "finished")
-        .order_by(events.c.seq.desc())
-        .limit(1)
-        .scalar_subquery()
+        .lateral()
     )
     rows = (await conn.execute(
-        sa.select(selected, result.label("result"), reason.label("reason"))
+        sa.select(selected, closing).select_from(selected.outerjoin(closing, sa.true()))
         .order_by(*ordering(selected.c))
     )).all()
     return {

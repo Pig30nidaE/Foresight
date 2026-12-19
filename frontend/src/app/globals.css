@@ -1,7 +1,18 @@
 @import "tailwindcss";
+@import "@fontsource-variable/noto-sans-kr";
+@import "@fontsource-variable/space-grotesk";
+@import "@fontsource-variable/caveat";
+@import "@fontsource-variable/dancing-script";
+
+@custom-variant dark (&:where(.dark, .dark *));
 
 /* Editorial palette shared by the live application pages. */
-@theme {
+@theme static {
+  --color-chess-analysis: #254235;
+  --color-chess-note: #7a582f;
+  --color-chess-highlight: #f8dcd7;
+  --color-chess-light: #f7f3eb;
+  --color-chess-dark: #c49a6c;
   --color-chess-bg: #f5f2e9;
   --color-chess-surface: #ebe6d8;
   --color-chess-elevated: #e2dccd;
@@ -25,6 +36,10 @@
   --foreground: #1e211b;
   --font-pixel: "Helvetica Neue", Arial, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
   --font-pixel-legacy: "Helvetica Neue", Arial, sans-serif;
+  --font-chess: "Noto Sans KR Variable", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --font-display: "Space Grotesk Variable", var(--font-chess);
+  --font-script: "Caveat Variable", var(--font-chess);
+  --font-signature: "Dancing Script Variable", var(--font-chess);
   --pixel-border-w: 1px;
   --pixel-radius: 2px;
   --pixel-dither: none;
@@ -43,9 +58,55 @@ body {
   line-height: 1.5;
 }
 
-.site-content:not(:has(> .foresight-app)) {
-  @apply relative z-0 max-w-screen-2xl mx-auto px-4 py-6 sm:px-6 sm:py-10;
+/* Include chess dialogs portaled to body, without affecting Arena, Docs or the console. */
+html:not(.dark) body:has(> .chess-site) {
+  --color-chess-bg: #fdf9f1;
+  --color-chess-surface: #fff;
+  --color-chess-elevated: #f1ede6;
+  --color-chess-border: #dbc1bc;
+  --color-chess-muted: #55423f;
+  --color-chess-primary: #1c1c17;
+  --color-chess-accent: #6d2417;
+  --color-chess-inverse: #1c1c17;
+  --color-chess-win: #167253;
+  --color-chess-loss: #913325;
+  --color-chess-warn: #7a582f;
 }
+
+.chess-site {
+  --background: var(--color-chess-bg);
+  --foreground: var(--color-chess-primary);
+  --font-pixel: var(--font-chess);
+  --pixel-radius: 6px;
+  --page-gutter: clamp(16px, 5vw, 64px);
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  color: var(--foreground);
+  background: var(--background);
+  font-family: var(--font-chess);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+html.dark body:has(> .chess-site) {
+  --color-chess-analysis: #9cceae;
+  --color-chess-note: #e6bd6e;
+  --color-chess-highlight: #502e28;
+  color-scheme: dark;
+}
+
+body:has(> .chess-site) :where(button:not(:disabled), select, summary) { cursor: pointer; }
+body:has(> .chess-site) :where(a, button, input, select, textarea, summary):focus-visible {
+  outline: 2px solid var(--color-chess-accent);
+  outline-offset: 3px;
+}
+.site-content {
+  width: min(1152px, 100% - 2 * var(--page-gutter));
+  margin-inline: auto;
+  flex: 1;
+}
+.site-content[data-landing] { width: 100%; }
 
 /* Keep the same hierarchy and readable contrast in the user's chosen theme. */
 html.dark {
@@ -164,16 +225,6 @@ html.dark .skeleton {
   background-size: 6px 6px;
 }
 
-/* ── 도트 그리드 배경 (홈 히어로) ───────────────────────── */
-.dot-grid {
-  background-image: radial-gradient(circle, #a6a2a2 1px, transparent 1px);
-  background-size: 28px 28px;
-}
-
-html.dark .dot-grid {
-  background-image: radial-gradient(circle, rgba(232, 234, 239, 0.12) 1px, transparent 1px);
-}
-
 /* ── 섹션 로딩 슬라이드 바 ───────────────────────────────── */
 @keyframes loading-slide {
   0% {
@@ -223,53 +274,11 @@ html.dark .dot-grid {
   border-radius: var(--pixel-radius);
 }
 
-.pixel-input {
-  border: var(--pixel-border-w) solid var(--color-chess-border);
-  border-radius: var(--pixel-radius);
-  background: var(--color-chess-surface);
-  box-shadow: none;
-  line-height: 1.5;
-}
-
 input,
 textarea,
 select,
 button {
   line-height: 1.5;
-}
-
-.pixel-input:focus {
-  outline: 2px solid var(--color-chess-accent);
-  outline-offset: 0;
-}
-
-html.dark .pixel-input:focus {
-  outline-color: var(--color-chess-accent);
-}
-
-.pixel-progress-track {
-  display: flex;
-  flex-direction: row;
-  align-items: stretch;
-  min-height: 12px;
-  gap: 2px;
-  border: 2px solid var(--color-chess-border);
-  padding: 2px;
-  background: var(--color-chess-bg);
-}
-
-/* Decorative sticker badges (dashboard) */
-.pixel-sticker {
-  font-family: var(--font-pixel);
-  font-size: 11px;
-  line-height: 1;
-  padding: 4px 6px;
-  border: 1px solid var(--color-chess-border);
-  background: var(--color-chess-surface);
-  color: var(--color-chess-primary);
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
 }
 
 /* Insufficient-data overlay: no backdrop blur */

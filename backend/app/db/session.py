@@ -1,5 +1,6 @@
 from collections.abc import AsyncGenerator
 
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import settings
@@ -10,6 +11,7 @@ AsyncSessionLocal = None
 if settings.DATABASE_URL.strip():
     _engine_kwargs: dict = {
         "echo": False,
+        "hide_parameters": True,
         "pool_pre_ping": True,
         "pool_size": max(1, settings.DATABASE_POOL_SIZE),
         "max_overflow": max(0, settings.DATABASE_MAX_OVERFLOW),
@@ -28,6 +30,6 @@ if settings.DATABASE_URL.strip():
 
 async def get_async_session() -> AsyncGenerator[AsyncSession, None]:
     if AsyncSessionLocal is None:
-        raise RuntimeError("DATABASE_URL is not configured")
+        raise HTTPException(status_code=503, detail="Service temporarily unavailable")
     async with AsyncSessionLocal() as session:
         yield session

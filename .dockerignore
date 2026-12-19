@@ -11,5 +11,6 @@ deploy/oracle/.env.oracle
 **/__pycache__/
 **/.pytest_cache/
 **/.venv/
+backend/data/opening_tier_cache/
 **/node_modules/
 **/.next/

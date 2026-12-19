@@ -2,18 +2,23 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Activity, ArrowRight, CalendarDays, CircleAlert, Clock3, Cpu, FileText, LayoutDashboard, LogOut, Network, ShieldCheck, Swords } from "lucide-react";
-import { arenaAdmin, AdminApiError } from "@/features/arena/admin/client";
+import { useQueryClient } from "@tanstack/react-query";
+import { ADMIN_SESSION_ENDED, arenaAdmin } from "@/features/arena/admin/client";
+import AdminLogin from "./AdminLogin";
 import { modelRecords } from "@/features/arena/data/selectors";
 import type { Provider } from "@/features/arena/data/types";
 import { DateTime, ExternalLink, MatchStatus, Notice, Pair, ReadState, RefreshButton, SectionHeading, matchHref, matchReason, useMatches, useModels, useProviders, useSchedules, type MatchFilter, type ModelFilter } from "./console-shared";
 import { Models, Providers } from "./Models";
 import { Matches, Rules, Schedules } from "./Operations";
+import { BookOpen } from "lucide-react";
+import { OpeningCollection } from "./OpeningCollection";
 import styles from "./admin.module.css";
 
 const nav = [
   { id: "overview", label: "개요", icon: LayoutDashboard },
   { id: "matches", label: "대국", icon: Swords },
   { id: "schedules", label: "일정", icon: CalendarDays },
+  { id: "openings", label: "오프닝", icon: BookOpen },
   { id: "models", label: "모델", icon: Cpu },
   { id: "providers", label: "제공자", icon: Network },
   { id: "rules", label: "규칙", icon: FileText },
@@ -109,7 +114,33 @@ function Overview({ arenaBase, navigate }: { arenaBase: string; navigate: Naviga
   </div>;
 }
 
-export default function AdminConsole({ arenaBase, newMatchHref }: { arenaBase: string; newMatchHref: string }) {
+export default function AdminConsole({ arenaBase, newMatchHref, expiresAt }: {
+  arenaBase: string; newMatchHref: string; expiresAt: number;
+}) {
+  const client = useQueryClient();
+  const [ended, setEnded] = useState(false);
+  const peers = useRef<BroadcastChannel | null>(null);
+  useEffect(() => {
+    if (ended) {
+      client.clear();
+      return;
+    }
+    const end = () => setEnded(true);
+    const checkExpiry = () => { if (Date.now() >= expiresAt) end(); };
+    const timer = window.setTimeout(end, Math.max(0, expiresAt - Date.now()));
+    const channel = new BroadcastChannel(ADMIN_SESSION_ENDED);
+    peers.current = channel;
+    channel.onmessage = end;
+    window.addEventListener(ADMIN_SESSION_ENDED, end);
+    document.addEventListener("visibilitychange", checkExpiry);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener(ADMIN_SESSION_ENDED, end);
+      document.removeEventListener("visibilitychange", checkExpiry);
+      peers.current = null;
+      channel.close();
+    };
+  }, [client, ended, expiresAt]);
   const [view, setView] = useState<View>({ id: "overview" });
   const [logoutError, setLogoutError] = useState<unknown>(null);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -128,12 +159,16 @@ export default function AdminConsole({ arenaBase, newMatchHref }: { arenaBase: s
   }
   async function logout() {
     setLogoutError(null); setLoggingOut(true);
-    try { await arenaAdmin.logout(); window.location.reload(); }
-    catch (err) {
-      if (err instanceof AdminApiError && err.status === 401) window.location.reload();
-      else { setLogoutError(err); setLoggingOut(false); }
+    try {
+      await arenaAdmin.logout();
+      peers.current?.postMessage("logout");
+      setEnded(true);
+    } catch (err) {
+      setLogoutError(err);
+      setLoggingOut(false);
     }
   }
+  if (ended) return <AdminLogin configured />;
   return <div className={styles.shell} data-console>
     <header className={styles.header}>
       <div className={styles.brand}><span className={styles.brandIcon}><Swords size={19} aria-hidden="true" /></span><span><strong>Foresight <b>Arena</b></strong><small>운영 콘솔</small></span></div>
@@ -151,6 +186,7 @@ export default function AdminConsole({ arenaBase, newMatchHref }: { arenaBase: s
         {view.id === "overview" && <Overview arenaBase={arenaBase} navigate={navigate} />}
         {view.id === "matches" && <Matches key={view.matchFilter ?? "all"} arenaBase={arenaBase} newMatchHref={newMatchHref} initialStatus={view.matchFilter} />}
         {view.id === "schedules" && <Schedules arenaBase={arenaBase} />}
+        {view.id === "openings" && <OpeningCollection />}
         {view.id === "models" && <Models key={`${view.modelFilter}:${view.provider}:${view.register}`} initialFilter={view.modelFilter} initialProvider={view.provider} startRegistration={view.register} />}
         {view.id === "providers" && <Providers key={view.missingOnly ? "missing" : "all"} missingOnly={view.missingOnly} addModel={provider => navigate({ id: "models", provider, register: true })} showModels={provider => navigate({ id: "models", provider })} />}
         {view.id === "rules" && <Rules />}

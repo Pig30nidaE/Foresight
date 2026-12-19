@@ -1,10 +1,17 @@
-from typing import Annotated
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
 import logging
 
+from anyio import CapacityLimiter
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import (
+    TEXT_PATTERN,
+    LookupKey,
+    PageNumber,
     get_current_admin,
     get_current_user,
     get_current_user_completed,
@@ -12,13 +19,19 @@ from app.api.deps import (
     get_token_payload,
 )
 from app.features.profile.services import profile_service
+from app.features.community.domain.board_recognition import RecognitionUnavailable, recognize_board_from_image
+from app.shared.image_validation import BOARD_IMAGE_BYTES, read_upload_bytes_with_limit
 from app.features.community.services import forum_service
-from app.features.community.services import forum_read_service
+from app.features.community.services import forum_read_service, saved_articles
 from app.core.limiter import limiter
 from app.db.models.forum import User
 from app.db.session import get_async_session
 from app.models.forum_schemas import (
     AccountWithdrawRequest,
+    ArticleDraft,
+    PaperKind,
+    PaperTopic,
+    SavedArticleList,
     BoardPostCreate,
     CommentCreate,
     CommentUpdate,
@@ -121,15 +134,8 @@ async def withdraw_my_account(
     payload: AccountWithdrawRequest,
     claims: Annotated[dict, Depends(get_token_payload)],
     db: AsyncSession = Depends(get_async_session),
-    me: User = Depends(get_current_user),
 ):
-    await profile_service.withdraw_my_account_handler(
-        request=request,
-        payload=payload,
-        claims=claims,
-        db=db,
-        me=me,
-    )
+    await profile_service.withdraw_my_account_handler(payload=payload, claims=claims, db=db)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -137,7 +143,7 @@ async def withdraw_my_account(
 async def get_my_posts(
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user_completed),
-    page: int = Query(1, ge=1),
+    page: PageNumber = 1,
     page_size: int = Query(10, ge=1, le=50),
 ):
     return await profile_service.get_my_posts_handler(
@@ -152,7 +158,7 @@ async def get_my_posts(
 async def get_my_comments(
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user_completed),
-    page: int = Query(1, ge=1),
+    page: PageNumber = 1,
     page_size: int = Query(10, ge=1, le=50),
 ):
     return await profile_service.get_my_comments_handler(
@@ -167,12 +173,12 @@ async def get_my_comments(
 @limiter.limit("60/minute")
 async def get_user_public_profile(
     request: Request,
-    user_id: str,
+    user_id: LookupKey,
     db: AsyncSession = Depends(get_async_session),
     me: User | None = Depends(get_optional_current_user),
-    posts_page: int = Query(1, ge=1),
+    posts_page: PageNumber = 1,
     posts_page_size: int = Query(10, ge=1, le=50),
-    comments_page: int = Query(1, ge=1),
+    comments_page: PageNumber = 1,
     comments_page_size: int = Query(10, ge=1, le=50),
 ):
     return await profile_service.get_user_public_profile_handler(
@@ -187,6 +193,86 @@ async def get_user_public_profile(
     )
 
 
+@router.get("/saved", response_model=SavedArticleList)
+async def list_saved_articles(
+    db: AsyncSession = Depends(get_async_session),
+    me: User = Depends(get_current_user_completed),
+    page: PageNumber = 1,
+    page_size: int = Query(12, ge=1, le=50),
+    kind: Literal["draft", "bookmark"] | None = None,
+    q: str = Query("", max_length=100, pattern=TEXT_PATTERN),
+):
+    return await saved_articles.list_saved(db, me, page=page, page_size=page_size, kind=kind, q=q)
+
+
+@router.post("/saved/bookmarks/{post_id}")
+@limiter.limit("30/minute")
+async def bookmark_article(
+    request: Request,
+    post_id: UUID,
+    db: AsyncSession = Depends(get_async_session),
+    me: User = Depends(get_current_user_completed),
+):
+    return await saved_articles.bookmark(db, me, post_id)
+
+
+@router.get("/saved/drafts/{draft_id}")
+async def get_article_draft(
+    draft_id: UUID,
+    db: AsyncSession = Depends(get_async_session),
+    me: User = Depends(get_current_user_completed),
+):
+    item = await saved_articles.owned_draft(db, me, draft_id)
+    return {"draft": item.draft, "share_token": item.share_token, "updated_at": item.updated_at}
+
+
+@router.post("/saved/drafts")
+@limiter.limit("30/minute")
+async def save_article_draft(
+    request: Request,
+    body: ArticleDraft,
+    draft_id: UUID | None = None,
+    draft_updated_at: datetime | None = None,
+    db: AsyncSession = Depends(get_async_session),
+    me: User = Depends(get_current_user_completed),
+):
+    return await saved_articles.save_draft(db, me, draft_id, body, draft_updated_at)
+
+
+@router.put("/saved/drafts/{draft_id}/share")
+@limiter.limit("30/minute")
+async def share_article_draft(
+    request: Request,
+    draft_id: UUID,
+    enabled: bool,
+    draft_updated_at: datetime | None = None,
+    db: AsyncSession = Depends(get_async_session),
+    me: User = Depends(get_current_user_completed),
+):
+    return await saved_articles.share_draft(db, me, draft_id, enabled, draft_updated_at)
+
+
+@router.get("/shared/{token}")
+@limiter.limit("60/minute")
+async def get_shared_draft(
+    request: Request,
+    token: LookupKey,
+    db: AsyncSession = Depends(get_async_session),
+):
+    return await saved_articles.shared_draft(db, token)
+
+
+@router.delete("/saved/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_saved_article(
+    item_id: UUID,
+    draft_updated_at: datetime | None = None,
+    db: AsyncSession = Depends(get_async_session),
+    me: User = Depends(get_current_user_completed),
+):
+    await saved_articles.remove(db, me, item_id, draft_updated_at)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.get("/posts", response_model=PostListResponse)
 @limiter.limit("120/minute")
 async def list_posts(
@@ -196,12 +282,20 @@ async def list_posts(
     limit: int = Query(20, ge=1, le=50),
     cursor: str | None = None,
     sort: str = Query("new"),
-    page: int = Query(1, ge=1, le=500),
-    q: str | None = Query(None, min_length=1, max_length=100),
+    page: int = Query(1, ge=1, le=forum_read_service.MAX_RANKED_PAGE),
+    q: str | None = Query(None, min_length=1, max_length=100, pattern=TEXT_PATTERN),
+    kind: PaperKind | None = None,
+    topic: PaperTopic | None = None,
+    positions: bool = False,
+    counts: bool = False,
 ):
     _ = request
     return await forum_read_service.list_forum_posts(
         db=db,
+        kind=kind,
+        topic=topic,
+        positions=positions,
+        counts=counts,
         me=me,
         limit=limit,
         cursor=cursor,
@@ -217,24 +311,26 @@ async def list_board_posts(
     request: Request,
     kind: str | None = Query(
         None,
-        description="Optional: notice, free, or patch. Omit to list all board kinds.",
+        description="Optional: notice, free, question or patch. Omit to list all board kinds.",
     ),
     db: AsyncSession = Depends(get_async_session),
     me: User | None = Depends(get_optional_current_user),
     limit: int = Query(20, ge=1, le=50),
     cursor: str | None = None,
     sort: str = Query("new"),
-    page: int = Query(1, ge=1, le=500),
-    q: str | None = Query(None, min_length=1, max_length=100),
+    page: int = Query(1, ge=1, le=forum_read_service.MAX_RANKED_PAGE),
+    q: str | None = Query(None, min_length=1, max_length=100, pattern=TEXT_PATTERN),
+    positions: bool = False,
 ):
     _ = request
-    if kind is not None and kind not in ("notice", "free", "patch"):
+    if kind is not None and kind not in ("notice", "free", "patch", "question"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="kind must be notice, free, patch, or omitted",
+            detail="kind must be notice, free, patch, question or omitted",
         )
     return await forum_read_service.list_board_posts(
         db=db,
+        positions=positions,
         me=me,
         kind=kind,
         limit=limit,
@@ -249,7 +345,7 @@ async def list_board_posts(
 @limiter.limit("60/minute")
 async def get_post(
     request: Request,
-    post_id: str,
+    post_id: LookupKey,
     db: AsyncSession = Depends(get_async_session),
     me: User | None = Depends(get_optional_current_user),
 ):
@@ -282,7 +378,7 @@ async def create_board_post(
     me: User | None = Depends(get_optional_current_user),
 ):
     _ = request
-    return await forum_service.create_board_post(db=db, me=me, body=body)
+    return await forum_service.create_post(db=db, me=me, body=body)
 
 
 @router.patch("/posts/{post_id}")
@@ -303,11 +399,12 @@ async def update_post(
 async def delete_post(
     request: Request,
     post_id: str,
+    post_updated_at: datetime | None = None,
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user_completed),
 ):
     _ = request
-    await forum_service.delete_post(db=db, me=me, post_id=post_id)
+    await forum_service.delete_post(db=db, me=me, post_id=post_id, expected=post_updated_at)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -354,11 +451,12 @@ async def add_comment(
 async def delete_comment(
     request: Request,
     comment_id: str,
+    revision: str | None = Query(None, max_length=64),
     db: AsyncSession = Depends(get_async_session),
     me: User = Depends(get_current_user_completed),
 ):
     _ = request
-    await forum_service.delete_comment(db=db, me=me, comment_id=comment_id)
+    await forum_service.delete_comment(db=db, me=me, comment_id=comment_id, expected=revision)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -451,6 +549,10 @@ async def upload_forum_image(
     )
 
 
+# Avoid duplicate cold loads and concurrent full-resolution decodes in one worker.
+_recognition_slot = CapacityLimiter(1)
+
+
 @router.post("/recognize-board")
 @limiter.limit("5/minute")
 async def recognize_board(
@@ -459,35 +561,17 @@ async def recognize_board(
     me: User = Depends(get_current_user_completed),
 ):
     """Upload a chess board image and get the FEN position back."""
-    import asyncio
-
-    from app.features.community.domain.board_recognition import is_recognition_available, recognize_board_from_image
-    from app.shared.image_validation import detect_allowed_image_mime, read_upload_bytes_with_limit
-
-    _ = (request, me)
-
-    if not is_recognition_available():
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Board recognition is not available (chessimg2pos not installed)",
-        )
-
     try:
-        data = await read_upload_bytes_with_limit(file, max_bytes=10 * 1024 * 1024)
-        detect_allowed_image_mime(
-            data,
-            frozenset({"image/jpeg", "image/png", "image/webp"}),
-        )
-
-        try:
-            result = await asyncio.to_thread(recognize_board_from_image, data)
-        except Exception as exc:
-            logger.exception("Board recognition failed")
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Board recognition failed. Please upload a clearer board image.",
-            ) from exc
-
-        return result
+        async with _recognition_slot:
+            data = await read_upload_bytes_with_limit(file, max_bytes=BOARD_IMAGE_BYTES)
+            return await run_in_threadpool(recognize_board_from_image, data)
+    except RecognitionUnavailable as exc:
+        logger.exception("Board recognition unavailable")
+        raise HTTPException(status_code=503, detail="Board recognition is unavailable") from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Board recognition failed. Please upload a clearer board image.",
+        ) from exc
     finally:
         await file.close()

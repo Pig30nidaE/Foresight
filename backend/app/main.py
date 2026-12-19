@@ -1,74 +1,49 @@
-import asyncio
 import errno
 import logging
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
 from app.core.config import settings
 from app.core.limiter import limiter
+from app.core.logging_config import access_route, configure_logging
+from app.db.session import engine as db_engine
+from app.shared.image_validation import BOARD_IMAGE_BYTES, IMAGE_BYTES, UploadBodyLimit
 from app.shared.services.lichess import LichessRateLimitedError
 from app.shared.services.incomplete_signup_cleanup import start_incomplete_signup_cleanup_task, stop_incomplete_signup_cleanup_task
 from app.api.routes import player, games, analysis, stats, engine, opening_tier, forum, game_analysis, profile
 from app.features.arena.api import router as arena_router
+from app.features.arena.opening_jobs import opening_jobs
 from app.shared.services import opening_db
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,  # 기본 로깅 레벨을 INFO로 설정
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
+configure_logging()
 logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """서버 시작 시 필요한 초기화 및 백그라운드 태스크를 시작합니다."""
+    """Load local positions; Explorer collection requires an operator request or schedule."""
     count = await opening_db.load_opening_db()
-    logger.info(f"[Startup] Opening DB 준비 완료 — {count}개 ECO 코드")
-
-    # Opening Tier cache: 디스크 캐시 로드는 가볍게, 정기 프리페치는 매월 1일 UTC 00:00에 수행합니다.
-    from app.features.opening_tier.services.opening_tier_service import OpeningTierService
-
-    opening_tier_svc = OpeningTierService()
-    _app.state.opening_tier_service = opening_tier_svc
-    cache_ok = await opening_tier_svc.load_cache_from_disk_if_valid()
-    if not cache_ok:
-        _app.state.opening_tier_refresh_task = asyncio.create_task(
-            opening_tier_svc.refresh_cache_for_all()
-        )
-    opening_tier_svc.start_midnight_cache_refresher()
-    
-    # 미완료 가입자 자동 정리 스케줄러 시작
-    _app.state.incomplete_signup_cleanup_task = await start_incomplete_signup_cleanup_task()
-    
-    game_analysis.start_review_engines()
-    try:
+    logger.info("[Startup] Opening DB 준비 완료 — %d개 ECO 코드", count)
+    async with AsyncExitStack() as resources:
+        if db_engine is not None:
+            resources.push_async_callback(db_engine.dispose)
+        task = await start_incomplete_signup_cleanup_task()
+        _app.state.incomplete_signup_cleanup_task = task
+        resources.push_async_callback(stop_incomplete_signup_cleanup_task, task)
+        game_analysis.start_review_engines()
+        resources.callback(game_analysis.stop_review_engines)
+        await resources.enter_async_context(opening_jobs.lifespan())
         yield
-    finally:
-        game_analysis.stop_review_engines()
-    
-    # shutdown: 스케줄러 task 정리
-    try:
-        opening_tier_svc.stop_midnight_cache_refresher()
-    except Exception:
-        pass
-    task = getattr(_app.state, "opening_tier_refresh_task", None)
-    if task is not None:
-        task.cancel()
-    
-    # 미완료 가입자 정리 태스크 중지
-    cleanup_task = getattr(_app.state, "incomplete_signup_cleanup_task", None)
-    if cleanup_task is not None:
-        stop_incomplete_signup_cleanup_task(cleanup_task)
-
 
 
 app = FastAPI(
@@ -99,11 +74,32 @@ def _configured_uploads_dir() -> Path:
 _LOCAL_UPLOADS_DIR = _configured_uploads_dir()
 _LOCAL_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=str(_LOCAL_UPLOADS_DIR)), name="uploads")
+app.add_middleware(UploadBodyLimit, limits={
+    "/api/v1/upload": IMAGE_BYTES,
+    "/api/v1/forum/upload": IMAGE_BYTES,
+    "/api/v1/forum/recognize-board": BOARD_IMAGE_BYTES,
+})
 
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
-    response = await call_next(request)
+    try:
+        response = await call_next(request)
+    finally:
+        access_route.set(getattr(request.scope.get("route"), "path", "<unmatched>"))
+    # Anonymous responses can contain revocable content or a signed game.
+    # The legacy forum profile URL is outside the private profile router.
+    if "authorization" in request.headers or request.scope.get("endpoint") in (
+        forum.get_shared_draft, forum.get_user_public_profile, games.get_recent_games,
+    ):
+        cache = "private, no-store"
+        if "no-transform" in response.headers.get("Cache-Control", ""):
+            cache += ", no-transform"
+        response.headers["Cache-Control"] = cache
+    elif response.status_code >= 400:
+        response.headers.setdefault("Cache-Control", "no-store")
+    elif request.url.path.startswith("/uploads/"):
+        response.headers["Cache-Control"] = "private, no-cache"
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault(
@@ -119,36 +115,41 @@ async def security_headers(request: Request, call_next):
     return response
 
 
-@app.middleware("http")
-async def postgres_unreachable_returns_503(request: Request, call_next):
-    try:
-        return await call_next(request)
-    except OperationalError:
-        logger.warning("PostgreSQL OperationalError (connection failed)")
-        return JSONResponse(
-            status_code=503,
-            content={
-                "detail": (
-                    "Cannot connect to PostgreSQL. If the API runs in Docker Compose, set "
-                    "DATABASE_URL host to `db` (not `localhost`). For Postgres on your host machine, "
-                    "use `host.docker.internal` as hostname. See docs/forum-setup-checklist.md."
-                )
-            },
-        )
-    except OSError as e:
-        if getattr(e, "errno", None) in (errno.ECONNREFUSED, errno.EADDRNOTAVAIL):
-            logger.warning("PostgreSQL network error errno=%s", getattr(e, "errno", None))
-            return JSONResponse(
-                status_code=503,
-                content={
-                    "detail": (
-                        "Cannot reach PostgreSQL. Inside a container, `localhost` is the container itself — "
-                        "use Compose service name `db` or `host.docker.internal`. "
-                        "Remove `ssl=require` from DATABASE_URL when using local Postgres without TLS."
-                    )
-                },
-            )
-        raise
+@app.exception_handler(RequestValidationError)
+async def validation_error(_request: Request, exc: RequestValidationError):
+    # In addition to input/ctx, FastAPI puts user-supplied dictionary keys in
+    # loc. A bad key and its value can produce separate errors for the same path.
+    errors = exc.errors()
+    invalid_keys = {
+        tuple(item["loc"][:-1]) for item in errors
+        if item["type"] != "extra_forbidden" and item["loc"] and item["loc"][-1] == "[key]"
+    }
+    detail = []
+    for item in errors:
+        loc = item["loc"]
+        if item["type"] == "extra_forbidden":
+            loc = loc[:-1]
+        elif loc and loc[-1] == "[key]":
+            loc = loc[:-2]
+        elif invalid_keys and tuple(loc) in invalid_keys:
+            continue
+        detail.append({"type": item["type"], "loc": loc, "msg": item["msg"]})
+    return JSONResponse(status_code=422, content={"detail": detail})
+
+
+@app.exception_handler(OperationalError)
+@app.exception_handler(PoolTimeout)
+@app.exception_handler(OSError)
+async def connection_error(_request: Request, exc: OperationalError | PoolTimeout | OSError):
+    if isinstance(exc, OSError) and exc.errno not in (errno.ECONNREFUSED, errno.EADDRNOTAVAIL):
+        raise exc
+    logger.warning("Service connection failed: %s", type(exc).__name__)
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Service temporarily unavailable"},
+        headers={"Retry-After": "5"},
+    )
+
 
 # CORS 설정
 # - allow_origins: 명시 허용 목록만 허용 (FORESIGHT_CORS_ORIGINS + 기본값)
@@ -158,6 +159,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
+    expose_headers=["Retry-After"],
 )
 
 # 라우터 등록
@@ -179,6 +181,7 @@ async def lichess_rate_limit_handler(_request, exc: LichessRateLimitedError):
     return JSONResponse(
         status_code=503,
         content={"detail": str(exc)},
+        headers={"Retry-After": str(exc.retry_after)},
     )
 
 

@@ -1,3 +1,6 @@
+import csv
+import io
+
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
@@ -34,6 +37,33 @@ def override_service(monkeypatch):
     monkeypatch.setattr(svc, "get_opening_tiers", fake_get_opening_tiers)
     monkeypatch.setattr(OpeningTierService, "get_opening_tiers", fake_get_opening_tiers)
     return svc
+
+
+@pytest.mark.anyio
+async def test_utf8_export_uses_only_the_requested_bracket_and_rejects_invalid_options(app, monkeypatch):
+    calls = []
+    name = '시실리안, "나이도프"'
+
+    async def rows(self, rating, speed, color, **kwargs):
+        calls.append((rating, speed, color))
+        return [{"eco": "B90", "name": name, "tier": "A", "tier_score": -0.15}], "", ""
+
+    monkeypatch.setattr(OpeningTierService, "get_opening_tiers", rows)
+    path = "/api/v1/opening-tier/export"
+    params = {"rating": 1800, "speed": "rapid", "color": "black"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        for invalid in ({"format": "txt"}, {"speed": "other"}, {"rating": 123}, {"color": "other"}):
+            assert (await client.get(path, params={**params, **invalid})).status_code == 400
+        csv_export = await client.get(path, params={**params, "format": "csv"})
+        json_export = await client.get(path, params=params)
+    assert calls == [(1800, "rapid", "black")] * 2
+    assert csv_export.headers["content-disposition"] == 'attachment; filename="opening_tier_1800_rapid_black.csv"'
+    assert json_export.headers["content-disposition"] == 'attachment; filename="opening_tier_1800_rapid_black.json"'
+    data = io.StringIO(csv_export.content.decode(), newline="")
+    assert next(data).startswith("# rating=1800 speed=rapid color=black ")
+    row, = csv.DictReader(data)
+    assert row["name"] == name and row["tier_score"] == "-0.15"
+    assert json_export.json()["openings"][0]["name"] == name
 
 
 @pytest.mark.anyio
@@ -76,7 +106,8 @@ async def test_global_endpoint_service_error(app, monkeypatch):
             headers={"x-foresight-client": "web-ui"},
         )
     assert resp.status_code == 503
-    assert "explorer unreachable" in resp.json().get("detail", "")
+    assert "explorer unreachable" not in resp.text
+    assert resp.json()["detail"] == "Opening tiers unavailable"
 
 
 @pytest.mark.anyio

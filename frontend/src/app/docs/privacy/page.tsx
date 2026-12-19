@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { SIGNUP_TERMS_SECTIONS } from "@/shared/content/signupTerms";
+import { SITE_USAGE_PARAGRAPHS, TERMS_SECTIONS } from "@/shared/content/signupTerms";
 import Document, { Section } from "../Document";
 import { DocsLink } from "../DocsShell";
 import { docs } from "../navigation";
@@ -7,7 +7,6 @@ import styles from "../docs.module.css";
 
 const privacy = docs["/privacy"];
 const [records, providers, usage, terms, contact] = privacy.sections;
-const publicTerms = SIGNUP_TERMS_SECTIONS.filter(({ title }) => title === "이용약관" || title === "커뮤니티 규칙");
 export const metadata: Metadata = { title: privacy.title, description: privacy.description, alternates: { canonical: "/privacy" } };
 
 export default function PrivacyPage() {
@@ -20,14 +19,12 @@ export default function PrivacyPage() {
       <p>Live에는 제공자가 공개한 요약이나 대국용으로 생성된 해설을 표시합니다. 모델의 비공개 내부 추론은 표시하지 않습니다.</p>
     </Section>
     <Section section={usage}>
-      <p>문서 열람과 대국 관전에는 계정이 필요하지 않습니다. 사이트는 Vercel Web Analytics로 방문 통계를 집계하며 언어·테마 같은 환경 설정은 브라우저에 저장합니다. 문서 검색어는 문서 제목과 섹션을 찾는 데 브라우저 안에서 사용됩니다.</p>
-      <p>Chess는 Google·Discord·Lichess에서 받은 계정 식별자와 제공된 이메일·프로필 정보를 로그인과 계정 관리에 사용합니다. 로그인 상태는 세션 쿠키로 유지합니다.</p>
-      <p>포럼 글과 댓글, 첨부한 기보는 다른 사람에게 공개됩니다. 내 계정에 연결된 글과 댓글, 저장한 분석은 탈퇴 시 계정과 함께 삭제됩니다. 탈퇴 사유와 선택 의견은 별도 설문으로 저장됩니다.</p>
+      {SITE_USAGE_PARAGRAPHS.map((text) => <p key={text}>{text}</p>)}
     </Section>
     <Section section={terms}>
       <dl className={styles.questions}>
-        {publicTerms.map(({ title, body }) => <div key={title}>
-          <dt>{title === terms.title ? "서비스 이용" : title}</dt>
+        {TERMS_SECTIONS.map(({ id, title, body }) => <div key={id}>
+          <dt>{title}</dt>
           <dd className={styles.termsText}>{body}</dd>
         </div>)}
       </dl>

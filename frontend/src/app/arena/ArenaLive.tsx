@@ -20,6 +20,7 @@ import { getMatch, matchStreamUrl, createMatch } from "@/features/arena/data/api
 import { ArenaLink as Link, useArenaHref } from "./ArenaShell";
 import ModelIcon from "@/shared/components/arena/ModelIcon";
 import { useArenaConfig, useArenaMatches } from "@/features/arena/data/queries";
+import { matchOptions } from "@/features/arena/data/selectors";
 import styles from "./arena.module.css";
 
 const EMPTY_EVENTS: Event[] = [];
@@ -147,7 +148,7 @@ function Arena() {
   const href = useArenaHref();
   const search = useSearchParams();
   const matchId = search.get("match");
-  const activeMatches = useArenaMatches({ active: true });
+  const activeMatches = useArenaMatches({ active: "all" });
   const recentMatches = useArenaMatches({ limit: 30 });
   const openedLive = useRef(false);
   useEffect(() => {
@@ -203,33 +204,91 @@ function Arena() {
   const completeAnalysis = useCallback((event: Event) => {
     setMatch(current => current && reveal(current, event));
   }, []);
-  useEffect(() => {
-    function catchUp() {
-      if (document.hidden) setMatch(current => current && receive(current, EMPTY_EVENTS, false));
-    }
-    document.addEventListener("visibilitychange", catchUp);
-    return () => document.removeEventListener("visibilitychange", catchUp);
-  }, []);
 
   useEffect(() => {
-    if (!matchId || showSetup) void refreshConfig();
+    if (!matchId || showSetup) void refreshConfig({ cancelRefetch: false });
   }, [matchId, showSetup, refreshConfig]);
   useEffect(() => {
     if (!matchId) return;
-    let active = true;
+    const controller = new AbortController();
     let source: EventSource | undefined;
+    let reconnect: number | undefined;
+    let failures = 0;
     let frame = 0;
+    let cursor = 0;
+    let ended = false;
     let pending: Event[] = [];
+
     function flush() {
       frame = 0;
-      if (!active || !pending.length) return;
       const batch = pending;
       pending = [];
       const following = receipts.current !== null && !document.hidden;
       setMatch(current => current?.id === matchId ? receive(current, batch, following) : current);
     }
-    getMatch(matchId).then(({ data }) => {
-      if (!active) return;
+
+    function connect() {
+      if (!matchId || document.hidden || ended || source) return;
+      const stream = new EventSource(matchStreamUrl(matchId, cursor));
+      source = stream;
+      stream.onopen = () => {
+        if (source !== stream) return;
+        failures = 0;
+        setConnectionState(null);
+      };
+      stream.onerror = () => {
+        if (source !== stream) return;
+        // Network interruptions reconnect natively. A failed HTTP handshake
+        // leaves a CLOSED source instead; resume from our committed cursor.
+        if (stream.readyState === EventSource.CLOSED) {
+          source = undefined;
+          if (failures >= 2) {
+            setConnectionState({ id: matchId, status: "실시간 연결이 종료됐습니다. 다시 불러와 주세요." });
+            return;
+          }
+          reconnect = window.setTimeout(connect, 3_000 * ++failures);
+        }
+        setConnectionState({ id: matchId, status: "연결이 끊겼습니다. 자동으로 다시 연결합니다." });
+      };
+      stream.onmessage = (message) => {
+        if (source !== stream) return;
+        let event: Event;
+        try { event = JSON.parse(message.data) as Event; } catch { return; }
+        if (event.seq <= cursor) return;
+        cursor = event.seq;
+        if (event.type === "move" && !document.hidden) receipts.current?.set(event, performance.now());
+        pending.push(event);
+        if (event.type === "finished") {
+          ended = true;
+          stream.close();
+          source = undefined;
+          cancelAnimationFrame(frame);
+          flush();
+          setConnectionState(null);
+        } else if (!frame) {
+          frame = requestAnimationFrame(flush);
+        }
+      };
+    }
+
+    function visibilityChanged() {
+      if (!document.hidden) {
+        connect();
+        return;
+      }
+      // The server keeps the replay log. Commit the current frame before
+      // sleeping so the next stream can resume strictly after our cursor.
+      window.clearTimeout(reconnect);
+      source?.close();
+      source = undefined;
+      cancelAnimationFrame(frame);
+      flush();
+    }
+
+    getMatch(matchId, controller.signal).then(({ data }) => {
+      if (controller.signal.aborted) return;
+      setLoadErrorState(null);
+      setConnectionState(null);
       const events = [...data.events].sort((a, b) => a.seq - b.seq);
       const played = events.filter((event) => event.type === "move");
       const openingInProgress = data.opening_draw?.line && data.status === "running"
@@ -238,31 +297,21 @@ function Arena() {
         ? receive({ ...data, events: [], played, buffer: [], moving: null, motion: null }, events, true)
         : { ...data, events, played, buffer: [], moving: null,
           motion: !data.opening_draw?.line && data.status === "running" && !played.length ? "intro" : null });
-      let cursor = events.at(-1)?.seq ?? 0;
-      if (events.at(-1)?.type === "finished") { setConnectionState({ id: matchId, status: "종료됨" }); return; }
-      source = new EventSource(matchStreamUrl(matchId, cursor));
-      source.onopen = () => { if (active) setConnectionState(null); };
-      source.onerror = () => { if (active) setConnectionState({ id: matchId, status: "연결이 끊겼습니다. 자동으로 다시 연결합니다." }); };
-      source.onmessage = (message) => {
-        let event: Event;
-        try { event = JSON.parse(message.data) as Event; } catch { return; }
-        if (!active || event.seq <= cursor) return;
-        cursor = event.seq;
-        if (event.type === "move" && !document.hidden) receipts.current?.set(event, performance.now());
-        pending.push(event);
-        if (event.type === "finished") {
-          source?.close(); cancelAnimationFrame(frame); flush(); setConnectionState(null);
-        } else if (!frame) {
-          frame = requestAnimationFrame(flush);
-        }
-      };
+      if (events.at(-1)?.type === "finished" || !["running", "queued"].includes(data.status)) return;
+      cursor = events.at(-1)?.seq ?? 0;
+      document.addEventListener("visibilitychange", visibilityChanged);
+      connect();
     }).catch((error) => {
-      if (active) {
-        setLoadErrorState({ id: matchId, message: errorMessage(error) });
-        setConnectionState({ id: matchId, status: "연결 실패" });
-      }
+      if (!controller.signal.aborted) setLoadErrorState({ id: matchId, message: errorMessage(error) });
     });
-    return () => { active = false; source?.close(); cancelAnimationFrame(frame); };
+    return () => {
+      controller.abort();
+      document.removeEventListener("visibilitychange", visibilityChanged);
+      window.clearTimeout(reconnect);
+      source?.close();
+      source = undefined;
+      cancelAnimationFrame(frame);
+    };
   }, [matchId]);
 
   async function create(event: React.FormEvent) {
@@ -327,15 +376,27 @@ function Arena() {
   const replay = useMemo(() => startFen && openingMoves && played
     ? replayGame(startFen, openingMoves, played, openingLabels, draw, openingPly) : null,
     [startFen, openingMoves, played, openingLabels, draw, openingPly]);
+  const runningClock = turnActive && !connection && selected === null && !!game?.settings?.time_control;
   useEffect(() => {
-    if (!turnActive) return;
-    const immediate = window.setTimeout(() => setNow(Date.now()), 0);
-    const timer = window.setInterval(() => setNow(Date.now()), 250);
+    if (!runningClock) return;
+    let timer: number | undefined;
+    function tick() {
+      setNow(Date.now());
+    }
+    function syncClock() {
+      window.clearInterval(timer);
+      if (document.hidden) return;
+      tick();
+      timer = window.setInterval(tick, 250);
+    }
+    const immediate = window.setTimeout(syncClock, 0);
+    document.addEventListener("visibilitychange", syncClock);
     return () => {
+      document.removeEventListener("visibilitychange", syncClock);
       window.clearTimeout(immediate);
       window.clearInterval(timer);
     };
-  }, [turnActive]);
+  }, [runningClock]);
   const lastIndex = replay?.moves.length ?? 0;
   const visibleIndex = Math.min(selected ?? lastIndex, lastIndex);
   const moving = game?.moving;
@@ -426,16 +487,16 @@ function Arena() {
   const currentStatus = turn || openingPly ? "running" : activeMatches.data?.matches.find(item => item.id === game?.id)?.status ?? game?.status;
   const waiting = !finished && currentStatus === "queued";
   const boardStatus = finished?.data.reason === "resignation" ? `${finished.data.resigned_color === "white" ? "백" : "흑"} 항복 · GG` :
-    finished ? translated(finished.data.reason) : waiting ? "대기 중" : connection ||
-      (draw?.line && !turn && !played?.length ? `오프닝 자동 진행 · ${openingPly}/${openingLength}` : "");
+    finished ? translated(finished.data.reason) : connection || (waiting ? "대기 중" :
+      draw?.line && !turn && !played?.length ? `오프닝 자동 진행 · ${openingPly}/${openingLength}` : "");
   const rawStopDetails = finished?.data.reason === "provider_refusal" ? finished.data.stop_details : null;
   const stopDetails = rawStopDetails && typeof rawStopDetails === "object"
     ? rawStopDetails as { category?: unknown; explanation?: unknown } : null;
   const refusalCategory = typeof stopDetails?.category === "string" ? stopDetails.category : null;
   const refusalExplanation = typeof stopDetails?.explanation === "string" ? stopDetails.explanation : null;
   const liveModels = config?.models || [];
-  const activeGames = activeMatches.data?.matches;
-  const recentGames = recentMatches.data?.matches;
+  const options = useMemo(() => matchOptions(activeMatches.data?.matches, recentMatches.data?.matches),
+    [activeMatches.data, recentMatches.data]);
 
   function matchOption(item: Pick<Match, "id" | "status" | "white" | "black"> & { reason?: string }) {
     const end = item.id === game?.id ? finished?.data : undefined;
@@ -459,10 +520,9 @@ function Arena() {
           <label htmlFor="arena-match">대국 선택</label>
           <select id="arena-match" value={matchId || ""} onChange={(event) => router.push(href(event.target.value ? `/live?match=${encodeURIComponent(event.target.value)}` : "/live?setup=1"))}>
             <option value="">대국을 선택하세요</option>
-            {matchId && !activeGames?.some((item) => item.id === matchId) && !recentGames?.some((item) => item.id === matchId) &&
+            {matchId && !options.some(item => item.id === matchId) &&
               (game ? matchOption(game) : <option value={matchId}>{matchId}</option>)}
-            {activeGames?.map(matchOption)}
-            {recentGames?.filter((item) => !activeGames?.some((active) => active.id === item.id)).map(matchOption)}
+            {options.map(matchOption)}
           </select>
           {(activeMatches.isError || recentMatches.isError) && <button type="button" onClick={() => { activeMatches.refetch(); recentMatches.refetch(); }}>대국 목록 다시 불러오기</button>}
         </div>

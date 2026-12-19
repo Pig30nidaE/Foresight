@@ -1,43 +1,33 @@
 """
 Lichess API 연동 서비스
 Docs: https://lichess.org/api
-공개 게임은 토큰 없이 접근 가능, 자신의 게임은 OAuth 토큰 필요
+공개 게임은 토큰 없이 접근 가능
 """
 from __future__ import annotations
 
-import asyncio
-import json
-import logging
-import time
 import httpx
-import re
 from datetime import datetime, timezone
+from io import BytesIO
 from typing import List, Optional
 from urllib.parse import quote
 
 from app.core.config import settings
 from app.models.schemas import PlayerProfile, GameSummary, GameResult, Platform
 from app.shared.services import opening_db
-
-# PGN CP eval 추출 (Lichess evals=true 요청 시 포함됨)
-_RE_EVAL = re.compile(r'\[%eval\s+([+-]?(?:\d+\.?\d*|#[+-]?\d+))\]')
-
-logger = logging.getLogger(__name__)
-
-
-class LichessRateLimitedError(Exception):
-    """Lichess가 429를 반환했고 재시도 후에도 실패한 경우."""
-
-    pass
+from app.shared.services.platform_client import (
+    GameHistoryCache, ProviderRateLimitedError, ProviderRequests,
+    provider_accuracy, provider_count, provider_field, provider_object,
+)
+from app.shared.services.pgn_parser import parse_cp_evals
 
 
-def _build_pgn(raw: dict, w_disp: str, b_disp: str) -> Optional[str]:
-    """Lichess NDJSON 게임 객체 → PGN 문자열 재구성.
+class LichessRateLimitedError(ProviderRateLimitedError):
+    """All Lichess API traffic must pause after a 429."""
 
-    NDJSON 포맷에는 'pgn' 필드가 없으므로 'moves'(SAN 공백구분)와
-    'clocks'(센티초 배열)로 PGN을 직접 구성한다.
-    """
-    moves_str = (raw.get("moves") or "").strip()
+
+def _build_pgn(raw: dict, w_disp: str, b_disp: str, played_at: str) -> Optional[str]:
+    """Reconstruct exports lacking pgnInJson from SAN and centisecond clocks."""
+    moves_str = (provider_field(raw, "moves", str) or "").strip()
     if not moves_str:
         return None
 
@@ -49,18 +39,11 @@ def _build_pgn(raw: dict, w_disp: str, b_disp: str) -> Optional[str]:
     else:
         result_str = "1/2-1/2"
 
-    date_str = "????.??.??"
-    ts = raw.get("createdAt")
-    if ts:
-        try:
-            dt = datetime.fromtimestamp(int(ts) / 1000, tz=timezone.utc)
-            date_str = dt.strftime("%Y.%m.%d")
-        except Exception:
-            pass
+    date_str = played_at[:10].replace("-", ".") if played_at else "????.??.??"
 
-    tc_obj = raw.get("clock") or {}
-    initial = tc_obj.get("initial")
-    increment = tc_obj.get("increment")
+    tc_obj = provider_field(raw, "clock", dict)
+    initial = provider_field(tc_obj, "initial", int)
+    increment = provider_field(tc_obj, "increment", int)
     tc_str = f"{initial}+{increment}" if initial is not None and increment is not None else "-"
 
     opening = raw.get("opening") or {}
@@ -76,6 +59,15 @@ def _build_pgn(raw: dict, w_disp: str, b_disp: str) -> Optional[str]:
         f'[Result "{result_str}"]',
         f'[TimeControl "{tc_str}"]',
     ]
+    for side in ("white", "black"):
+        player = raw["players"].get(side)
+        if not isinstance(player, dict):
+            continue
+        if player.get("rating") is not None:
+            lines.append(f'[{side.title()}Elo "{player["rating"]}"]')
+        change = provider_field(player, "ratingDiff", int)
+        if change is not None:
+            lines.append(f'[{side.title()}RatingDiff "{change:+d}"]')
     if eco:
         lines.append(f'[ECO "{eco}"]')
     if opening_name:
@@ -83,20 +75,21 @@ def _build_pgn(raw: dict, w_disp: str, b_disp: str) -> Optional[str]:
     lines.append("")  # blank line before moves
 
     move_tokens = moves_str.split()
-    clocks = raw.get("clocks")  # centiseconds, alternates white/black
+    clocks = provider_field(raw, "clocks", list)  # centiseconds, alternates white/black
     parts: list = []
     move_num = 1
     for i, san in enumerate(move_tokens):
         if i % 2 == 0:
             parts.append(f"{move_num}.")
         parts.append(san)
-        if isinstance(clocks, list) and i < len(clocks):
-            cs = int(clocks[i])
-            total_s = cs // 100  # centiseconds → seconds
-            h = total_s // 3600
-            m = (total_s % 3600) // 60
-            s = total_s % 60
-            parts.append(f"{{[%clk {h}:{m:02d}:{s:02d}]}}")
+        # A missing clock belongs to this ply. Never shift later clocks to fill it.
+        clock = clocks[i] if clocks and i < len(clocks) else None
+        if type(clock) is int and clock >= 0:
+            total_s, fraction = divmod(clock, 100)
+            h, remainder = divmod(total_s, 3600)
+            m, s = divmod(remainder, 60)
+            suffix = f".{fraction:02d}" if fraction else ""
+            parts.append(f"{{[%clk {h}:{m:02d}:{s:02d}{suffix}]}}")
         if i % 2 == 1:
             move_num += 1
     parts.append(result_str)
@@ -105,31 +98,16 @@ def _build_pgn(raw: dict, w_disp: str, b_disp: str) -> Optional[str]:
     return "\n".join(lines)
 
 
-def _parse_cp_evals(pgn: str) -> Optional[List[Optional[float]]]:
-    """PGN에서 %eval 어노테이션을 파싱해 수별 CP 평가 리스트 반환."""
-    if not pgn:
-        return None
-    matches = _RE_EVAL.findall(pgn)
-    if not matches:
-        return None
-    result: List[Optional[float]] = []
-    for m in matches:
-        if "#" in m:
-            result.append(999.0 if "-" not in m else -999.0)
-        else:
-            try:
-                result.append(float(m))
-            except ValueError:
-                result.append(None)
-    return result if result else None
-
-
 def _lichess_ts_to_iso(ts: object) -> str:
     """Lichess createdAt (Unix 밀리초 정수) → ISO 8601 문자열."""
-    try:
-        return datetime.fromtimestamp(int(ts) / 1000, tz=timezone.utc).isoformat()
-    except (TypeError, ValueError, OSError):
+    if ts is None:
         return ""
+    if type(ts) is not int:
+        raise httpx.DecodingError("Invalid Lichess game timestamp")
+    try:
+        return datetime.fromtimestamp(ts / 1000, tz=timezone.utc).isoformat()
+    except (OverflowError, ValueError, OSError) as exc:
+        raise httpx.DecodingError("Invalid Lichess game timestamp") from exc
 
 
 def _normalize_username(username: str) -> str:
@@ -146,29 +124,18 @@ def _quote_user_path(username: str) -> str:
     return quote(_api_username(username), safe="")
 
 
-def _side_user_id(side: dict) -> str:
-    u = side.get("user")
-    if isinstance(u, dict):
-        return str(u.get("id") or u.get("name") or "").strip().lower()
-    return ""
-
-
-def _side_display_name(side: dict) -> str:
-    u = side.get("user")
-    if isinstance(u, dict) and u.get("name"):
-        return str(u["name"])
-    if side.get("aiLevel") is not None:
-        return "Stockfish"
-    return "?"
+def _side_identity(side: dict) -> tuple[str, str]:
+    user = provider_field(side, "user", dict)
+    uid = provider_field(user, "id", str) or ""
+    name = (provider_field(user, "name", str) or uid).strip()
+    # Display fallbacks such as Stockfish are not provider account identities.
+    return (uid or name).strip().lower(), name or ("Stockfish" if side.get("aiLevel") is not None else "?")
 
 
 class LichessService:
     BASE_URL = settings.LICHESS_BASE_URL
-    _RECENT_GAMES_TTL_SEC = 45.0
-    _recent_games_cache: dict[tuple, tuple[float, List[GameSummary]]] = {}
-    _recent_games_locks: dict[tuple, asyncio.Lock] = {}
-    # Lichess는 게임 다운로드를 동시에 1개만 허용하도록 권고 (rate limit 준수)
-    _download_semaphore: asyncio.Semaphore = asyncio.Semaphore(1)
+    _history = GameHistoryCache()
+    _requests = ProviderRequests("Lichess", LichessRateLimitedError)
 
     def _user_agent(self) -> str:
         if settings.LICHESS_USER_AGENT.strip():
@@ -181,71 +148,33 @@ class LichessService:
             headers["Authorization"] = f"Bearer {settings.LICHESS_API_TOKEN}"
         return headers
 
-    async def _get_with_429_retry(
-        self,
-        client: httpx.AsyncClient,
-        url: str,
-        *,
-        headers: dict,
-        params: Optional[dict] = None,
-        timeout: float = 90.0,
-    ) -> httpx.Response:
-        max_attempts = max(1, int(settings.LICHESS_MAX_RETRIES))
-        for attempt in range(max_attempts):
-            resp = await client.get(url, headers=headers, params=params, timeout=timeout)
-            if resp.status_code != 429:
-                resp.raise_for_status()
-                return resp
-            if attempt >= max_attempts - 1:
-                logger.error("Lichess 429 after %s attempts: %s", max_attempts, url)
-                raise LichessRateLimitedError(
-                    "Lichess API rate limit exceeded. Please wait a minute and try again, "
-                    "or add LICHESS_API_TOKEN for higher limits."
-                )
-            wait = min(2.0 * (2**attempt), 60.0)
-            ra = resp.headers.get("Retry-After")
-            if ra is not None:
-                try:
-                    wait = min(float(ra), 120.0)
-                except ValueError:
-                    if str(ra).isdigit():
-                        wait = min(int(ra), 120)
-            logger.warning(
-                "Lichess 429 Too Many Requests (attempt %s/%s), retry in %.1fs",
-                attempt + 1,
-                max_attempts,
-                wait,
-            )
-            await asyncio.sleep(wait)
-
     async def get_player_profile(self, username: str) -> PlayerProfile:
         """플레이어 기본 프로필 조회"""
         uid = _quote_user_path(username)
-        async with httpx.AsyncClient() as client:
-            resp = await self._get_with_429_retry(
+        async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
+            resp = await self._requests.get(
                 client,
                 f"{self.BASE_URL}/user/{uid}",
                 headers=self._get_headers(accept="application/json"),
             )
 
-        data = resp.json()
-        perfs = data.get("perfs", {})
-        profile = data.get("profile") if isinstance(data.get("profile"), dict) else {}
-        avatar_url: Optional[str] = None
-        if isinstance(profile.get("image"), str) and profile["image"].startswith("http"):
-            avatar_url = profile["image"]
-        canonical = data.get("username") or data.get("id") or _api_username(username)
+        data = provider_object(resp.content)
+        canonical = data.get("username") or data.get("id")
+        if not isinstance(canonical, str) or not canonical.strip():
+            raise httpx.DecodingError("Invalid Lichess profile")
+        profile = provider_field(data, "profile", dict)
+        image = provider_field(profile, "image", str)
+        country = provider_field(profile, "flag", str) or provider_field(profile, "country", str)
+        perfs = provider_field(data, "perfs", dict)
 
-        def _perf_games(key: str) -> Optional[int]:
-            try:
-                return perfs[key].get("games", None)
-            except (KeyError, TypeError):
-                return None
+        def pool(key: str) -> tuple[int | None, int | None]:
+            perf = provider_field(perfs, key, dict)
+            return provider_count(perf, "games"), provider_field(perf, "rating", int)
 
-        games_bullet    = _perf_games("bullet")
-        games_blitz     = _perf_games("blitz")
-        games_rapid     = _perf_games("rapid")
-        games_classical = _perf_games("classical")
+        games_bullet, rating_bullet = pool("bullet")
+        games_blitz, rating_blitz = pool("blitz")
+        games_rapid, rating_rapid = pool("rapid")
+        games_classical, rating_classical = pool("classical")
         tc_counts = {
             "bullet": games_bullet or 0,
             "blitz": games_blitz or 0,
@@ -255,14 +184,14 @@ class LichessService:
         preferred = max(tc_counts, key=lambda k: tc_counts[k]) if any(tc_counts.values()) else None
 
         return PlayerProfile(
-            username=str(canonical),
+            username=canonical.strip(),
             platform=Platform.lichess,
-            rating_rapid=perfs.get("rapid", {}).get("rating"),
-            rating_blitz=perfs.get("blitz", {}).get("rating"),
-            rating_bullet=perfs.get("bullet", {}).get("rating"),
-            rating_classical=perfs.get("classical", {}).get("rating"),
-            country=profile.get("country") or data.get("country"),
-            avatar_url=avatar_url,
+            rating_rapid=rating_rapid,
+            rating_blitz=rating_blitz,
+            rating_bullet=rating_bullet,
+            rating_classical=rating_classical,
+            country=country or provider_field(data, "country", str),
+            avatar_url=image if image and image.startswith(("http://", "https://")) else None,
             joined=str(data.get("createdAt", "")),
             games_bullet=games_bullet,
             games_blitz=games_blitz,
@@ -279,139 +208,140 @@ class LichessService:
         since_ms: Optional[int] = None,  # Unix milliseconds
         until_ms: Optional[int] = None,  # Unix milliseconds
         *,
-        clocks: bool = False,
+        clocks: bool = True,
         evals: bool = False,
+        refresh: bool = False,
     ) -> List[GameSummary]:
         """게임 목록 조회 (ndjson 스트림). since_ms/until_ms 로 기간 필터링 가능.
 
         clocks=True: PGN에 %clk 어노테이션 포함 (시간 압박 분석용).
         evals=True: Lichess Stockfish 평가 포함 (기본 False — 자체 Stockfish 사용).
         """
-        fetch_max = min(max(max_games, 50), 5000)
-        cache_key = (username.lower(), fetch_max, perf_type, since_ms, until_ms, clocks, evals)
+        fetch_max = min(max(max_games, 1), 5000)
+        uname = _api_username(username)
+        cache_key = (uname, perf_type, since_ms, until_ms, clocks, evals)
 
-        # 1차 캐시 확인 (락 없이 빠른 경로)
-        now = time.monotonic()
-        cached = self._recent_games_cache.get(cache_key)
-        if cached and (now - cached[0]) <= self._RECENT_GAMES_TTL_SEC:
-            logger.debug("Lichess games cache hit for %s", username)
-            return list(cached[1])
-
-        # 동일 cache_key 동시 요청은 하나만 Lichess에 도달하도록 락 획득
-        lock = self._recent_games_locks.setdefault(cache_key, asyncio.Lock())
-        async with lock:
-            # 락 획득 후 재확인 (이중 잠금 패턴)
-            now = time.monotonic()
-            cached = self._recent_games_cache.get(cache_key)
-            if cached and (now - cached[0]) <= self._RECENT_GAMES_TTL_SEC:
-                logger.debug("Lichess games cache hit (post-lock) for %s", username)
-                return list(cached[1])
-
-            params: dict = {
+        async def load() -> tuple[list[GameSummary], bool]:
+            params = {
                 "max": fetch_max,
                 "opening": "true",
+                "accuracy": "true",
+                "moves": "true",
+                "pgnInJson": "true",
+                "lastFen": "true",
                 "clocks": "true" if clocks else "false",
                 "evals": "true" if evals else "false",
             }
             if perf_type:
-                params["perfType"] = perf_type
-            if since_ms:
+                params["perfType"] = "bullet,blitz,rapid,classical" if perf_type == "all" else perf_type
+            if since_ms is not None:
                 params["since"] = since_ms
-            if until_ms:
+            if until_ms is not None:
                 params["until"] = until_ms
 
-            uid = _quote_user_path(username)
-            async with self._download_semaphore:
-                async with httpx.AsyncClient() as client:
-                    resp = await self._get_with_429_retry(
-                        client,
-                        f"{self.BASE_URL}/games/user/{uid}",
-                        headers=self._get_headers(),
-                        params=params,
-                        timeout=90.0,
-                    )
+            games: list[GameSummary] = []
+            url = f"{self.BASE_URL}/games/user/{_quote_user_path(uname)}"
+            standard = perf_type in {"all", "blitz", "bullet", "rapid", "classical"}
+            # `max` counts exported rows, not completed games. Continue only when a
+            # full export was filtered, within the same 5,000-row provider budget.
+            remaining = 5000
+            seen: set[str] = set()
+            minimum = 8
+            async with httpx.AsyncClient(timeout=90, trust_env=False) as client:
+                while True:
+                    resp = await self._requests.get(client, url, headers=self._get_headers(), params=params)
+                    received = 0
+                    last = None
+                    tied = 0
+                    # HTTPX's text iterator silently substitutes malformed bytes.
+                    for line in BytesIO(resp.content):
+                        if line.isspace():
+                            continue
+                        received += 1
+                        raw = provider_object(line)
+                        timestamp = raw.get("createdAt")
+                        tied = tied + 1 if timestamp == last else 1
+                        last = timestamp
+                        if provider_field(raw, "status", str) in {"aborted", "created", "started", "noStart"}:
+                            continue
+                        if standard and raw.get("variant", "standard") != "standard":
+                            continue
+                        game_id = provider_field(raw, "id", str)
+                        if not game_id or not isinstance(raw.get("players"), dict):
+                            raise httpx.DecodingError("Invalid Lichess export")
+                        if game_id in seen:
+                            continue
+                        game = self._parse_game(raw, uname, perf_type)
+                        if game is None:
+                            continue
+                        seen.add(game_id)
+                        games.append(game)
+                        if len(games) == fetch_max:
+                            return games, False
+                    if received < params["max"]:
+                        return games, True
+                    remaining -= received
+                    if remaining <= tied or not isinstance(last, int) or last > params.get("until", last):
+                        return games, False
+                    # The next inclusive window may reorder games at the boundary.
+                    params["until"] = last
+                    params["max"] = min(remaining, max(minimum, fetch_max - len(games) + tied))
+                    minimum *= 2
 
-            games: List[GameSummary] = []
-            uname = _api_username(username)
-            for line in resp.text.strip().split("\n"):
-                if not line:
-                    continue
-                try:
-                    raw = json.loads(line)
-                    parsed = self._parse_game(raw, uname, perf_type)
-                    if parsed.game_id:
-                        games.append(parsed)
-                except Exception:
-                    continue
+        return await self._history.get(cache_key, fetch_max, load, refresh=refresh)
 
-            self._recent_games_cache[cache_key] = (time.monotonic(), list(games))
-            return games
-
-    def _parse_game(self, raw: dict, username_lower: str, perf_type: Optional[str] = None) -> GameSummary:
+    def _parse_game(self, raw: dict, username_lower: str, perf_type: Optional[str] = None) -> GameSummary | None:
         players = raw.get("players", {})
         white = players.get("white") if isinstance(players.get("white"), dict) else {}
         black = players.get("black") if isinstance(players.get("black"), dict) else {}
 
-        w_id = _side_user_id(white)
-        b_id = _side_user_id(black)
-        w_disp = _side_display_name(white)
-        b_disp = _side_display_name(black)
+        w_id, w_disp = _side_identity(white)
+        b_id, b_disp = _side_identity(black)
 
-        def _matches(uid: str, disp: str) -> bool:
-            d = disp.strip().lower() if disp else ""
-            return (bool(uid) and uid == username_lower) or (bool(d) and d == username_lower)
-
-        user_is_white = _matches(w_id, w_disp)
-        user_is_black = _matches(b_id, b_disp)
-        if user_is_white and user_is_black:
-            user_is_black = False
-
-        winner = raw.get("winner")  # "white" | "black" | None (draw / abort)
+        user_is_white = w_id == username_lower
+        if not username_lower or user_is_white == (b_id == username_lower):
+            return None
+        winner = provider_field(raw, "winner", str)
         if winner is None:
             result = GameResult.draw
-        elif user_is_white and not user_is_black:
-            result = GameResult.win if winner == "white" else GameResult.loss
-        elif user_is_black and not user_is_white:
-            result = GameResult.win if winner == "black" else GameResult.loss
+        elif winner in ("white", "black"):
+            result = GameResult.win if (winner == "white") == user_is_white else GameResult.loss
         else:
-            # /games/user/{user} 스트림이지만 파싱 예외 시 무승부로 처리
-            logger.warning(
-                "Lichess game %s: could not map user %s to white/black; defaulting to draw",
-                raw.get("id"),
-                username_lower,
-            )
-            result = GameResult.draw
+            raise httpx.DecodingError("Invalid Lichess result")
 
-        opening = raw.get("opening", {}) if isinstance(raw.get("opening"), dict) else {}
-        # perf_type 파라미터로 받았다면 사용 (이미 필터된 데이터)
-        # 아니면 응답의 speed 필드 사용
-        speed = perf_type or raw.get("speed", "") or ""
+        opening = provider_field(raw, "opening", dict)
+        speed = provider_field(raw, "speed", str) or perf_type or ""
+        player = white if user_is_white else black
 
-        eco_code: Optional[str] = opening.get("eco")
+        eco_code = provider_field(opening, "eco", str)
         # Lichess가 제공하는 이름이 우선 (이미 동일 DB 사용)
         # 누락 시 opening_db로 fallback
-        opening_name: Optional[str] = opening.get("name")
+        opening_name = provider_field(opening, "name", str)
         if not opening_name and eco_code:
             opening_name = opening_db.get_name_by_eco(eco_code)
 
-        pgn_out: Optional[str] = _build_pgn(raw, w_disp, b_disp)
-        ma = raw.get("analysis")
-        move_analysis = ma if isinstance(ma, list) else None
+        played_at = _lichess_ts_to_iso(raw.get("createdAt"))
+        pgn_out = provider_field(raw, "pgn", str) or _build_pgn(raw, w_disp, b_disp, played_at)
+        move_analysis = provider_field(raw, "analysis", list)
 
         return GameSummary(
-            game_id=str(raw.get("id", "") or ""),
+            game_id=raw["id"],
             platform=Platform.lichess,
             white=w_disp,
             black=b_disp,
             result=result,
-            time_class=str(speed),
+            time_class=speed,
             opening_eco=eco_code,
             opening_name=opening_name,
             pgn=pgn_out,
-            played_at=_lichess_ts_to_iso(raw.get("createdAt")),
+            played_at=played_at,
             url=f"https://lichess.org/{raw.get('id', '')}",
-            rating_white=white.get("rating"),
-            rating_black=black.get("rating"),
-            cp_evals=_parse_cp_evals(pgn_out or ""),
+            rating_white=provider_field(white, "rating", int),
+            rating_black=provider_field(black, "rating", int),
+            rated=provider_field(raw, "rated", bool),
+            final_fen=provider_field(raw, "lastFen", str),
+            rating_change=provider_field(player, "ratingDiff", int),
+            accuracy=provider_accuracy(provider_field(player, "analysis", dict), "accuracy"),
+            cp_evals=parse_cp_evals(pgn_out),
             move_analysis=move_analysis,
         )

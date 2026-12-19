@@ -16,17 +16,17 @@ ENV PYTHONPATH=/app \
     STOCKFISH_PATH=/usr/games/stockfish
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libmagic1 libstdc++6 \
+    && apt-get install -y --no-install-recommends libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=stockfish-builder /usr/games/ /usr/games/
 
 COPY requirements.txt .
-# chessimg2pos pulls torchvision from PyPI; mismatched torch/torchvision causes
-# "RuntimeError: operator torchvision::nms does not exist". Install matching CPU wheels twice:
-# before deps (so pip resolves torch first) and after (overwrite any PyPI torchvision).
-RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
-    && pip install --no-cache-dir -r requirements.txt \
-    && pip install --no-cache-dir --upgrade torch torchvision --index-url https://download.pytorch.org/whl/cpu
+RUN python -m pip install --no-cache-dir --upgrade pip==26.3.1 setuptools==84.2.1 \
+    && pip install --no-cache-dir -r requirements.txt
+
+# The pinned loader verifies the release checksum before extraction.
+ENV CHESSIMG2POS_V2_WEIGHTS=/opt/chessimg2pos
+RUN python -c "import os, shutil; from chessimg2pos.v2.weights import download_v2_onnx; shutil.move(download_v2_onnx(), os.environ['CHESSIMG2POS_V2_WEIGHTS'])"
 
 COPY . .
 

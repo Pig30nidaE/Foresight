@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.dialects.postgresql import JSONB, insert
 
 from app.db.base import Base
+from app.models.schemas import StoredText
 from fastapi import HTTPException
 from .registry import registry
 
@@ -60,8 +61,8 @@ DEFAULT_RULES = {
     ],
 }
 
-ShortText = Annotated[str, Field(min_length=1, max_length=200)]
-Paragraph = Annotated[str, Field(min_length=1, max_length=5000)]
+ShortText = Annotated[StoredText, Field(min_length=1, max_length=200)]
+Paragraph = Annotated[StoredText, Field(min_length=1, max_length=5000)]
 
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -70,7 +71,7 @@ class Input(BaseModel):
 class ProfileInput(Input):
     display_name: ShortText
     company: ShortText
-    description: str = Field(max_length=5000)
+    description: StoredText = Field(max_length=5000)
     traits: list[ShortText] = Field(max_length=30)
     released: date | None
 
@@ -90,7 +91,7 @@ class RuleSection(Input):
 
 class RulesInput(Input):
     title: ShortText
-    description: str = Field(max_length=5000)
+    description: StoredText = Field(max_length=5000)
     sections: list[RuleSection] = Field(min_length=4, max_length=4)
 
     @field_validator("sections")
@@ -102,11 +103,11 @@ class RulesInput(Input):
 
 
 class ScheduleInput(Input):
-    white: str = Field(min_length=1, max_length=100)
-    black: str = Field(min_length=1, max_length=100)
+    white: StoredText = Field(min_length=1, max_length=100)
+    black: StoredText = Field(min_length=1, max_length=100)
     scheduled_at: datetime
     status: Literal["draft", "published", "cancelled"]
-    note: str = Field(max_length=5000)
+    note: StoredText = Field(max_length=5000)
 
     @field_validator("scheduled_at", mode="before")
     @classmethod
@@ -120,7 +121,10 @@ class ScheduleInput(Input):
     def utc_time(cls, value):
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("시간대가 필요합니다.")
-        return value.astimezone(timezone.utc)
+        try:
+            return value.astimezone(timezone.utc)
+        except OverflowError as exc:
+            raise ValueError("UTC 기준으로 유효한 일시를 선택하세요.") from exc
 
 
 async def get_profiles(conn):

@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { isAxiosError } from "axios";
-import { createStudy, getStudy } from "@/features/arena/data/api";
-import { useArenaConfig } from "@/features/arena/data/queries";
-import type { Benchmark, PromptVariant, StudyMode as Mode, Study, Metrics } from "@/features/arena/data/types";
+import { createStudy } from "@/features/arena/data/api";
+import { useArenaConfig, useArenaStudy } from "@/features/arena/data/queries";
+import type { Benchmark, PromptVariant, StudyMode as Mode, Metrics } from "@/features/arena/data/types";
 import { analysisNotice, timeControlLabel, modelReason, promptOptions as variants } from "@/features/arena/data/format";
 import DrawnOpening from "../DrawnOpening";
 import styles from "../arena.module.css";
@@ -17,6 +18,10 @@ const percent = (value: number | null) => value == null ? "자료 없음" : `${n
 const dollars = (value: number | null) => value == null ? "자료 없음" : `$${number(value, 6)}`;
 
 export default function ComparePage() {
+  return <Suspense><Comparison /></Suspense>;
+}
+
+function Comparison() {
   const href = useArenaHref();
   const configQuery = useArenaConfig({ poll: true });
   const config = configQuery.data;
@@ -36,41 +41,14 @@ export default function ComparePage() {
   const [pairedVariant, setPairedVariant] = useState<PromptVariant>();
   const [promptVariants, setPromptVariants] = useState<PromptVariant[]>(["baseline"]);
   const notice = analysisNotice(enabledModels, white, black, mode === "position" ? promptVariants.includes("visual") : (pairedVariant ?? config?.settings.prompt_variant) === "visual");
-  const [id, setId] = useState("");
-  const [study, setStudy] = useState<Study | null>(null);
+  const id = useSearchParams().get("study") ?? "";
+  const { data: study, isError } = useArenaStudy(id);
   const [error, setError] = useState("");
   const [starting, setStarting] = useState(false);
-  const generation = useRef(0);
-
-  useEffect(() => {
-    const initialStudy = new URLSearchParams(window.location.search).get("study") || "";
-    if (initialStudy) queueMicrotask(() => setId(initialStudy));
-  }, []);
-
-  useEffect(() => {
-    if (!id) return;
-    const current = ++generation.current;
-    let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const refresh = async () => {
-      try {
-        const { data } = await getStudy(id);
-        if (!active || generation.current !== current) return;
-        setStudy(data);
-        setError("");
-        if (data.matches.some((m) => !["completed", "interrupted", "limit"].includes(m.status))) {
-          timer = setTimeout(refresh, 3000);
-        }
-      } catch {
-        if (active && generation.current === current) setError("비교 결과를 불러오지 못했습니다. 주소를 확인해 주세요.");
-      }
-    };
-    void refresh();
-    return () => { active = false; clearTimeout(timer); };
-  }, [id]);
 
   async function start(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const form = event.currentTarget;
     if (!config || configQuery.isError || !config.start_allowed || starting || white === black ||
         !enabledModels.some(model => model.id === white) || !enabledModels.some(model => model.id === black) ||
         (mode === "position" && !promptVariants.length)) return;
@@ -86,7 +64,7 @@ export default function ComparePage() {
       const { data } = await createStudy({ white, black, mode, benchmark, ...source,
         max_calls: mode === "position" ? positionCalls : calls,
         prompt_variants: mode === "position" ? promptVariants : [pairedVariant ?? config.settings.prompt_variant] });
-      generation.current++; setStudy(null); setId(data.id);
+      if (!form.isConnected) return;
       const url = new URL(window.location.href); url.searchParams.set("study", data.id);
       window.history.replaceState(null, "", url);
     } catch (err) {
@@ -146,7 +124,8 @@ export default function ComparePage() {
       {config && enabledModels.length === 1 && <p className={styles.muted}>비교하려면 서로 다른 모델 두 개를 사용할 수 있어야 합니다.</p>}
     </form>
     {error && <p role="alert" className="text-sm text-chess-loss">{error}</p>}
-    {id && !study && !error && <p>결과를 불러오는 중입니다.</p>}
+    {isError && <p role="alert" className="text-sm text-chess-loss">비교 결과를 불러오지 못했습니다. 주소를 확인해 주세요.</p>}
+    {id && !study && !isError && <p>결과를 불러오는 중입니다.</p>}
     {!id && !study && <section className={styles.compareEmpty}><p className={styles.kicker}>RESULTS / 비교 결과</p><h2>아직 비교 결과가 없습니다</h2><p>비교 방식을 설정하고 시작하면 대국 결과와 모델별 지표를 여기에서 볼 수 있습니다.</p></section>}
     {study && <section className={`${styles.compareResults} space-y-5`} aria-live="polite">
       <div><h2 className="text-2xl font-bold">{study.mode === "paired" ? "색을 바꾼 대국 결과" : "같은 위치 한 수 결과"}</h2><p className="mt-1 text-sm text-chess-muted">비교 ID: {study.id} · {study.matches[0]?.settings?.benchmark === "strength" ? "무시계 실력 평가 · 시계 없음" : study.matches[0]?.settings?.time_control ? `시간제 · ${timeControlLabel(study.matches[0].settings.time_control)}` : "평가 방식 정보 없음"}</p></div>

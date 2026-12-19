@@ -25,14 +25,16 @@ export function adminPasswordMatches(password: string, token: string) {
   return timingSafeEqual(digest(password), digest(token));
 }
 
-export async function verifyAdminSession(value: string | undefined): Promise<boolean> {
+export async function adminSessionExpiry(value: string | undefined): Promise<number | null> {
   const token = adminToken();
-  if (!token || !value) return false;
+  if (!token || !value) return null;
   try {
-    await jwtVerify(value, encoder.encode(token), { algorithms: ["HS256"], issuer: ISSUER, audience: SUBJECT, subject: SUBJECT, requiredClaims: ["exp"] });
-    return true;
+    const { payload } = await jwtVerify(value, encoder.encode(token), {
+      algorithms: ["HS256"], issuer: ISSUER, audience: SUBJECT, subject: SUBJECT, requiredClaims: ["exp"],
+    });
+    return payload.exp ? payload.exp * 1000 : null;
   } catch {
-    return false;
+    return null;
   }
 }
 

@@ -1,0 +1,56 @@
+.container { container-type: inline-size; width: 100%; }
+.banner {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1152 / 236;
+  background-color: #254235;
+  font-weight: 700;
+  border-radius: 1.56cqw;
+  color: #fdf9f1;
+  isolation: isolate;
+  overflow: hidden;
+}
+.frame, .banner { background-repeat: no-repeat; background-size: 100% 100%; }
+.frame { position: absolute; inset: 0; pointer-events: none; }
+.photo { display: inline-block; position: relative; aspect-ratio: 1; flex-shrink: 0; max-width: 100%; overflow: hidden; background-color: #f1ede6; border-radius: 50%; border: 1px solid var(--color-chess-border); vertical-align: middle; }
+.photo img { position: absolute; inset: 0; width: 100% !important; height: 100% !important; background: transparent; border: 0; }
+.photo[data-avatar] img { padding: 12%; object-fit: contain; }
+.photo[data-avatar="/chess/knight.png"] img { image-rendering: pixelated !important; }
+.photo[data-avatar="/chess/pieces/wN.svg"] { background: #f6da99; }
+.photo[data-avatar="/chess/pieces/bQ.svg"] { background: #d5e4de; }
+.photo[data-avatar="/chess/pieces/wR.svg"] { background: #b7ced7; }
+.portrait { position: absolute; left: 6.51%; top: 21.61%; width: 11.63%; }
+.portrait .photo { border: 0; background-color: #fdf9f1; display: block; }
+.identity { position: absolute; left: 22.4%; top: 15.68%; width: 34%; }
+.title { display: flex; align-items: center; gap: 1.04cqw; font-size: 1.82cqw; line-height: 2.78cqw; color: #ffdf96; }
+.title::before { content: ""; width: 1.74cqw; height: 2.08cqw; background: url(/chess/profile/star.png) center/contain no-repeat; }
+.name { margin-top: .09cqw; font: 700 4.51cqw/6.08cqw var(--font-display); text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.badges { margin: 1.56cqw 0 0 .17cqw; display: flex; gap: 1.3cqw; }
+.badges img { width: 4.34cqw; height: auto; }
+.score { position: absolute; left: 74.05%; top: 19.92%; width: 22.22%; height: 62.29%; display: flex; flex-direction: column; justify-content: center; align-items: center; }
+.signature { display: flex; align-items: center; gap: .25cqw; color: #ffdf96; font: 700 2.69cqw/4cqw var(--font-signature); white-space: nowrap; }
+.signature img { width: 3.47cqw; height: 4.69cqw; object-fit: contain; }
+.count { display: flex; align-items: baseline; gap: .69cqw; font: 700 6.42cqw/6.94cqw var(--font-display); }
+.count span { font-size: 1.74cqw; line-height: 1; }
+@container (max-width: 620px) {
+  .container[data-compact=false] .banner { aspect-ratio: 3 / 1; border-radius: 2.5cqw; background-size: auto 100%; background-position: 42% center; text-shadow: 0 1px 5px #081c20; }
+  .container[data-compact=false] .frame { background-size: auto 100%; }
+  .container[data-compact=false] .frame::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: inherit;
+    background-position: right center;
+    clip-path: inset(0 0 0 85%);
+  }
+  .container[data-compact=false] .portrait { width: 18.93%; left: 10.59%; }
+  .container[data-compact=false] .identity { left: 36%; width: 59%; top: 14%; }
+  .container[data-compact=false] .title { font-size: 3cqw; line-height: 5cqw; }
+  .container[data-compact=false] .name { font-size: 5.8cqw; line-height: 8cqw; }
+  .container[data-compact=false] .badges { gap: .8cqw; }
+  .container[data-compact=false] .badges img { width: 6cqw; }
+  .container[data-compact=false] .score { left: auto; right: 4%; width: 26%; top: 54%; height: 33%; }
+  .container[data-compact=false] .signature { font-size: 3cqw; }
+  .container[data-compact=false] .count { font-size: 5.5cqw; line-height: 6.4cqw; }
+  .container[data-compact=false] .count span { font-size: 2.8cqw; }
+}

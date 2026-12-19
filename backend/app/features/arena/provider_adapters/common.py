@@ -124,6 +124,8 @@ async def events(response):
                     yield parse_sse_event(raw)
         elif line.startswith("data:"):
             lines.append(line[5:].lstrip(" "))
+    if lines:
+        raise ProviderInterrupted("provider_stream_interrupted")
 
 
 def check_status(response):

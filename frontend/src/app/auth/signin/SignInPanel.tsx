@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { signIn } from "next-auth/react";
-import { ArrowLeft, LoaderCircle, Moon, Sun } from "lucide-react";
+import { LoaderCircle, Sun } from "lucide-react";
 import { useSettings } from "@/shared/components/settings/SettingsContext";
+import { AuthBrand } from "@/shared/components/signup/AuthPanel";
 import { TermsModal } from "@/shared/components/signup/TermsModal";
 import { useTranslation, type I18nKey } from "@/shared/lib/i18n";
 import styles from "./signin.module.css";
@@ -29,16 +30,16 @@ const errors: Record<string, I18nKey> = {
   EmailCreateAccount: "auth.error.emailCreateAccount",
 };
 
-export default function SignInPanel({ enabledProviders, callbackUrl, error }: {
+export default function SignInPanel({ enabledProviders, callbackUrl, error, children }: {
   enabledProviders: string[];
   callbackUrl: string;
   error?: string;
+  children: ReactNode;
 }) {
   const { t, language } = useTranslation();
-  const { theme, setTheme, setLanguage } = useSettings();
+  const { theme, applySettings } = useSettings();
   const [pending, setPending] = useState<ProviderId | null>(null);
   const [failed, setFailed] = useState(false);
-  const [termsOpen, setTermsOpen] = useState(false);
   const dark = theme === "dark";
   const message = failed ? "auth.error.OAuthSignin" : error && (
     Object.hasOwn(errors, error) ? errors[error] : "auth.error.default"
@@ -69,23 +70,24 @@ export default function SignInPanel({ enabledProviders, callbackUrl, error }: {
   return (
     <main className={styles.page} id="main-content" lang={language}>
       <header className={styles.toolbar}>
-        <Link href="/"><ArrowLeft size={17} aria-hidden />{t("auth.error.backHome")}</Link>
+        <Link href="/">
+          <Image src="/chess/auth/arrow-left.svg" width={17} height={17} alt="" unoptimized />
+          {t("auth.error.backHome")}
+        </Link>
         <div className={styles.settings}>
-          <button type="button" onClick={() => setLanguage(language === "ko" ? "en" : "ko")}>
+          <button type="button" onClick={() => applySettings({ language: language === "ko" ? "en" : "ko" })}>
             {language === "ko" ? "English" : "한국어"}
           </button>
-          <button type="button" onClick={() => setTheme(dark ? "light" : "dark")}
+          <button type="button" onClick={() => applySettings({ theme: dark ? "light" : "dark" })}
             aria-label={t(dark ? "settings.theme.light" : "settings.theme.dark")}>
-            {dark ? <Sun size={19} /> : <Moon size={18} />}
+            {dark ? <Sun size={18} aria-hidden /> : <Image src="/chess/auth/moon.svg" width={18} height={18} alt="" unoptimized />}
           </button>
         </div>
       </header>
 
+      {children}
       <section className={styles.panel} aria-labelledby="signin-title">
-        <div className={styles.brand}>
-          <Image src="/images/foresight-knight.webp" alt="" width={84} height={112} unoptimized loading="eager" />
-          <Image src="/images/foresight-wordmark.webp" alt="Foresight Chess" width={212} height={57} unoptimized loading="eager" />
-        </div>
+        <AuthBrand />
         <h1 id="signin-title">{t("signin.title")}</h1>
         {message && !pending && <p role="alert" className={styles.error}>{t(message)}</p>}
         <div className={styles.providers} aria-busy={pending !== null}>
@@ -96,7 +98,7 @@ export default function SignInPanel({ enabledProviders, callbackUrl, error }: {
             return (
               <button key={id} type="button" disabled={!enabled || pending !== null}
                 className={styles.provider} data-provider={id} aria-busy={active} onClick={() => connect(id)}>
-                <Image src={`/images/${id}.svg`} alt="" width={22} height={22} unoptimized />
+                <Image src={`/chess/auth/${id}.svg`} alt="" width={22} height={22} unoptimized />
                 <span>{t(label).replace("{provider}", name)}</span>
                 {active && <LoaderCircle size={18} className="motion-safe:animate-spin" aria-hidden />}
               </button>
@@ -104,11 +106,8 @@ export default function SignInPanel({ enabledProviders, callbackUrl, error }: {
           })}
         </div>
         <p className={styles.note}>{t(enabledProviders.length ? "signin.signUpPrompt" : "signin.error.noProviders")}</p>
-        <button className={styles.terms} type="button" onClick={() => setTermsOpen(true)} aria-haspopup="dialog">
-          {t("signin.terms")}
-        </button>
+        <TermsModal className={styles.terms}>{t("signin.terms")}</TermsModal>
       </section>
-      <TermsModal open={termsOpen} onClose={() => setTermsOpen(false)} />
     </main>
   );
 }

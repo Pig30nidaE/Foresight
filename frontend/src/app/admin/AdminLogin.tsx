@@ -1,12 +1,10 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
 import { arenaAdmin, errorMessage } from "@/features/arena/admin/client";
 import styles from "./admin.module.css";
 
 export default function AdminLogin({ configured }: { configured: boolean }) {
-  const router = useRouter();
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
@@ -18,7 +16,7 @@ export default function AdminLogin({ configured }: { configured: boolean }) {
     try {
       await arenaAdmin.login(password);
       setPassword("");
-      router.refresh();
+      window.location.reload();
     } catch (error) {
       setError(errorMessage(error));
     } finally { setPending(false); }

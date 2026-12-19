@@ -1,12 +1,11 @@
 "use client";
 
 import { useState, useMemo, useCallback } from "react";
-import { createPortal } from "react-dom";
+import OpeningDialog from "../modals/OpeningDialog";
 import type { OpeningTreeNode } from "@/features/dashboard/types";
 import OpeningGameListModal from "@/features/dashboard/components/modals/OpeningGameListModal";
 import { useTranslation } from "@/shared/lib/i18n";
-import { useBodyScrollLock } from "@/shared/lib/useBodyScrollLock";
-import { PixelCaretRightGlyph, PixelXGlyph } from "@/shared/components/ui/PixelGlyphs";
+import { ChevronRight, X } from "lucide-react";
 
 interface Props {
   data: OpeningTreeNode[];
@@ -31,6 +30,20 @@ function flatten(nodes: OpeningTreeNode[], expanded: Set<string>): RowMeta[] {
 
 const winColor = (r: number) => (r >= 50 ? "text-chess-win" : "text-chess-loss");
 
+function Score({ node }: { node: OpeningTreeNode }) {
+  const { language } = useTranslation();
+  const ko = language === "ko";
+  return (
+    <span className="hidden sm:flex gap-1">
+      <span className="text-chess-win">{node.wins}{ko ? "승" : " W"}</span>
+      <span className="text-chess-muted">/</span>
+      <span className="text-chess-muted">{node.draws}{ko ? "무" : " D"}</span>
+      <span className="text-chess-muted">/</span>
+      <span className="text-chess-loss">{node.losses}{ko ? "패" : " L"}</span>
+    </span>
+  );
+}
+
 /** 파이 조각·우측 목록 색 띠 동일 순서 (data 인덱스와 일치) */
 const OPENING_PIE_SEGMENT_COLORS = [
   "#94a3b8", "#a3b4c5", "#b0c0d0", "#8b9aae", "#7d8fa3",
@@ -39,19 +52,9 @@ const OPENING_PIE_SEGMENT_COLORS = [
 ];
 
 // 원형 그래프 (Pie Chart)
-function OpeningPieChart({
-  data,
-  showLegend = true,
-  chartSize = "md",
-}: {
-  data: OpeningTreeNode[];
-  showLegend?: boolean;
-  chartSize?: "md" | "lg";
-}) {
+function OpeningPieChart({ data, totalGames }: { data: OpeningTreeNode[]; totalGames: number }) {
   const { t } = useTranslation();
-  const totalGames = data.reduce((sum, node) => sum + node.games, 0);
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
-  /** 화면 좌표 — 부모 overflow 클리핑을 피하기 위해 툴팁은 document body로 포털 */
   const [tooltipPointer, setTooltipPointer] = useState<{ x: number; y: number } | null>(null);
 
   const clearHover = useCallback(() => {
@@ -67,7 +70,8 @@ function OpeningPieChart({
     const r = 85;
     const popDist = 6;
 
-    return data.map((node, index) => {
+    const slices = [];
+    for (const [index, node] of data.entries()) {
       const percentage = (node.games / totalGames) * 100;
       const angle = (node.games / totalGames) * 360;
       const startAngle = currentAngle;
@@ -92,25 +96,17 @@ function OpeningPieChart({
         ? `M ${cx0} ${cy0 - r} A ${r} ${r} 0 1 1 ${cx0} ${cy0 + r} A ${r} ${r} 0 1 1 ${cx0} ${cy0 - r}`
         : `M ${cx0} ${cy0} L ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2} Z`;
 
-      return {
+      slices.push({
         node,
         percentage,
-        angle,
-        startAngle,
         color: OPENING_PIE_SEGMENT_COLORS[index % OPENING_PIE_SEGMENT_COLORS.length],
         path,
-        midAngle,
         popOutX,
         popOutY,
-      };
-    });
+      });
+    }
+    return slices;
   }, [data, totalGames]);
-
-  const maxLegendItems = 12;
-  const legendSegments = segments.slice(0, maxLegendItems);
-
-  const svgClass =
-    chartSize === "lg" ? "w-[min(22rem,100%)] h-[min(22rem,100%)] max-w-full" : "w-56 h-56";
 
   const tooltipContent =
     hoveredIndex !== null && segments[hoveredIndex] ? (
@@ -153,41 +149,22 @@ function OpeningPieChart({
 
   const tooltipApproxW = 288;
   const tooltipApproxH = 140;
-  const tooltipPortal =
-    typeof document !== "undefined" &&
-    tooltipContent &&
-    tooltipPointer &&
-    createPortal(
-      <div
-        className="fixed z-[100001] w-max max-w-[min(18rem,calc(100vw-1.5rem))]"
-        style={{
-          left: Math.max(
-            8,
-            Math.min(
-              tooltipPointer.x + 14,
-              (typeof window !== "undefined" ? window.innerWidth : 9999) - tooltipApproxW - 8
-            )
-          ),
-          top: Math.max(
-            8,
-            Math.min(
-              tooltipPointer.y + 14,
-              (typeof window !== "undefined" ? window.innerHeight : 9999) - tooltipApproxH - 8
-            )
-          ),
-        }}
-      >
-        {tooltipContent}
-      </div>,
-      document.body
-    );
+  const tooltip = tooltipContent && tooltipPointer && (
+    <div className="pointer-events-none fixed z-10 w-max max-w-[min(18rem,calc(100vw-1.5rem))]"
+      style={{
+        left: Math.max(8, Math.min(tooltipPointer.x + 14, window.innerWidth - tooltipApproxW - 8)),
+        top: Math.max(8, Math.min(tooltipPointer.y + 14, window.innerHeight - tooltipApproxH - 8)),
+      }}>
+      {tooltipContent}
+    </div>
+  );
 
   return (
     <div className="flex flex-col items-center">
       <div className="relative shrink-0 overflow-visible">
         <svg
           viewBox="0 0 240 240"
-          className={svgClass}
+          className="w-[min(22rem,100%)] h-[min(22rem,100%)] max-w-full"
           onMouseLeave={clearHover}
         >
           {/* 배경 원 - 흐릿한 느낌 */}
@@ -243,52 +220,8 @@ function OpeningPieChart({
             {totalGames}
           </text>
         </svg>
-        {tooltipPortal}
+        {tooltip}
       </div>
-
-      {showLegend && (
-        <div className="mt-4 space-y-1.5 max-h-44 overflow-y-auto w-full px-2">
-          <div className="flex flex-col gap-1.5 w-full">
-            {legendSegments.map((seg, i) => (
-              <div
-                key={i}
-                className={`flex items-center gap-2 rounded-[var(--pixel-radius)] transition-all duration-200 cursor-pointer min-w-0 text-xs px-2 py-1.5
-                  ${hoveredIndex === i ? "bg-chess-surface/50" : "hover:bg-chess-surface/30"}`}
-                onMouseEnter={() => {
-                  setHoveredIndex(i);
-                  setTooltipPointer(null);
-                }}
-                onMouseLeave={() => setHoveredIndex(null)}
-              >
-                <span
-                  className="w-3 h-3 shrink-0 border border-chess-primary/20"
-                  style={{
-                    backgroundColor: seg.color,
-                    opacity: hoveredIndex === i ? 1 : 0.7,
-                  }}
-                />
-                <span
-                  className={`truncate min-w-0 flex-1 ${hoveredIndex === i ? "text-chess-primary" : "text-chess-muted"}`}
-                >
-                  {seg.node.name}
-                </span>
-                <div className="flex items-center shrink-0 tabular-nums gap-2">
-                  <span
-                    className={
-                      hoveredIndex === i ? "text-chess-primary font-semibold" : "text-chess-muted/80 font-medium"
-                    }
-                  >
-                    {seg.percentage.toFixed(1)}%
-                  </span>
-                  <span className="text-chess-muted/50 text-xs">
-                    ({t("chart.gamesCount").replace("{n}", String(seg.node.games))})
-                  </span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -304,14 +237,15 @@ function OpeningDetailModal({
   side: "white" | "black";
 }) {
   const { t } = useTranslation();
-  useBodyScrollLock(true);
+  const title = side === "white" ? t("chart.whiteOpeningAnalysis") : t("chart.blackOpeningAnalysis");
   // 각 부모 오프닝별 바리에이션(자식) 접기/펼치기 상태
   const [expandedParents, setExpandedParents] = useState<Set<string>>(new Set());
 
   const toggleParent = (parentName: string) => {
     setExpandedParents((prev) => {
       const next = new Set(prev);
-      next.has(parentName) ? next.delete(parentName) : next.add(parentName);
+      if (next.has(parentName)) next.delete(parentName);
+      else next.add(parentName);
       return next;
     });
   };
@@ -326,26 +260,8 @@ function OpeningDetailModal({
     setExpandedParents(new Set());
   };
 
-  const allOpenings = useMemo(() => {
-    const list: Array<{
-      node: OpeningTreeNode;
-      isChild: boolean;
-      parentName?: string;
-    }> = [];
-
-    for (const node of data) {
-      list.push({ node, isChild: false });
-      // 바리에이션이 펼쳐진 경우에만 자식 항목 추가
-      if (node.children?.length && expandedParents.has(node.name)) {
-        for (const child of node.children) {
-          list.push({ node: child, isChild: true, parentName: node.name });
-        }
-      }
-    }
-    return list;
-  }, [data, expandedParents]);
-
-  // 전체 바리에이션 수 계산
+  const visibleVariations = data.reduce((sum, node) =>
+    expandedParents.has(node.name) ? sum + (node.children?.length ?? 0) : sum, 0);
   const totalVariations = useMemo(() => 
     data.reduce((sum, node) => sum + (node.children?.length || 0), 0),
     [data]
@@ -356,30 +272,22 @@ function OpeningDetailModal({
     [data]
   );
 
-  if (typeof document === "undefined") return null;
-
-  const modal = (
-    <div
-      className="fixed inset-0 z-[9999] flex items-center justify-center p-4 overflow-hidden overscroll-none"
-      onClick={onClose}
-    >
-      <div className="absolute inset-0 bg-black/65" />
+  return (
+    <OpeningDialog title={title} onClose={onClose}>
 
       <div
         className="relative w-full max-w-[min(1100px,96vw)] min-h-0 flex flex-col pixel-frame
                    h-[90dvh] max-h-[90dvh]
                    lg:h-[600px] lg:max-h-[min(600px,90dvh)]
                    bg-chess-bg overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
       >
         <div className="shrink-0 flex items-center justify-between px-4 sm:px-6 pt-4 sm:pt-6 pb-3 sm:pb-4 border-b border-chess-border">
           <div className="min-w-0">
             <h2 className="text-base sm:text-xl font-bold text-chess-primary truncate">
-              {side === "white" ? t("chart.whiteOpeningAnalysis") : t("chart.blackOpeningAnalysis")}
+              {title}
             </h2>
             <p className="text-xs sm:text-sm text-chess-muted mt-0.5 sm:mt-1">
-              {t("chart.totalOpeningsLines").replace("{n}", String(data.length))}
-              <span className="text-chess-primary font-semibold mx-1">{totalGames}</span>{t("chart.totalGames")}
+              {t("chart.totalOpenings").replace("{n}", String(data.length))} · {t("chart.gamesCount").replace("{n}", String(totalGames))}
             </p>
           </div>
 
@@ -387,9 +295,9 @@ function OpeningDetailModal({
             type="button"
             onClick={onClose}
             className="text-chess-muted hover:text-chess-primary transition-colors shrink-0 ml-3 p-1"
-            aria-label="닫기"
+            aria-label={t("ga.close")}
           >
-            <PixelXGlyph size={22} />
+            <X size={22} aria-hidden />
           </button>
         </div>
 
@@ -400,7 +308,7 @@ function OpeningDetailModal({
               {t("chart.gameRatioByOpening")}
             </h3>
             <div className="flex min-h-0 flex-1 items-center justify-center overflow-visible">
-              <OpeningPieChart data={data} showLegend={false} chartSize="lg" />
+              <OpeningPieChart data={data} totalGames={totalGames} />
             </div>
           </div>
 
@@ -412,8 +320,8 @@ function OpeningDetailModal({
                   {t("chart.allOpeningsList")}
                   <span className="hidden sm:inline text-chess-muted font-normal ml-1">
                     {expandedParents.size > 0 
-                      ? t("chart.linesVariationsInfo").replace("{lines}", String(data.length)).replace("{showing}", String(allOpenings.length - data.length)).replace("{total}", String(totalVariations))
-                      : t("chart.linesVariationsHidden").replace("{lines}", String(data.length)).replace("{total}", String(totalVariations))
+                      ? t("chart.linesVariationsInfo").replace("{showing}", String(visibleVariations)).replace("{total}", String(totalVariations))
+                      : t("chart.linesVariationsHidden").replace("{total}", String(totalVariations))
                     }
                   </span>
                 </h3>
@@ -457,8 +365,8 @@ function OpeningDetailModal({
                 return (
                   <div key={parentNode.name} className="space-y-1">
                     {/* 부모 오프닝 (메인 계열) — 좌측 색 띠 = 파이 조각과 동일 */}
-                    <div
-                      className={`flex items-stretch justify-between gap-2 py-2.5 pl-2 pr-3 rounded-[var(--pixel-radius)]
+                    <button type="button" disabled={!hasChildren} aria-expanded={hasChildren ? isExpanded : undefined}
+                      className={`flex w-full text-left items-stretch justify-between gap-2 py-2.5 pl-2 pr-3 rounded-[var(--pixel-radius)]
                         bg-chess-surface/85 hover:bg-chess-surface border-2 border-chess-border/55
                         shadow-[inset_2px_2px_0_rgba(255,255,255,0.1),inset_-2px_-2px_0_rgba(0,0,0,0.12)]
                         dark:shadow-[inset_1px_1px_0_rgba(255,255,255,0.06),inset_-2px_-2px_0_rgba(0,0,0,0.35)]
@@ -470,13 +378,13 @@ function OpeningDetailModal({
                         style={{ backgroundColor: pieStripe }}
                         aria-hidden
                       />
-                      <div className="flex items-center gap-2 min-w-0 flex-1 lg:pl-0 pl-1">
+                      <span className="flex items-center gap-2 min-w-0 flex-1 lg:pl-0 pl-1">
                         {hasChildren && (
                           <span
                             className={`text-chess-muted text-xs w-4 shrink-0 inline-flex justify-center transition-transform duration-200
                             ${isExpanded ? "rotate-90" : ""}`}
                           >
-                            <PixelCaretRightGlyph size={12} />
+                            <ChevronRight size={12} aria-hidden />
                           </span>
                         )}
                         <span className="font-semibold text-sm text-chess-primary truncate">
@@ -487,9 +395,9 @@ function OpeningDetailModal({
                             {t("chart.nVariations").replace("{n}", String(childCount))}
                           </span>
                         )}
-                      </div>
+                      </span>
 
-                      <div className="flex items-center gap-2 sm:gap-3 text-xs shrink-0 ml-2">
+                      <span className="flex items-center gap-2 sm:gap-3 text-xs shrink-0 ml-2">
                         <span className="hidden sm:inline text-chess-muted">
                           {t("chart.gamesCount").replace("{n}", String(parentNode.games))}
                           {totalGames > 0 && (
@@ -499,18 +407,12 @@ function OpeningDetailModal({
                           )}
                         </span>
                         <span className="sm:hidden text-chess-muted/70">{parentNode.games}</span>
-                        <div className="hidden sm:flex gap-1">
-                          <span className="text-chess-win">{parentNode.wins}{t("chart.win")}</span>
-                          <span className="text-chess-muted/50">/</span>
-                          <span className="text-chess-muted">{parentNode.draws}{t("chart.draw")}</span>
-                          <span className="text-chess-muted/50">/</span>
-                          <span className="text-chess-loss">{parentNode.losses}{t("chart.loss")}</span>
-                        </div>
+                        <Score node={parentNode} />
                         <span className={`font-bold w-10 text-right ${winRateColor}`}>
                           {parentNode.win_rate}%
                         </span>
-                      </div>
-                    </div>
+                      </span>
+                    </button>
 
                     {/* 자식 오프닝 (바리에이션) - 펼쳐진 경우에만 표시 */}
                     {isExpanded && hasChildren && (
@@ -562,10 +464,8 @@ function OpeningDetailModal({
           </p>
         </div>
       </div>
-    </div>
+    </OpeningDialog>
   );
-
-  return createPortal(modal, document.body);
 }
 
 export default function OpeningTreeTable({ data, side = "white" }: Props) {
@@ -581,7 +481,8 @@ export default function OpeningTreeTable({ data, side = "white" }: Props) {
   const toggle = (prefix: string) => {
     setExpanded((prev) => {
       const next = new Set(prev);
-      next.has(prefix) ? next.delete(prefix) : next.add(prefix);
+      if (next.has(prefix)) next.delete(prefix);
+      else next.add(prefix);
       return next;
     });
   };
@@ -596,6 +497,8 @@ export default function OpeningTreeTable({ data, side = "white" }: Props) {
           {t("chart.totalOpenings").replace("{n}", String(data.length))}
         </span>
         <button
+          type="button"
+          aria-haspopup="dialog"
           onClick={() => setShowDetail(true)}
           className="flex items-center gap-1 px-3 py-1.5 text-xs font-medium
                      bg-chess-accent/10 hover:bg-chess-accent/20
@@ -617,20 +520,20 @@ export default function OpeningTreeTable({ data, side = "white" }: Props) {
               : "hover:bg-chess-border/30"
           }`}
           style={{ paddingLeft: indent * 20 + 8 }}
-          onClick={() => setSelectedNode(node)}
         >
-          {/* Name */}
-          <div className="flex items-center gap-1.5 min-w-0">
-            {isGroup && node.children?.length ? (
-              <span
-                className="text-chess-muted text-xs w-3 shrink-0 hover:text-chess-primary transition-colors"
-                onClick={(e) => { e.stopPropagation(); toggle(node.name); }}
-              >
-                {expanded.has(node.name) ? "▾" : "▸"}
-              </span>
-            ) : (
-              <span className="text-chess-border text-xs w-3 shrink-0">└</span>
-            )}
+          {isGroup && node.children?.length ? (
+            <button type="button" aria-expanded={expanded.has(node.name)}
+              aria-label={`${node.name} · ${t("chart.nVariations").replace("{n}", String(node.children.length))}`}
+              className="text-chess-muted text-xs w-6 h-6 -ml-1.5 shrink-0 hover:text-chess-primary transition-colors"
+              onClick={() => toggle(node.name)}>
+              {expanded.has(node.name) ? "▾" : "▸"}
+            </button>
+          ) : (
+            <span aria-hidden className="text-chess-border text-xs w-3 shrink-0">└</span>
+          )}
+          <button type="button" className="flex items-center justify-between flex-1 min-w-0 text-left"
+            aria-haspopup="dialog" onClick={() => setSelectedNode(node)}>
+          <span className="flex items-center gap-1.5 min-w-0">
             {isGroup ? (
               <span className="font-semibold text-sm text-chess-primary truncate">
                 {node.name}
@@ -645,27 +548,20 @@ export default function OpeningTreeTable({ data, side = "white" }: Props) {
                 </span>
               </>
             )}
-          </div>
-
-          {/* Stats */}
-          <div className="flex items-center gap-2 sm:gap-3 text-xs shrink-0 ml-2">
+          </span>
+          <span className="flex items-center gap-2 sm:gap-3 text-xs shrink-0 ml-2">
             <span className="hidden sm:inline text-chess-muted">{t("chart.gamesCount").replace("{n}", String(node.games))}</span>
-            <div className="hidden sm:flex gap-1">
-              <span className="text-chess-win">{node.wins}{t("chart.win")}</span>
-              <span className="text-chess-muted">/</span>
-              <span className="text-chess-muted">{node.draws}{t("chart.draw")}</span>
-              <span className="text-chess-muted">/</span>
-              <span className="text-chess-loss">{node.losses}{t("chart.loss")}</span>
-            </div>
+            <Score node={node} />
             <span className="sm:hidden text-chess-muted/70">{node.games}</span>
             <span className={`font-bold w-10 text-right ${winColor(node.win_rate)}`}>
               {node.win_rate}%
             </span>
-          </div>
+          </span>
+          </button>
         </div>
       ))}
 
-      <OpeningGameListModal node={selectedNode} onClose={() => setSelectedNode(null)} />
+      {selectedNode && <OpeningGameListModal node={selectedNode} onClose={() => setSelectedNode(null)} />}
 
       {showDetail && (
         <OpeningDetailModal
