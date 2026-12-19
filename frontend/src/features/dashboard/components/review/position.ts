@@ -44,13 +44,21 @@ export function squares(uci: string) {
 }
 
 export function variation(fen: string, line: ReviewLine) {
-  const board = new Chess(fen);
-  const positions = [{ fen, san: "" }];
-  for (const uci of line.pv) {
-    const move = board.move({ ...squares(uci), promotion: uci[4] });
-    positions.push({ fen: board.fen(), san: move.san });
+  // Only replay the selected candidate. A corrupted cached line must not
+  // replace the game with a partial variation or take down the review.
+  try {
+    const board = new Chess(fen);
+    const positions = [{ fen, san: "" }];
+    for (const uci of line.pv) {
+      const move = board.move({ ...squares(uci), promotion: uci[4] });
+      if (move.lan !== uci) return null;
+      positions.push({ fen: board.fen(), san: move.san });
+    }
+    return positions;
+  } catch {
+    // chess.js throws for invalid FENs and illegal moves.
+    return null;
   }
-  return positions;
 }
 
 function clock(total: number) {

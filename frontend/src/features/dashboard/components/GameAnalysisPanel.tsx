@@ -79,7 +79,7 @@ export default function GameAnalysisPanel({ data, boardOrientation, onClose, pgn
       case "ArrowRight": navigate(value + 1); break;
       case "Home": navigate(0); break;
       case "End": navigate(variationState?.line.pv.length ?? last); break;
-      case "Escape": if (variationState) selectLine(null); else return; break;
+      case "Escape": if (replay) selectLine(null); else return; break;
       default: return;
     }
     event.preventDefault();
@@ -131,6 +131,7 @@ export default function GameAnalysisPanel({ data, boardOrientation, onClose, pgn
             ))}
           </div>
           <div role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-${tab}`}>
+            {replay && !variationState && <p role="alert" className="mt-2 text-sm text-chess-loss">{t("review.lineUnavailable")}</p>}
             {showMoves ? (
               <ReviewMoves data={data} moves={moves} index={selectedIndex} filter={filter} replay={variationState} onLine={selectLine}
                 onPly={navigate} onSelect={selectMove} onFilter={selectFilter} onShare={() => setOverlay("share")} />
