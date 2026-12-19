@@ -102,7 +102,7 @@ async def get_first_move_stats(
     except HTTPException:
         raise
     except Exception as e:
-        logger.exception("First move analysis failed")
+        logger.error("First move analysis failed: %s", type(e).__name__)
         raise HTTPException(status_code=500, detail="First move analysis failed") from e
 
 
@@ -289,5 +289,5 @@ async def get_tactical_ai_insights(
     except HTTPException:
         raise
     except Exception as e:
-        logger.exception("[tactical-ai-insights] 분석 실패 user=%s time_class=%s", username, time_class)
+        logger.error("[tactical-ai-insights] failed: %s", type(e).__name__)
         raise HTTPException(status_code=500, detail=TACTICAL_FAILURE) from e

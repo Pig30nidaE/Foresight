@@ -14,6 +14,7 @@ from slowapi.errors import RateLimitExceeded
 
 from app.core.config import settings
 from app.core.limiter import limiter
+from app.core.logging_config import access_route, configure_logging
 from app.db.session import engine as db_engine
 from app.shared.services.lichess import LichessRateLimitedError
 from app.shared.services.incomplete_signup_cleanup import start_incomplete_signup_cleanup_task, stop_incomplete_signup_cleanup_task
@@ -22,11 +23,7 @@ from app.features.arena.api import router as arena_router
 from app.features.arena.opening_jobs import opening_jobs
 from app.shared.services import opening_db
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,  # 기본 로깅 레벨을 INFO로 설정
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
+configure_logging()
 logger = logging.getLogger(__name__)
 
 
@@ -79,7 +76,10 @@ app.mount("/uploads", StaticFiles(directory=str(_LOCAL_UPLOADS_DIR)), name="uplo
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
-    response = await call_next(request)
+    try:
+        response = await call_next(request)
+    finally:
+        access_route.set(getattr(request.scope.get("route"), "path", "<unmatched>"))
     # Anonymous responses can contain revocable content or a signed game.
     # The legacy forum profile URL is outside the private profile router.
     if "authorization" in request.headers or request.scope.get("endpoint") in (

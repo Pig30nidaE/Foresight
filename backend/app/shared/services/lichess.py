@@ -343,11 +343,7 @@ class LichessService:
             result = GameResult.win if winner == "black" else GameResult.loss
         else:
             # /games/user/{user} 스트림이지만 파싱 예외 시 무승부로 처리
-            logger.warning(
-                "Lichess game %s: could not map user %s to white/black; defaulting to draw",
-                raw.get("id"),
-                username_lower,
-            )
+            logger.warning("Lichess game could not be attributed to a side; defaulting to draw")
             result = GameResult.draw
 
         opening = raw.get("opening", {}) if isinstance(raw.get("opening"), dict) else {}

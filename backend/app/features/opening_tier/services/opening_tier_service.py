@@ -450,7 +450,7 @@ class OpeningTierService:
             resp.raise_for_status()
             return resp.json()
         except (httpx.HTTPError, ValueError) as exc:
-            logger.warning("Opening tier cache load from Supabase failed: %s", exc)
+            logger.warning("Opening tier cache load from Supabase failed: %s", type(exc).__name__)
             return None
 
     async def _persist_cache_payload_to_supabase(self, body: bytes) -> None:
@@ -470,7 +470,7 @@ class OpeningTierService:
                 resp = await client.post(object_url, content=body, headers=headers)
             resp.raise_for_status()
         except httpx.HTTPError as exc:
-            logger.warning("Opening tier cache persist to Supabase skipped: %s", exc)
+            logger.warning("Opening tier cache persist to Supabase skipped: %s", type(exc).__name__)
 
     def _restore_cache(self, raw: dict | None) -> bool:
         if not isinstance(raw, dict) or raw.get("logic_version") != CACHE_LOGIC_VERSION:

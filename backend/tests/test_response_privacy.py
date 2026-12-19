@@ -1,4 +1,5 @@
 import errno
+import logging
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -23,6 +24,19 @@ async def test_bad_query_keeps_field_diagnostic_but_not_input(client):
     assert error["loc"] == ["query", "max_games"] and error["msg"]
     assert "private-marker" not in response.text
     assert "no-store" in response.headers["cache-control"]
+
+
+@pytest.mark.anyio
+async def test_access_logs_only_include_route_templates(client, caplog):
+    caplog.set_level(logging.INFO)
+    access = logging.getLogger("uvicorn.access")
+    async with client:
+        for path in ("/api/v1/games/lichess/private-marker", "/private-marker"):
+            response = await client.get(path, params={"max_games": "secret-query"})
+            access.info('%s - "%s %s HTTP/%s" %d', "local", "GET", str(response.url), "1.1", response.status_code)
+    assert "/api/v1/games/{platform}/{username}" in caplog.text
+    assert "<unmatched>" in caplog.text
+    assert "private-marker" not in caplog.text and "secret-query" not in caplog.text
 
 
 @pytest.mark.anyio

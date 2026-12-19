@@ -10,6 +10,7 @@ AsyncSessionLocal = None
 if settings.DATABASE_URL.strip():
     _engine_kwargs: dict = {
         "echo": False,
+        "hide_parameters": True,
         "pool_pre_ping": True,
         "pool_size": max(1, settings.DATABASE_POOL_SIZE),
         "max_overflow": max(0, settings.DATABASE_MAX_OVERFLOW),

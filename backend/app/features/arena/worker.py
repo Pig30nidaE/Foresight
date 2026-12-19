@@ -6,6 +6,7 @@ from contextlib import ExitStack, asynccontextmanager
 
 import sqlalchemy as sa
 
+from app.core.logging_config import configure_logging
 from app.db.session import engine
 from app.shared.services import opening_db
 from . import providers, store
@@ -270,5 +271,5 @@ async def main():
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
+    configure_logging()
     asyncio.run(main())
