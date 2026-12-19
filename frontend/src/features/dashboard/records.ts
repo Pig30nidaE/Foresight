@@ -72,20 +72,24 @@ export function gameRows(games: GameSummaryItem[], username: string): RecordRow[
     if (!isTimeClass(control)) continue;
     const side = game.white.toLowerCase() === player ? "white" : "black";
     const reported = game[`rating_${side}`];
-    const before = previous.get(control);
     let rating = null;
     let change = null;
-    if (game.rated !== false && reported != null) {
+    if (game.rated !== false) {
       if (game.platform === "lichess") {
         change = game.rating_change ?? null;
-        rating = reported + (change ?? 0);
+        if (reported != null) rating = reported + (change ?? 0);
+      } else if (reported == null) {
+        // A rated game with no score breaks the delta chain. A casual game does not.
+        previous.delete(control);
       } else {
+        const before = previous.get(control);
         rating = reported;
         if (before != null) change = rating - before;
         previous.set(control, rating);
       }
     }
-    rows.push({ game, control, side, rating, change, date: game.played_at ? new Date(game.played_at) : null });
+    const timestamp = game.played_at ? Date.parse(game.played_at) : NaN;
+    rows.push({ game, control, side, rating, change, date: Number.isFinite(timestamp) ? new Date(timestamp) : null });
   }
   return rows.reverse();
 }
@@ -135,7 +139,7 @@ export function ratingHistory(rows: RecordRow[], updatedAt: number) {
   const points: Record<TimeClass, RatingPoint[]> = { rapid: [], blitz: [], bullet: [], classical: [] };
   for (let i = rows.length - 1; i >= 0; --i) {
     const { control, rating, change, date } = rows[i];
-    if (rating == null || !date || date.getTime() < since) continue;
+    if (rating == null || !date || date.getTime() < since || date.getTime() > updatedAt) continue;
     const series = points[control];
     if (!series.length && change != null) series.push({ date, rating: rating - change });
     series.push({ date, rating });
