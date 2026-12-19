@@ -46,7 +46,15 @@ export default function Games({ userId }: { userId: string }) {
       {(filters || filtered) && (
         <form className="mb-3 flex flex-wrap items-center gap-2 text-sm" onSubmit={(event) => { event.preventDefault(); setPage(1); setQuery(input.trim()); }}>
           {filters && <>
-            <input className={`${ui.field} min-w-36 flex-1`} type="search" maxLength={100} aria-label={t("mypage.analyzedGameSearch")} placeholder={ko ? "상대, 날짜, 이벤트" : "Opponent, date, event"} value={input} onChange={(e) => setInput(e.target.value)} />
+            <input className={`${ui.field} min-w-36 flex-1`} type="search" maxLength={100} aria-label={t("mypage.analyzedGameSearch")}
+              placeholder={ko ? "상대, 날짜, 이벤트" : "Opponent, date, event"} value={input}
+              onChange={(e) => {
+                setInput(e.target.value);
+                if (!e.target.value && query) {
+                  setQuery("");
+                  setPage(1);
+                }
+              }} />
             <label><select className={ui.field} value={depth ?? ""} aria-label={t("mypage.analyzedGameDepthFilter")} onChange={(e) => { setPage(1); setDepth(parseReviewDepth(e.target.value)); }}>
               <option value="">{t("mypage.analyzedGameDepthAll")}</option>
               {REVIEW_DEPTHS.map((value) => <option value={value} key={value}>D{value}</option>)}
