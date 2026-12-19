@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
-from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
+from azure.core.exceptions import AzureError, ResourceExistsError, ResourceNotFoundError
 from azure.storage.blob import BlobServiceClient, ContentSettings
 from fastapi import HTTPException, status
 from starlette.concurrency import run_in_threadpool
@@ -79,13 +79,13 @@ async def upload_image_bytes(
             "Content-Type": content_type,
             "x-upsert": "true",
         }
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            resp = await client.post(upload_url, content=data, headers=headers)
-        if resp.is_error:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Image storage upload failed",
-            )
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                # A redirect is not an acknowledgement. Never forward storage credentials to it.
+                async with client.stream("POST", upload_url, content=data, headers=headers) as response:
+                    response.raise_for_status()
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
+            raise HTTPException(status_code=502, detail="Image storage upload failed") from exc
         public_base = (settings.SUPABASE_STORAGE_PUBLIC_BASE_URL or "").strip().rstrip("/")
         if public_base:
             return f"{public_base}/{object_key}"
@@ -102,9 +102,10 @@ async def upload_image_bytes(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Image storage unavailable",
             )
-        local_dir = _configured_uploads_dir() / safe_prefix
-        local_dir.mkdir(parents=True, exist_ok=True)
-        await run_in_threadpool((local_dir / object_name).write_bytes, data)
+        try:
+            await run_in_threadpool(_write_local, _configured_uploads_dir() / blob_name, data)
+        except OSError as exc:
+            raise HTTPException(status_code=503, detail="Image storage unavailable") from exc
         base = (settings.LOCAL_UPLOADS_PUBLIC_BASE_URL or public_base_url or "").strip().rstrip("/")
         if base:
             return f"{base}/uploads/{blob_name}"
@@ -112,7 +113,21 @@ async def upload_image_bytes(
 
     container = (settings.AZURE_STORAGE_CONTAINER or "forum-uploads").strip()
 
-    return await run_in_threadpool(_upload_azure, conn, container, blob_name, data, content_type)
+    try:
+        return await run_in_threadpool(_upload_azure, conn, container, blob_name, data, content_type)
+    except (AzureError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="Image storage upload failed") from exc
+
+
+def _write_local(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    file = path.open("xb")
+    try:
+        with file:
+            file.write(data)
+    except OSError:
+        path.unlink(missing_ok=True)
+        raise
 
 
 def _upload_azure(conn: str, container: str, blob_name: str, data: bytes, content_type: str) -> str:

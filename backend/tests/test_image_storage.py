@@ -4,6 +4,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
+from azure.core.exceptions import ServiceRequestError
+from fastapi import HTTPException
 from PIL import Image, features
 
 from app.core.config import settings
@@ -11,6 +14,49 @@ from app.shared.image_storage import upload_image_bytes
 
 
 class ImageStorageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_remote_url_requires_storage_acknowledgement(self):
+        calls = []
+
+        async def respond(request):
+            calls.append(request.url.host)
+            if result == "disconnect":
+                raise httpx.ReadError("Private diagnostic", request=request)
+            return httpx.Response(result, headers={"Location": "https://other.invalid/"})
+
+        with patch.multiple(settings, SUPABASE_URL="https://storage.invalid", SUPABASE_SERVICE_ROLE_KEY="synthetic",
+                            SUPABASE_STORAGE_BUCKET="qa", SUPABASE_STORAGE_PUBLIC_BASE_URL=""):
+            for result in (307, 403, 503, "disconnect", 201):
+                client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+                with self.subTest(result=result), patch.object(httpx, "AsyncClient", return_value=client):
+                    request = upload_image_bytes(b"image", content_type="image/png", original_filename="avatar.png")
+                    if result == 201:
+                        url = await request
+                        self.assertTrue(url.startswith("https://storage.invalid/storage/v1/object/public/qa/profile/"))
+                    else:
+                        with self.assertRaises(HTTPException) as error:
+                            await request
+                        self.assertEqual(error.exception.status_code, 502)
+                        self.assertNotIn("Private", error.exception.detail)
+        self.assertEqual(calls, ["storage.invalid"] * 5)
+
+    async def test_storage_failure_never_returns_a_broken_public_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            blocked = Path(tmp) / "not-a-directory"
+            blocked.write_bytes(b"existing")
+            with patch.multiple(settings, SUPABASE_URL="", AZURE_STORAGE_CONNECTION_STRING="",
+                                LOCAL_UPLOADS_ENABLED=True, LOCAL_UPLOADS_DIR=str(blocked)):
+                with self.assertRaises(HTTPException) as error:
+                    await upload_image_bytes(b"image", content_type="image/png", original_filename="avatar.png")
+                self.assertEqual(error.exception.status_code, 503)
+                self.assertEqual(blocked.read_bytes(), b"existing")
+
+        with patch.multiple(settings, SUPABASE_URL="", AZURE_STORAGE_CONNECTION_STRING="synthetic"), \
+                patch("app.shared.image_storage._upload_azure", side_effect=ServiceRequestError("private diagnostic")):
+            with self.assertRaises(HTTPException) as error:
+                await upload_image_bytes(b"image", content_type="image/png", original_filename="avatar.png")
+            self.assertEqual(error.exception.status_code, 502)
+            self.assertNotIn("private", error.exception.detail)
+
     async def test_local_upload_preserves_image_and_corrupt_bytes(self):
         samples = []
         formats = [("PNG", "png"), ("JPEG", "jpg"), ("GIF", "gif")]
