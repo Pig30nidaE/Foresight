@@ -174,21 +174,29 @@ const TimedPuzzle = memo(function TimedPuzzle({ run }: { run: TimedRun }) {
 });
 
 export function TimeAttack() {
-  const { language } = useSettings();
-  const ko = language === "ko";
   const { progress, save } = usePractice();
   const stored = useMemo(() => playableRun(progress.timed), [progress.timed]);
   const [initial] = useState(() => stored && stored.deadline > Date.now() ? stored : startTimed());
-  const [now, setNow] = useState(() => Date.now());
   const run = stored && stored.deadline >= initial.deadline ? stored : initial;
-  const remaining = Math.max(0, Math.ceil((run.deadline - now) / 1000));
-  const done = remaining === 0 || run.cursor >= run.ids.length;
   useEffect(() => {
     if (stored !== run) save(state => {
       const latest = playableRun(state.timed);
       return latest && latest.deadline >= run.deadline ? state : { ...state, timed: run };
     });
   }, [stored, run, save]);
+
+  // A finished tab has stopped ticking. A run started elsewhere needs its
+  // own clock and board, even if the shuffle starts with the same puzzle.
+  return <TimedSession key={run.deadline} run={run} />;
+}
+
+function TimedSession({ run }: { run: TimedRun }) {
+  const { language } = useSettings();
+  const ko = language === "ko";
+  const { progress, save } = usePractice();
+  const [now, setNow] = useState(() => Date.now());
+  const remaining = Math.max(0, Math.ceil((run.deadline - now) / 1000));
+  const done = remaining === 0 || run.cursor >= run.ids.length;
   useEffect(() => {
     if (done) return;
     const untilNextSecond = run.deadline - now - (remaining - 1) * 1000;
@@ -196,9 +204,7 @@ export function TimeAttack() {
     return () => window.clearTimeout(timeout);
   }, [done, run.deadline, remaining, now]);
   function restart() {
-    const timed = startTimed();
-    setNow(Date.now());
-    save(state => ({ ...state, timed }));
+    save(state => state.timed?.deadline === run.deadline ? { ...state, timed: startTimed() } : state);
   }
   return <>
     <header className={styles.clock}>
