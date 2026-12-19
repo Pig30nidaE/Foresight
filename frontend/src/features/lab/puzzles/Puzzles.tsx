@@ -5,9 +5,8 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { useSettings } from "@/shared/components/settings/SettingsContext";
-import { getBackendJwt } from "@/shared/lib/backendJwt";
-import { getMyAnalysisReport } from "@/features/user-profile/api";
-import type { ReportDrill } from "@/features/user-profile/types";
+import { analysisReportOptions } from "@/features/user-profile/analysisReport";
+import type { AnalysisReport, ReportDrill } from "@/features/user-profile/types";
 import { PracticeProgress, usePractice } from "../PracticeProgress";
 import { LabIcon } from "../LabIcon";
 import { drillId } from "@/features/user-profile/drillId";
@@ -65,7 +64,7 @@ function Session({ mode, drills, input }: { mode: Mode; drills: Drills; input: P
   return <PuzzleRound key={puzzle.id} puzzle={puzzle} mode={mode} count={ids.length} index={index} onNext={index + 1 < ids.length ? advance : undefined} />;
 }
 
-function indexDrills(drills: ReportDrill[]): Drills {
+function indexDrills({ drills }: AnalysisReport): Drills {
   const index = new Map<string, ReportDrill>();
   for (const drill of drills) index.set(drillId(drill), drill);
   return index;
@@ -88,15 +87,10 @@ function PracticeRoutes() {
       (mode === "review" || mode === "history") && progress.attempts.some(attempt => attempt.id.startsWith("mine:")))
   );
   const query = useQuery({
-    queryKey: ["lab-drills", scope, platform],
+    ...analysisReportOptions(scope, platform),
     enabled: needsDrills,
     select: indexDrills,
-    gcTime: 0, retry: false, refetchOnWindowFocus: false,
-    queryFn: async ({ signal }) => {
-      const token = await getBackendJwt();
-      if (!token) throw new Error("Sign in required");
-      return (await getMyAnalysisReport(token, platform, signal)).drills;
-    },
+    retry: false, refetchOnWindowFocus: false,
   });
   const input = useMemo(() => hasInput ? fromInput(params.get("fen") ?? "", params.get("solution") ?? "", params.get("before"), params.get("last")) : null, [hasInput, params]);
   const drills = query.data ?? noDrills;

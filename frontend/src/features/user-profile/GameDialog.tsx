@@ -69,8 +69,7 @@ export default function GameDialog({ userId, game, onClose, onDeleted }: {
       forgetReview(game.platform, game.game_id, game.depth);
       onDeleted();
       void client.invalidateQueries({ queryKey: ["analyzed-games", userId] });
-      void client.invalidateQueries({ queryKey: ["analysis-report", userId] });
-      void client.invalidateQueries({ queryKey: ["lab-drills"] });
+      void client.resetQueries({ queryKey: ["analysis-report"] });
       void client.invalidateQueries({ queryKey: ["reviewed-games"] });
     },
   });

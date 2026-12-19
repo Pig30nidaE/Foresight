@@ -27,8 +27,7 @@ export function useProfileUpdate() {
       client.setQueriesData<MeProfile>({ queryKey: ["my-profile"] }, (old) => old?.id === profile.id ? profile : old);
       void client.invalidateQueries({ queryKey: ["my-profile"] });
       if ("chesscom_username" in input || "lichess_username" in input) {
-        void client.invalidateQueries({ queryKey: ["analysis-report", profile.id] });
-        void client.invalidateQueries({ queryKey: ["lab-drills"] });
+        void client.resetQueries({ queryKey: ["analysis-report"] });
       }
       if ("display_name" in input || "avatar_url" in input || input instanceof File || "use_site_default_avatar" in input || "restore_oauth_avatar" in input) {
         void client.invalidateQueries({ queryKey: ["community", "forum"] });

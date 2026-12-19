@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useSession } from "next-auth/react";
 import Link from "next/link";
 import { ChartNoAxesCombined, History, Target } from "lucide-react";
 import PositionThumbnail from "@/shared/components/ui/PositionThumbnail";
 import { useTranslation } from "@/shared/lib/i18n";
 import type { Platform } from "@/shared/types";
-import { getMyAnalysisReport } from "./api";
-import { ErrorMessage, Loading, Pager, ProfileDialog, profileToken, shortDate } from "./controls";
+import { sessionUserKey } from "@/shared/lib/sessionUserKey";
+import { analysisReportOptions } from "./analysisReport";
+import { ErrorMessage, Loading, Pager, ProfileDialog, shortDate } from "./controls";
 import type { AnalysisReport, MeProfile } from "./types";
 import { drillId } from "./drillId";
 import styles from "./games.module.css";
@@ -132,7 +134,7 @@ function DrillList({ report, platform }: { report: AnalysisReport; platform?: Pl
           <p className="my-3 font-bold text-chess-accent">{selected.move_number}{selected.color === "white" ? "." : "..."}{selected.san}?</p>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Link href={`/lab/analysis?review=${encodeURIComponent(selected.saved_game_id)}&ply=${selected.ply - 1}`}>{ko ? "분석판에서 열기" : "Open analysis"}</Link>
-            <Link className={ui.primary} href={`/lab/puzzles?mode=mine&id=${encodeURIComponent(drillId(selected))}`}><Target size={17} />{ko ? "연습" : "Practice"}</Link>
+            <Link className={ui.primary} href={`/lab/puzzles?mode=mine&id=${encodeURIComponent(drillId(selected))}${platform ? `&platform=${platform}` : ""}`}><Target size={17} />{ko ? "연습" : "Practice"}</Link>
           </div>
         </ProfileDialog>
       )}
@@ -143,11 +145,11 @@ function DrillList({ report, platform }: { report: AnalysisReport; platform?: Pl
 export default function Report({ profile }: { profile: MeProfile }) {
   const ko = useTranslation().language === "ko";
   const [filter, setPlatform] = useState<Platform>();
+  const { data: session } = useSession();
   const linked = profile.chesscom_username || profile.lichess_username;
   const platform = profile.chesscom_username && profile.lichess_username ? filter : undefined;
   const report = useQuery({
-    queryKey: ["analysis-report", profile.id, platform],
-    queryFn: async ({ signal }) => getMyAnalysisReport(await profileToken(), platform, signal),
+    ...analysisReportOptions(sessionUserKey(session), platform),
     enabled: !!linked,
   });
   if (!linked) return <div className={ui.empty}>

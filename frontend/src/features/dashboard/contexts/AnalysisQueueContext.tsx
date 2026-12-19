@@ -33,7 +33,7 @@ export interface QueueItem {
 const CACHE_PREFIX = "foresight.review.v21";
 const REVIEW_QUERIES: Record<string, true> = {
   "my-profile": true, "analyzed-games": true, "reviewed-games": true, "saved-game": true,
-  "analysis-report": true, "brilliant-cards": true, "visitor-profile": true, "lab-drills": true,
+  "analysis-report": true, "brilliant-cards": true, "visitor-profile": true,
 };
 
 type ResultEvent = Extract<AnalysisSSEEvent, { type: "preview_complete" | "complete" }>;
@@ -142,6 +142,8 @@ class AnalysisQueueStore {
   }
 
   private refreshProfile() {
+    // A new practice session takes its fixed puzzle order from the initial report.
+    this.client.removeQueries({ queryKey: ["analysis-report"], type: "inactive" });
     void this.client.invalidateQueries({ predicate: ({ queryKey }) => Object.hasOwn(REVIEW_QUERIES, String(queryKey[0])) });
   }
 
