@@ -6,7 +6,7 @@ const MAX_PLY = 600;
 const MAX_MOVES = 2000;
 const MAX_BRANCH_DEPTH = 32;
 
-export type PlayedMove = Pick<Move, "from" | "to" | "san" | "color"> & { number: number };
+export type PlayedMove = Pick<Move, "from" | "to" | "san" | "lan" | "color"> & { number: number };
 export type Position = {
   fen: string;
   move?: PlayedMove;
@@ -67,8 +67,8 @@ export function fromFen(fen = DEFAULT_POSITION): Analysis {
 }
 
 function child(move: Move, number: number): Position {
-  const { from, to, color, san, after } = move;
-  return { fen: after, move: { from, to, color, san, number }, next: [], comment: "", nags: [] };
+  const { from, to, color, san, lan, after } = move;
+  return { fen: after, move: { from, to, color, san, lan, number }, next: [], comment: "", nags: [] };
 }
 
 function extend(line: Position[], path: number[] = []) {
@@ -106,10 +106,13 @@ function appendNote(existing: string | undefined, note: string) {
 export function fromPgn(text: string, ply?: number, path?: number[]): Analysis {
   if (text.length > MAX_PGN || !text.trim() || text.includes("\0")) throw Error("Invalid PGN");
   const headers: Record<string, string> = Object.create(null);
-  const tags = /\s*\[([A-Za-z0-9_]+)\s+"((?:[^"\\\r\n]|\\.)*)"\s*\]/y;
+  // The storage reader consumes whole tag lines. A move after a tag on
+  // that line would disappear; a second tag would become part of its value.
+  const tags = /\s*^(?:%[^\r\n]*|\[([A-Za-z0-9_]+)[ \t]+"((?:[^"\\\r\n]|\\.)*)"\][ \t]*$)/my;
+  if (text.startsWith("\uFEFF")) text = text.slice(1);
   let offset = 0;
   for (let match; (match = tags.exec(text));) {
-    headers[match[1]] = match[2].replace(/\\(["\\])/g, "$1");
+    if (match[1]) headers[match[1]] = match[2].replace(/\\(["\\])/g, "$1");
     offset = tags.lastIndex;
   }
   if (headers.Variant && !/^(standard|normal|chess)$/i.test(headers.Variant)) throw Error("Unsupported variant");
@@ -127,7 +130,10 @@ export function fromPgn(text: string, ply?: number, path?: number[]): Analysis {
     const token = tokens.exec(text)?.[0];
     if (!token) throw Error("Malformed PGN");
     const { current, parent, depth }: Frame = frame;
-    if (/^[\s%]/.test(token)) continue;
+    if (/^[\s%]/.test(token)) {
+      if (count && tokens.lastIndex < text.length && /\n[ \t]*\r?\n/.test(token)) throw Error("Unexpected text after game boundary");
+      continue;
+    }
     if (token.startsWith("{") || token.startsWith(";")) {
       const note = decodeNote((token.startsWith(";") ? token.slice(1) : token.slice(1, -1)).trim());
       if (!note) continue;

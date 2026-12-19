@@ -185,12 +185,22 @@ export function recordedLine(start: string, moves: string[]) {
 
 export type PgnRecord = { pgn: string | null; start: string; fen: string; moves: string[]; san: string[] };
 
+function replayGame(pgn: string) {
+  // Skip escape lines outside comments for playback only. A percent sign
+  // inside a multiline note may share a line with its closing brace and moves.
+  if (/^%/m.test(pgn)) {
+    pgn = pgn.replace(/\{[^}]*\}|;[^\r\n]*|^%[^\r\n]*(?:\r?\n|$)/gm, token => token.startsWith("%") ? "" : token);
+  }
+  const game = new Chess();
+  game.loadPgn(pgn, { strict: false });
+  return game;
+}
+
 export function readPgnRecord(text: string): PgnRecord | null {
   const pgn = text.trim();
   if (!pgn) return null;
   try {
-    const game = new Chess();
-    game.loadPgn(pgn, { strict: false });
+    const game = replayGame(pgn);
     const hist = game.history({ verbose: true });
     const fen = hist.at(-1)?.after ?? game.fen();
     const moves: string[] = [];
@@ -212,9 +222,7 @@ export function positionsFromPgnText(pgn: string): PgnReplayPosition[] | null {
   const trimmed = pgn?.trim();
   if (!trimmed) return null;
   try {
-    const loaded = new Chess();
-    loaded.loadPgn(trimmed, { strict: false });
-    const hist = loaded.history({ verbose: true });
+    const hist = replayGame(trimmed).history({ verbose: true });
     if (hist.length === 0) return null;
     const out: PgnReplayPosition[] = [{ fen: hist[0].before, san: "" }];
     for (const { after, san, from, to } of hist) out.push({ fen: after, san, from, to });

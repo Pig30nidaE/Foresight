@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyFenStringToBoard } from "./forumChess.ts";
+import { applyFenStringToBoard, positionsFromPgnText, readPgnRecord } from "./forumChess.ts";
+
+test("escaped PGN lines are retained on edit and ignored during main-line replay", () => {
+  const pgn = '% Export\n[Event "Study"]\n\n1.e4 {note\n% still a comment}\n% ignored\n1... c5 *';
+  const record = readPgnRecord(pgn);
+  assert.equal(record.pgn, pgn);
+  assert.deepEqual(record.moves, ["e2e4", "c7c5"]);
+  const positions = positionsFromPgnText(pgn);
+  assert.equal(positions.at(-1).fen, record.fen);
+  assert.deepEqual(positions.map(p => p.san), ["", "e4", "c5"]);
+});
 
 test("pasting broken FEN cannot turn the current diagram into another position", () => {
   for (const fen of [

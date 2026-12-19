@@ -103,6 +103,17 @@ test("FEN, black move numbers, underpromotion and a zero-ply cursor round trip",
   assert.equal(imported.line[1].fen, edited.line[1].fen);
 });
 
+test("storage game boundaries cannot hide a move, while escape lines and multiline comments remain legal", () => {
+  for (const text of [
+    '[Event "A"] 1.e4 *', '[Event "A"] [Site "B"]\n\n1.d4 *', '1.e4 e5\n\n2.Nf3 *', '1.e4\r\n \r\n1...e5',
+  ]) assert.throws(() => fromPgn(text), text);
+  const source = '\uFEFF% export\r\n[Event "A"]\r\n% skip\r\n[Site "B"]\r\n\r\n1.e4 {one\n\ntwo}\r\n1...c5 *\n\n';
+  const game = fromPgn(source);
+  assert.equal(game.headers.Site, "B");
+  assert.equal(game.line[1].comment, "one\n\ntwo");
+  assert.deepEqual(game.line.slice(1).map(node => node.move.lan), ["e2e4", "c7c5"]);
+});
+
 test("a repeated position includes only moves on the chosen branch", () => {
   const main = fromPgn("1. Nf3 Nf6 2. Ng1 Ng8 3. Nf3 Nf6 4. Ng1 Ng8 ({not repeated} 4... e5)");
   assert.equal(threefold(main), true);

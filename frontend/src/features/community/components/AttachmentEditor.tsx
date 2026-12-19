@@ -17,6 +17,25 @@ function position(fen: string, pgn: string | null = null): PgnRecord {
   return { fen, start: fen, moves: [], san: [], pgn };
 }
 
+// Validate new imports against the same move tree as the lab. Previously
+// chess.js read the main line first and the lab parsed variations a second time.
+function importedGame(text: string): PgnRecord | null {
+  const pgn = text.trim();
+  try {
+    const { line } = fromPgn(pgn);
+    const moves: string[] = [];
+    const san: string[] = [];
+    for (const { move } of line) {
+      if (!move) continue;
+      moves.push(move.lan);
+      san.push(move.san);
+    }
+    return { pgn, start: line[0].fen, fen: line[line.length - 1].fen, moves, san };
+  } catch {
+    return null;
+  }
+}
+
 function ImportGame({ onImport }: { onImport: (item: PgnRecord) => void }) {
   const { language } = useTranslation();
   const ko = language === "ko";
@@ -33,16 +52,7 @@ function ImportGame({ onImport }: { onImport: (item: PgnRecord) => void }) {
     },
   });
   function applyPgn(text: string, fallback?: string | null) {
-    let game = text ? readPgnRecord(text) : fallback ? position(fallback) : null;
-    // chess.js loads only the main line. Keep the current attachment if a
-    // side line would fail to save or reopen in the analysis board.
-    if (game?.pgn?.includes("(")) {
-      try {
-        fromPgn(game.pgn);
-      } catch {
-        game = null;
-      }
-    }
+    const game = text ? importedGame(text) : fallback ? position(fallback) : null;
     if (!game || (!game.moves.length && !fallback)) {
       setError(ko ? "PGN을 확인하세요." : "Check the PGN.");
       return;
