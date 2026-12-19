@@ -72,7 +72,8 @@ function FenInput({ fen, readOnly, busy, inputClassName, onApply, children }: {
     }
     setDraft(next);
     setInvalid(false);
-    onApply(next);
+    // Reapplying the displayed final position must not detach its game.
+    if (next !== fen) onApply(next);
   }
 
   return <>
@@ -139,11 +140,11 @@ export default function ForumBoardEditOverlay({
   const dialog = useModalDialog();
   useBodyScrollLock(true);
 
-  const replacePosition = (fen: string) => {
+  const replacePosition = (fen: string, marks = emptyBoardAnnotations()) => {
     onBoardFenChange(fen);
     onRecordStartFenChange(fen);
     onMoveUcisChange([]);
-    onAnnotationsChange(pruneAnnotationsBeyondPly(annotations, -1));
+    onAnnotationsChange(marks);
   };
 
   const handleRecognizeBoard = async (file: File) => {
@@ -164,7 +165,6 @@ export default function ForumBoardEditOverlay({
       const result = await recognizeBoardImage(token, file, controller.signal);
       if (controller.signal.aborted) return;
       replacePosition(result.fen);
-      onAnnotationsChange(emptyBoardAnnotations());
       if (result.confidence < 0.7) {
         setRecognizeWarning(t("forum.boardRecognition.lowConfidence"));
       }
@@ -381,10 +381,7 @@ export default function ForumBoardEditOverlay({
             <button
               type="button"
               disabled={busy || recordMoves}
-              onClick={() => {
-                replacePosition(DEFAULT_START_FEN);
-                onAnnotationsChange(emptyBoardAnnotations());
-              }}
+              onClick={() => replacePosition(DEFAULT_START_FEN)}
               className="rounded-md border border-chess-border bg-chess-surface/80 px-2.5 py-1.5 text-xs font-medium text-chess-primary transition hover:bg-chess-elevated/80 disabled:opacity-50"
             >
               {t("forum.overlay.resetBoard")}
@@ -392,10 +389,7 @@ export default function ForumBoardEditOverlay({
             <button
               type="button"
               disabled={busy || recordMoves}
-              onClick={() => {
-                replacePosition(EMPTY_BOARD_FEN);
-                onAnnotationsChange(emptyBoardAnnotations());
-              }}
+              onClick={() => replacePosition(EMPTY_BOARD_FEN)}
               className="rounded-md border border-chess-border bg-chess-surface/80 px-2.5 py-1.5 text-xs font-medium text-chess-primary transition hover:bg-chess-elevated/80 disabled:opacity-50"
             >
               {t("forum.overlay.clearPieces")}
@@ -527,7 +521,7 @@ export default function ForumBoardEditOverlay({
           <div className="mt-3">
             <ForumPositionEditor
               fen={displayFen}
-              onFenChange={replacePosition}
+              onFenChange={(fen) => replacePosition(fen, pruneAnnotationsBeyondPly(annotations, -1))}
               disabled={busy}
               annotations={displayAnnotations}
               annotationTool={annotationTool}
