@@ -1,4 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useSession } from "next-auth/react";
+import { notifyLinkedNamesChanged } from "@/features/dashboard/contexts/AnalysisQueueContext";
+import { sessionUserKey } from "@/shared/lib/sessionUserKey";
 import { backendSessionSignal } from "@/shared/lib/backendJwt";
 import { updateMyProfile, uploadProfileImage } from "./api";
 import { profileToken } from "./controls";
@@ -15,6 +18,7 @@ type ProfilePatch = Partial<Pick<MeProfile,
 
 export function useProfileUpdate() {
   const client = useQueryClient();
+  const { data: session } = useSession();
   return useMutation({
     mutationFn: async (patch: ProfilePatch | File) => {
       const session = backendSessionSignal();
@@ -28,6 +32,7 @@ export function useProfileUpdate() {
       void client.invalidateQueries({ queryKey: ["my-profile"] });
       if ("chesscom_username" in input || "lichess_username" in input) {
         void client.resetQueries({ queryKey: ["analysis-report"] });
+        notifyLinkedNamesChanged(sessionUserKey(session));
       }
       if ("display_name" in input || "avatar_url" in input || input instanceof File || "use_site_default_avatar" in input || "restore_oauth_avatar" in input) {
         void client.invalidateQueries({ queryKey: ["community", "forum"] });

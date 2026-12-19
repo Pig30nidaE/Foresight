@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, type QueryFilters, useQueryClient } from "@tanstack/react-query";
 import { saveMyAnalyzedGame } from "@/features/user-profile/api";
 import { streamGameAnalysis } from "@/shared/lib/api";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
@@ -31,6 +31,7 @@ export interface QueueItem {
 }
 
 const CACHE_PREFIX = "foresight.review.v21";
+type HistoryChange = "linked" | "saved" | { removed: string | null };
 const REVIEW_QUERIES: Record<string, true> = {
   "my-profile": true, "analyzed-games": true, "reviewed-games": true, "saved-game": true,
   "analysis-report": true, "brilliant-cards": true, "visitor-profile": true,
@@ -76,7 +77,7 @@ class AnalysisQueueStore {
 
   // Cache eviction is not deletion. Signal explicit removals separately, even
   // for legacy bookmarks or games outside the eight cached results.
-  private removals: BroadcastChannel | null = null;
+  private historyChannel: BroadcastChannel | null = null;
 
   private syncCompleted = (event: StorageEvent) => {
     if (event.key !== this.storageKey && event.key !== null) return;
@@ -92,13 +93,13 @@ class AnalysisQueueStore {
     if (!this.listeners.size) {
       window.addEventListener("storage", this.syncCompleted);
       if (typeof BroadcastChannel !== "undefined") {
-        this.removals = new BroadcastChannel(`${this.storageKey}.removed`);
-        this.removals.onmessage = ({ data }: MessageEvent<string | null>) => {
-          if (data) {
-            this.completed.delete(data);
-            this.remove(data);
+        this.historyChannel = new BroadcastChannel(`${this.storageKey}.history`);
+        this.historyChannel.onmessage = ({ data }: MessageEvent<HistoryChange>) => {
+          if (typeof data === "object" && data.removed) {
+            this.completed.delete(data.removed);
+            this.remove(data.removed);
           }
-          this.refreshProfile();
+          this.refreshProfile(data);
         };
       }
     }
@@ -107,8 +108,8 @@ class AnalysisQueueStore {
       this.listeners.delete(listener);
       if (!this.listeners.size) {
         window.removeEventListener("storage", this.syncCompleted);
-        this.removals?.close();
-        this.removals = null;
+        this.historyChannel?.close();
+        this.historyChannel = null;
       }
     };
   };
@@ -141,10 +142,26 @@ class AnalysisQueueStore {
     await saveMyAnalyzedGame(token, { game_id: item.gameId, label: item.label, depth: item.depth, dashboard_href: item.dashboardHref ?? null });
   }
 
-  private refreshProfile() {
+  notify(change: HistoryChange) {
+    this.historyChannel?.postMessage(change);
+  }
+
+  private historySaved() {
+    this.refreshProfile("saved");
+    this.notify("saved");
+  }
+
+  private refreshProfile(change: HistoryChange) {
+    const linked = change === "linked";
     // A new practice session takes its fixed puzzle order from the initial report.
-    this.client.removeQueries({ queryKey: ["analysis-report"], type: "inactive" });
-    void this.client.invalidateQueries({ predicate: ({ queryKey }) => Object.hasOwn(REVIEW_QUERIES, String(queryKey[0])) });
+    if (linked) void this.client.resetQueries({ queryKey: ["analysis-report"] });
+    else this.client.removeQueries({ queryKey: ["analysis-report"], type: "inactive" });
+    const affected: QueryFilters = linked ? { queryKey: ["my-profile"] } : {
+      predicate: ({ queryKey }) => Object.hasOwn(REVIEW_QUERIES, String(queryKey[0])),
+    };
+    // Invalidation alone reuses a pending first read, even if it predates this write.
+    void this.client.cancelQueries({ ...affected, fetchStatus: "fetching" });
+    void this.client.invalidateQueries(affected);
   }
 
   private update(id: string, patch: Partial<QueueItem>) {
@@ -178,7 +195,7 @@ class AnalysisQueueStore {
       if (this.completed.delete(id)) writeCompletedReviews(this.storageKey, this.completed.values());
       this.remove(id);
     }
-    this.removals?.postMessage(id);
+    this.notify({ removed: id });
   }
 
   clearCompleted() {
@@ -242,8 +259,8 @@ class AnalysisQueueStore {
             this.cacheCompleted(completed);
             this.update(next.id, completed);
             // Provider-backed reviews are already persisted atomically before `complete`.
-            if (next.reviewProof) this.refreshProfile();
-            else if (!next.savedGameId) void this.saveHistory(completed).then(() => this.refreshProfile()).catch(() => {
+            if (next.reviewProof) this.historySaved();
+            else if (!next.savedGameId) void this.saveHistory(completed).then(() => this.historySaved()).catch(() => {
               // An offline history write must not discard a completed local review.
             });
             return;
@@ -270,6 +287,10 @@ function getOrCreateStore(userKey: string, client: QueryClient): AnalysisQueueSt
     stores.set(userKey, store);
   }
   return store;
+}
+
+export function notifyLinkedNamesChanged(userKey: string | null) {
+  if (userKey) stores.get(userKey)?.notify("linked");
 }
 
 export function disposeAnalysisQueueForUserKey(userKey: string, options?: { forget: boolean }) {
