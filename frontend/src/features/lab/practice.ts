@@ -18,20 +18,22 @@ export function moveLabel(move: Move) {
 
 // Never let the permissive SAN parser silently turn an invalid UCI solution into a different move.
 export function readLine(fen: string, solution: string): Move[] | null {
-  const uci = solution.trim().toLowerCase().split(/\s+/);
+  const uci = solution.trim().toLowerCase().split(/\s+/, 129);
   if (uci.length > 128 || !uci.every(move => /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(move))) return null;
-  let chess: Chess;
   try {
-    chess = validatedPosition(fen);
+    const chess = validatedPosition(fen);
+    const moves: Move[] = [];
+    for (const code of uci) {
+      // move() itself rejects moves after checkmate or stalemate. The other
+      // draws can still have legal moves, but must end the exercise.
+      if (chess.isDrawByFiftyMoves() || chess.isThreefoldRepetition() || chess.isInsufficientMaterial()) return null;
+      const move = chess.move({ from: code.slice(0, 2), to: code.slice(2, 4), promotion: code[4] });
+      // chess.js ignores an extraneous promotion on a non-promoting move.
+      if (move.lan !== code) return null;
+      moves.push(move);
+    }
+    return moves;
   } catch {
     return null;
   }
-  const moves: Move[] = [];
-  for (const code of uci) {
-    if (chess.isGameOver()) return null;
-    const move = chess.moves({ verbose: true, square: code.slice(0, 2) as Move["from"] }).find(m => m.lan === code);
-    if (!move) return null;
-    moves.push(chess.move(move));
-  }
-  return moves;
 }
