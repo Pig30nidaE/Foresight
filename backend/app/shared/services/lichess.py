@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import httpx
 from datetime import datetime, timezone
+from io import BytesIO
 from typing import List, Optional
 from urllib.parse import quote
 
@@ -255,8 +256,9 @@ class LichessService:
                     received = 0
                     last = None
                     tied = 0
-                    for line in resp.iter_lines():
-                        if not line.strip():
+                    # HTTPX's text iterator silently substitutes malformed bytes.
+                    for line in BytesIO(resp.content):
+                        if line.isspace():
                             continue
                         received += 1
                         raw = provider_object(line)

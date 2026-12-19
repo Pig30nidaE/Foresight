@@ -2,6 +2,7 @@
 import asyncio
 import json
 import math
+import re
 import time
 from collections.abc import Awaitable, Callable
 from email.utils import parsedate_to_datetime
@@ -23,11 +24,33 @@ def _finite_number(text: str) -> float:
     return value
 
 
-def provider_object(payload: bytes | str) -> dict:
-    """A truncated export or provider error page is not a successful empty result."""
+_PROVIDER_JSON = json.JSONDecoder(parse_float=_finite_number, parse_constant=_finite_number)
+_INVALID_TEXT = re.compile(r"[\x00\ud800-\udfff]")
+
+
+def _check_escaped_text(value: object) -> None:
+    if isinstance(value, str):
+        if _INVALID_TEXT.search(value):
+            raise ValueError("Provider text is not storable")
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            _check_escaped_text(key)
+            _check_escaped_text(child)
+    elif isinstance(value, list):
+        for child in value:
+            _check_escaped_text(child)
+
+
+def provider_object(payload: bytes) -> dict:
+    """Reject damaged UTF-8 before signing a PGN or caching an entire export."""
     try:
-        data = json.loads(payload, parse_float=_finite_number, parse_constant=_finite_number)
-    except ValueError as exc:
+        text = payload.decode("utf-8")
+        data = _PROVIDER_JSON.decode(text)
+        # Strict UTF-8 and JSON disallow raw surrogates and NUL. Only Unicode
+        # escapes can introduce them, including inside nested move annotations.
+        if "\\u" in text:
+            _check_escaped_text(data)
+    except (ValueError, RecursionError) as exc:
         raise httpx.DecodingError("Invalid provider JSON") from exc
     if not isinstance(data, dict) or data.get("error"):
         raise httpx.DecodingError("Expected a provider object")

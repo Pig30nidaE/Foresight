@@ -508,6 +508,39 @@ async def test_profile_distinguishes_unplayed_pools_from_bad_counts_and_recovers
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("platform", ["lichess", "chess.com"])
+async def test_damaged_text_never_becomes_a_signed_game_and_valid_unicode_round_trips(records, platform):
+    pgn = '1. e4 {한글 \U0001d11e literal \\u0000} e5 *'
+    invalid = [b"\\ud800", b"\\udfff", b"\\u0000", b"\xec\x95", b"\xed\xa0\x80"]
+    replies = iter([*invalid, None])
+
+    def provider(request):
+        if request.url.path.endswith("/archives"):
+            return Response(200, json={"archives": ["https://provider.test/player/abe/games/1970/01"]})
+        content = next(replies)
+        if platform == "lichess":
+            game = {"id": "one", "players": {"white": {"user": {"name": "Abe"}}}}
+        else:
+            game = {"uuid": "one", "white": {"username": "Abe"}, "black": {}, "end_time": 0}
+        game["pgn"] = pgn if content is None else "1. e4 {bad-text} *"
+        data = game if platform == "lichess" else {"games": [game]}
+        payload = json.dumps(data).encode()
+        if content is not None:
+            payload = payload.replace(b"bad-text", content)
+        return Response(200, content=payload + b"\r\n")
+
+    async with records(provider) as client:
+        path = f"/games/{platform}/Abe"
+        for _ in invalid:
+            res = await client.get(path)
+            assert res.status_code == 502 and "review_proof" not in res.text
+        item, = (await client.get(path)).json()
+        assert item["pgn"] == pgn
+        assert verify_review_game(item["review_proof"], Platform(platform), "one", hashlib.sha256(pgn.encode()).hexdigest())
+        assert (await client.get(path)).json() == [item]
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("suffix", ['{"id":', '{"error":"private-marker"}', "null", '{"players":{}}'])
 async def test_truncated_export_never_publishes_partial_history(records, suffix):
     first = json.dumps({"id": "one", "players": {}, "speed": "blitz"}) + "\n"
