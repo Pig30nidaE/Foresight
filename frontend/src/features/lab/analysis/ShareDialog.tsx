@@ -19,9 +19,9 @@ export default function ShareDialog({ game, title, status, players, onClose }: {
   const [manual, setManual] = useState("");
   const current = game.line[game.ply];
   const { move, fen } = current;
-  const pgn = positionPgn(game);
-  const params = game.ply ? new URLSearchParams({ pgn, ply: String(game.ply) }) : new URLSearchParams({ fen });
-  const link = `/lab/analysis?${params}`;
+  const moves = game.ply ? { pgn: positionPgn(game), ply: String(game.ply) } : null;
+  const link = `/lab/analysis?${new URLSearchParams(moves ?? { fen })}`;
+  const board = `/board?${new URLSearchParams({ compose: "1", fen, ...moves })}`;
   const question = ko ? "게시판에 질문하기" : "Ask on the board";
   const linkLabel = ko ? "링크 복사" : "Copy link";
 
@@ -52,14 +52,14 @@ export default function ShareDialog({ game, title, status, players, onClose }: {
         <h3>{title}</h3>
         <p>{move && `${moveLabel(move)}　/　`}{status}</p>
         {players && <span>{players}</span>}
-        <small>{ko ? "선택한 수까지 기보를 첨부합니다." : "The link includes moves through this position."}</small>
+        {moves && <small>{ko ? "선택한 수까지 기보를 첨부합니다." : "The link includes moves through this position."}</small>}
       </div>
     </div>
     <div className={styles.actions}>
       <button type="button" title={linkLabel} aria-label={linkLabel} onClick={() => copy(new URL(link, window.location.origin).href)}><Glyph name="copy" /></button>
       <button type="button" className={styles.text} onClick={() => copy(fen)}>{ko ? "FEN 복사" : "Copy FEN"}</button>
       <button type="button" className={styles.text} onClick={download}>{ko ? "전체 PGN 저장" : "Download PGN"}</button>
-      <Link title={question} aria-label={question} className={styles.primary} href={`/board?${new URLSearchParams({ compose: "1", fen, pgn, ply: String(game.ply) })}`}>
+      <Link title={question} aria-label={question} className={styles.primary} href={board}>
         <Glyph name="question" />
       </Link>
     </div>
