@@ -11,6 +11,18 @@ export function blankTable(): TableBlock {
   return { type: "table", rows: Array.from({ length: 3 }, () => ["", "", "", ""]) };
 }
 
+// GFM pairs backslashes before a separator. A pipe needs one more escape;
+// a real line break must leave <br> unescaped, unlike literal cell text.
+function writeCell(value: string) {
+  return value.replace(/(?<!\\)(\\*)(\||<br>|\n)/g, (_, slashes: string, token: string) =>
+    slashes + slashes + (token === "\n" ? "<br>" : "\\" + token));
+}
+
+function readCell(value: string) {
+  return value.slice(1, -1).replace(/(?<!\\)(\\*)(\||<br>)/g, (_, slashes: string, token: string) =>
+    slashes.slice(0, slashes.length >> 1) + (token === "<br>" && slashes.length % 2 === 0 ? "\n" : token));
+}
+
 /** Only claim our own Markdown subset. Preserve arbitrary GFM, HTML and code as source. */
 function parseBlock(text: string): PaperBlock {
   if (/^## [^\n]*$/.test(text)) return { type: "heading", text: text.slice(3) };
@@ -25,9 +37,7 @@ function parseBlock(text: string): PaperBlock {
   const lines = text.split("\n");
   if (lines.every(line => line.startsWith("> "))) return { type: "quote", text: lines.map(line => line.slice(2)).join("\n") };
   if (lines.length >= 3 && lines.every(line => line.startsWith("|") && line.endsWith("|")) && /^\|(?: --- \|)+$/.test(lines[1])) {
-    const rows = lines.filter((_, i) => i !== 1).map(line => line.slice(1, -1).split(/(?<!\\)\|/).map(value =>
-      value.slice(1, -1).replaceAll("\\|", "|").replaceAll("<br>", "\n"),
-    ));
+    const rows = lines.filter((_, i) => i !== 1).map(line => line.slice(1, -1).split(/(?<!\\)\|/).map(readCell));
     if (rows.every(row => row.length === rows[0].length)) return { type: "table", rows };
   }
   return paragraph(text);
@@ -42,7 +52,7 @@ export function readBlocks(body: string): PaperBlock[] {
 function writeBlock(block: PaperBlock) {
   switch (block.type) {
     case "table": {
-      const lines = block.rows.map(row => `| ${row.map(value => value.replaceAll("|", "\\|").replaceAll("\n", "<br>")).join(" | ")} |`);
+      const lines = block.rows.map(row => `| ${row.map(writeCell).join(" | ")} |`);
       lines.splice(1, 0, `|${" --- |".repeat(block.rows[0].length)}`);
       return lines.join("\n");
     }
