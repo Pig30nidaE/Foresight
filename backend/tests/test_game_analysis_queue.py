@@ -93,7 +93,8 @@ def test_review_rejects_unsupported_depth():
 
 @pytest.mark.parametrize("field,value", [
     ("pgn", " \t\n"), ("pgn", "1. e4 {\x00} *"), ("game_id", "a\x00b"),
-    ("review_proof", "a\x00b"), ("pgn", "1. e4 {\udfff} *"), ("stockfish_depth", 17.7),
+    ("review_proof", "a\x00b"), ("review_proof", "\udfff"), ("pgn", "1. e4 {\udfff} *"),
+    ("stockfish_depth", 17.7),
 ])
 def test_invalid_review_fields_fail_before_queueing(field, value):
     with pytest.raises(ValidationError) as exc:

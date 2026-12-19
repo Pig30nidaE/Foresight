@@ -2,7 +2,6 @@
 import asyncio
 import json
 import math
-import re
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
@@ -13,7 +12,7 @@ from weakref import WeakValueDictionary
 
 import httpx
 
-from app.models.schemas import GameSummary
+from app.models.schemas import GameSummary, validate_stored_text
 
 _T = TypeVar("_T")
 
@@ -26,13 +25,11 @@ def _finite_number(text: str) -> float:
 
 
 _PROVIDER_JSON = json.JSONDecoder(parse_float=_finite_number, parse_constant=_finite_number)
-_INVALID_TEXT = re.compile(r"[\x00\ud800-\udfff]")
 
 
 def _check_escaped_text(value: object) -> None:
     if isinstance(value, str):
-        if _INVALID_TEXT.search(value):
-            raise ValueError("Provider text is not storable")
+        validate_stored_text(value)
     elif isinstance(value, dict):
         for key, child in value.items():
             _check_escaped_text(key)

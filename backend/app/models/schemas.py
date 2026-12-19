@@ -1,16 +1,23 @@
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, StrictInt
-from typing import Annotated, Any, Optional, List
+import re
 from enum import Enum
+from typing import Annotated, Any, Optional, List
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, StrictInt
+
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 
-def _stored_text(value: str) -> str:
-    # PostgreSQL rejects U+0000 in both text and nested JSONB strings.
+def validate_stored_text(value: str) -> str:
+    # JSON escapes can introduce both NUL and unpaired surrogates into otherwise
+    # valid UTF-8. Neither can be stored in PostgreSQL text or JSONB.
     if "\x00" in value:
         raise ValueError("Text cannot contain a null character")
+    if not value.isascii() and _SURROGATE.search(value):
+        raise ValueError("Text must be valid Unicode")
     return value
 
 
-StoredText = Annotated[str, AfterValidator(_stored_text)]
+StoredText = Annotated[str, AfterValidator(validate_stored_text)]
 
 
 class Tier(str, Enum):

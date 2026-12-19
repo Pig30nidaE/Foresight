@@ -619,7 +619,7 @@ async def test_unstorable_text_does_not_consume_drafts_or_change_published_conte
     http, sessions = client
     http.headers["x-account"] = "first"
     drafts = "/forum/saved/drafts"
-    article = {"title": "한글", "body": "본문", "pgn_text": '1. e4 {%lab-note "first\\u0000last"} *'}
+    article = {"title": "한글", "body": "본문\t𠮷\n두 번째 줄", "pgn_text": '1. e4 {%lab-note "first\\u0000last"} *'}
     saved = (await http.post(drafts, json=article)).json()
     for patch in ({"title": " "}, {"body": " \n"}, {"pgn_text": "1. e4 {\0} *"},
                   {"paper": {"notes": {"1": "first\0last"}}}, {"paper": {"opening": "a\0b"}}):
@@ -633,6 +633,8 @@ async def test_unstorable_text_does_not_consume_drafts_or_change_published_conte
     assert (await http.patch(path, json={"body": "first\0last"})).status_code == 422
     assert (await http.post(f"{path}/comments", json={"body": "x\0y"})).status_code == 422
     assert (await http.patch(path, json={"board_annotations": {"emojis": {"e4": "a\0"}}})).status_code == 400
+    bad_layer = br'{"board_annotations":{"byPly":{"1":{"emojis":{"e4":"\ud800"}}}}}'
+    assert (await http.patch(path, content=bad_layer, headers={"Content-Type": "application/json"})).status_code == 400
     assert (await http.patch(path, json={"pgn_text": " \n ", "fen_initial": " "})).status_code == 200
     detail = (await http.get(path)).json()
     assert detail["pgn_text"] is None and detail["fen_initial"] is None

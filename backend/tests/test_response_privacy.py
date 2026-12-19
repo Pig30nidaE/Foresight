@@ -77,6 +77,21 @@ async def test_validation_keeps_known_paths_but_not_submitted_keys(client, monke
 
 
 @pytest.mark.anyio
+async def test_unpaired_surrogates_rejected_before_optional_profile_and_draft_fields_reach_storage(client, monkeypatch):
+    monkeypatch.setitem(app.dependency_overrides, forum.get_current_user_completed, lambda: None)
+    monkeypatch.setitem(app.dependency_overrides, forum.get_token_payload, lambda: {})
+    headers = {"Content-Type": "application/json"}
+    async with client:
+        draft = await client.post("/api/v1/forum/saved/drafts", headers=headers,
+                                  content=br'{"title":"Draft","pgn_text":"1. e4 {private-\udfff} *"}')
+        profile = await client.patch("/api/v1/me/profile", headers=headers,
+                                     content=br'{"display_name":"private-\ud800"}')
+    for response, field in [(draft, "pgn_text"), (profile, "display_name")]:
+        assert response.status_code == 422 and "private-" not in response.text
+        assert response.json()["detail"][0]["loc"] == ["body", field]
+
+
+@pytest.mark.anyio
 async def test_browser_can_read_retry_delay_only_from_an_allowed_origin(client, monkeypatch):
     async def limited(*args, **kwargs):
         raise LichessRateLimitedError("Lichess", 87)
