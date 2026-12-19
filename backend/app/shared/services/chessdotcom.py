@@ -120,6 +120,16 @@ def _monthly_games(response: httpx.Response) -> list[dict]:
     return rows
 
 
+def _first_occurrence(row: dict, seen: set[str]) -> bool:
+    game_id = row.get("uuid") or row["url"]
+    if not isinstance(game_id, str):
+        raise httpx.DecodingError("Invalid Chess.com game ID")
+    if game_id in seen:
+        return False
+    seen.add(game_id)
+    return True
+
+
 class ChessDotComService:
     BASE_URL = settings.CHESSDOTCOM_BASE_URL
     HEADERS = {"User-Agent": "Foresight Chess Analytics App (contact@foresight.dev)"}
@@ -202,7 +212,8 @@ class ChessDotComService:
         url = f"{self.BASE_URL}/player/{quote(username.lower(), safe='')}/games/{year}/{month:02d}"
         async with self._client(timeout=20) as client:
             resp = await self._requests.get(client, url, headers=self.HEADERS)
-        return [self._parse_game(game, username) for game in _monthly_games(resp)]
+        seen: set[str] = set()
+        return [self._parse_game(game, username) for game in _monthly_games(resp) if _first_occurrence(game, seen)]
 
     async def get_recent_games(
         self,
@@ -245,6 +256,7 @@ class ChessDotComService:
             # 기존 구현은 relevant 전체를 모두 가져온 뒤 필터/정렬을 적용해
             # max_games가 작아도 과도한 네트워크 I/O가 발생했습니다.
             games: List[GameSummary] = []
+            seen: set[str] = set()
             async with self._client(timeout=20) as client:
                 for archive_url in relevant:
                     if len(games) >= effective_cap:
@@ -268,7 +280,8 @@ class ChessDotComService:
                                 continue
                         elif time_class and speed != time_class:
                             continue
-                        games.append(self._parse_game(raw, username))
+                        if _first_occurrence(raw, seen):
+                            games.append(self._parse_game(raw, username))
             return games, len(games) < effective_cap
 
         return await self._history.get(cache_key, effective_cap, load, refresh=refresh)
@@ -309,7 +322,7 @@ class ChessDotComService:
             opening_name = eco_code
 
         return GameSummary(
-            game_id=str(raw.get("uuid") or raw["url"]),
+            game_id=raw.get("uuid") or raw["url"],
             platform=Platform.chessdotcom,
             white=white_name,
             black=black_name,

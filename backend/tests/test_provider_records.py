@@ -288,6 +288,46 @@ async def test_filtered_lichess_rows_do_not_hide_older_games_at_a_page_boundary(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("platform", ["lichess", "chess.com"])
+async def test_repeated_game_ids_do_not_use_slots_or_inflate_statistics(records, platform):
+    requests = []
+    fallback = "https://provider.test/game/old"
+    if platform == "lichess":
+        player = {"white": {"user": {"name": "Abe"}}}
+        base = {"speed": "blitz", "players": player, "createdAt": 5000}
+        win = {**base, "id": "win", "winner": "white"}
+        draw = {**base, "id": "draw"}
+        loss = {**base, "id": "old", "winner": "black", "createdAt": 4999}
+    else:
+        base = {"time_class": "blitz", "end_time": 1738368000, "black": {"username": "Bea"}}
+        win = {**base, "uuid": "win", "white": {"username": "Abe", "result": "win"}}
+        draw = {**base, "uuid": "draw", "white": {"username": "Abe", "result": "agreed"}}
+        loss = {**base, "url": fallback, "end_time": 1738367999, "white": {"username": "Abe", "result": "resigned"}}
+
+    def provider(request):
+        if request.url.path.endswith("/archives"):
+            return Response(200, json={"archives": [f"https://provider.test/player/abe/games/2025/0{i}" for i in (1, 2)]})
+        requests.append(request.url.path)
+        rows = [win, win, draw] if len(requests) == 1 else [draw, win, draw, loss, loss]
+        if platform == "lichess":
+            if len(requests) == 2:
+                assert request.url.params["until"] == "5000"
+            return Response(200, text="".join(json.dumps(row) + "\n" for row in rows))
+        return Response(200, json={"games": rows})
+
+    async with records(provider) as client:
+        query = f"{platform}/abe?time_class=all&max_games=3"
+        games_list = (await client.get(f"/games/{query}")).json()
+        assert [g["game_id"] for g in games_list] == ["win", "draw", "old" if platform == "lichess" else fallback]
+        totals = (await client.get(f"/analysis/performance/{query}")).json()
+        assert (totals["total_games"], totals["wins"], totals["losses"], totals["draws"]) == (3, 1, 1, 1)
+        assert len(requests) == 2
+        if platform == "chess.com":
+            monthly = await games.chessdotcom_svc.get_player_games("abe", 2025, 1)
+            assert [g.game_id for g in monthly] == ["draw", "win", fallback]
+
+
+@pytest.mark.anyio
 async def test_failed_filtered_continuation_does_not_cache_a_short_page(records):
     responses = iter([
         Response(200, text='{"status":"aborted","createdAt":5000}\n'),

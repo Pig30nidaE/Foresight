@@ -270,7 +270,7 @@ class LichessService:
             # `max` counts exported rows, not completed games. Continue only when a
             # full export was filtered, within the same 5,000-row provider budget.
             remaining = 5000
-            overlap: set[str] | None = None
+            seen: set[str] = set()
             minimum = 8
             async with httpx.AsyncClient(timeout=90, trust_env=False) as client:
                 while True:
@@ -290,10 +290,12 @@ class LichessService:
                             continue
                         if standard and raw.get("variant", "standard") != "standard":
                             continue
-                        if not raw.get("id") or not isinstance(raw.get("players"), dict):
+                        game_id = provider_field(raw, "id", str)
+                        if not game_id or not isinstance(raw.get("players"), dict):
                             raise httpx.DecodingError("Invalid Lichess export")
-                        if overlap and str(raw["id"]) in overlap:
+                        if game_id in seen:
                             continue
+                        seen.add(game_id)
                         games.append(self._parse_game(raw, uname, perf_type))
                         if len(games) == fetch_max:
                             return games, False
@@ -303,7 +305,6 @@ class LichessService:
                     if remaining <= tied or not isinstance(last, int) or last > params.get("until", last):
                         return games, False
                     # The next inclusive window may reorder games at the boundary.
-                    overlap = {game.game_id for game in games}
                     params["until"] = last
                     params["max"] = min(remaining, max(minimum, fetch_max - len(games) + tied))
                     minimum *= 2
@@ -355,7 +356,7 @@ class LichessService:
         move_analysis = provider_field(raw, "analysis", list)
 
         return GameSummary(
-            game_id=str(raw.get("id", "") or ""),
+            game_id=raw["id"],
             platform=Platform.lichess,
             white=w_disp,
             black=b_disp,
