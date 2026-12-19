@@ -1,16 +1,19 @@
 "use client";
 
 import { useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { ChevronRight, Film, Heart, MessageSquare } from "lucide-react";
 import type { ForumPostItem, PaperKind } from "../api";
 import { AuthorNameLink } from "./AuthorName";
-import ForumPositionFigure from "./ForumPositionFigure";
+import CommunityLoading from "./CommunityLoading";
 import ForumPostThumbnail from "./ForumPostThumbnail";
 import { forumExcerpt, label, shortDate } from "../lib/forumPaper";
 import { forumPostHref } from "@/shared/lib/forumPostHref";
 import { useTranslation } from "@/shared/lib/i18n";
 import styles from "./forum-paper.module.css";
+
+const ForumPositionFigure = dynamic(() => import("./ForumPositionFigure"), { loading: CommunityLoading });
 
 export function PaperBadge({ kind = "research" }: { kind?: PaperKind }) {
   const { language } = useTranslation();

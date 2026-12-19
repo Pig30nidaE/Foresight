@@ -1,17 +1,39 @@
 "use client";
 
 import { useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Folder, PenLine } from "lucide-react";
+import { useSession } from "next-auth/react";
+import { useQuery } from "@tanstack/react-query";
+import { ArrowLeft, Folder, PenLine } from "lucide-react";
 import CommunityPageHeader from "@/shared/components/layout/CommunityPageHeader";
 import { useTranslation } from "@/shared/lib/i18n";
 import { FeedSearch, FeedSort, PostFeed, useCommunityFeed } from "../components/CommunityFeed";
 import ForumIndexEntry from "../components/ForumIndexEntry";
 import { articleKinds, label, topics } from "../lib/forumPaper";
-import type { PaperKind, PaperTopic } from "../api";
-import ComposePage, { SharedArticle } from "./ComposePage";
+import { getSharedDraft, type PaperKind, type PaperTopic } from "../api";
+import CommunityLoading from "../components/CommunityLoading";
 import styles from "../components/forum-paper.module.css";
+
+const ComposePage = dynamic(() => import("./ComposePage"), { loading: CommunityLoading });
+const ArticleSpread = dynamic(() => import("../components/ArticleSpread"), { loading: CommunityLoading });
+
+function SharedArticle({ token }: { token: string }) {
+  const { t, language } = useTranslation();
+  const { status } = useSession();
+  const { data, error } = useQuery({
+    queryKey: ["community", "shared", token],
+    enabled: status !== "loading",
+    queryFn: ({ signal }) => getSharedDraft(token, signal),
+    // A link can be revoked while the reader has this tab in the background.
+    staleTime: 0, gcTime: 0, retry: false,
+  });
+  return <>
+    <div className={styles.bar}><Link href="/forum" className={styles.button}><ArrowLeft size={15} />{language === "ko" ? "목록" : "List"}</Link></div>
+    {error ? <p className={styles.error} role="alert">{t("forum.error.loadPost")}</p> : data ? <ArticleSpread article={data.draft} author={data.author} /> : <CommunityLoading />}
+  </>;
+}
 
 function ForumIndex() {
   const { t, language } = useTranslation();

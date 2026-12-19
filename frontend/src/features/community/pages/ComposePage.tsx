@@ -2,35 +2,17 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useSession } from "next-auth/react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft } from "lucide-react";
 import { apiErrorDetail } from "@/shared/lib/apiErrorDetail";
 import { loadTransfer } from "@/shared/lib/accountStorage";
 import { useTranslation } from "@/shared/lib/i18n";
 import { getMyStudy } from "@/features/lab/analysis/studies";
-import { getArticleDraft, getSharedDraft } from "../api";
+import { getArticleDraft } from "../api";
 import { startArticle } from "../lib/manuscript";
 import { useCommunityAccount } from "../lib/useCommunityAccount";
-import ArticleSpread from "../components/ArticleSpread";
+import CommunityLoading from "../components/CommunityLoading";
 import PostComposer from "../components/PostComposer";
 import styles from "../components/forum-paper.module.css";
-
-export function SharedArticle({ token }: { token: string }) {
-  const { t, language } = useTranslation();
-  const { status } = useSession();
-  const { data, error } = useQuery({
-    queryKey: ["community", "shared", token],
-    enabled: status !== "loading",
-    queryFn: ({ signal }) => getSharedDraft(token, signal),
-    // A link can be revoked while the reader has this tab in the background.
-    staleTime: 0, gcTime: 0, retry: false,
-  });
-  return <>
-    <div className={styles.bar}><Link href="/forum" className={styles.button}><ArrowLeft size={15} />{language === "ko" ? "목록" : "List"}</Link></div>
-    {error ? <p className={styles.error} role="alert">{t("forum.error.loadPost")}</p> : data ? <ArticleSpread article={data.draft} author={data.author} /> : <p role="status" className={styles.status}>{t("forum.loadingShort")}</p>}
-  </>;
-}
 
 export default function ComposePage({ board }: { board: boolean }) {
   const params = useSearchParams();
@@ -66,6 +48,6 @@ export default function ComposePage({ board }: { board: boolean }) {
     },
   });
   if (error) return <div className={styles.status}><span role="alert" className={styles.error}>{apiErrorDetail(error)}</span><Link href={board ? "/board" : "/forum"}>{t("settings.cancel")}</Link></div>;
-  if (!data) return <p role="status" className={styles.status}>{t("forum.loadingShort")}</p>;
+  if (!data) return <CommunityLoading />;
   return <PostComposer board={board} initial={data.draft} initialRevision={data.revision} />;
 }

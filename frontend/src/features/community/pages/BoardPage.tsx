@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
@@ -8,11 +9,13 @@ import { getBoardPosts, getForumPosts, type ForumPostItem } from "../api";
 import { AuthorNameLink } from "../components/AuthorName";
 import { FeedSearch, FeedSort, PostFeed, useCommunityFeed } from "../components/CommunityFeed";
 import ForumPostThumbnail from "../components/ForumPostThumbnail";
-import ComposePage from "./ComposePage";
+import CommunityLoading from "../components/CommunityLoading";
 import { categories, label, shortDate } from "../lib/forumPaper";
 import { useTranslation } from "@/shared/lib/i18n";
 import { forumPostHref } from "@/shared/lib/forumPostHref";
 import styles from "../components/forum-paper.module.css";
+
+const ComposePage = dynamic(() => import("./ComposePage"), { loading: CommunityLoading });
 
 function PostListRow({ post }: { post: ForumPostItem }) {
   const { language, t } = useTranslation();

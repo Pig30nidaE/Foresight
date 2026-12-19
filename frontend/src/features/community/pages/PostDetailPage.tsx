@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { isAxiosError } from "axios";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { notFound, useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { ArrowLeft, Bookmark, Flag, Heart, List, MessageSquare, PenLine, Share2, Trash2 } from "lucide-react";
 import { apiErrorDetail } from "@/shared/lib/apiErrorDetail";
@@ -21,8 +22,10 @@ import ArticleSpread from "../components/ArticleSpread";
 import CommunityDialog from "../components/CommunityDialog";
 import Discussion from "../components/Discussion";
 import ForumPositionFigure from "../components/ForumPositionFigure";
-import PostComposer from "../components/PostComposer";
+import CommunityLoading from "../components/CommunityLoading";
 import styles from "../components/forum-paper.module.css";
+
+const PostComposer = dynamic(() => import("../components/PostComposer"), { loading: CommunityLoading });
 
 export default function PostDetailPage() {
   const { postId } = useParams<{ postId: string }>();
