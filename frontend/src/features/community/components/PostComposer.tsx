@@ -70,10 +70,17 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
   const submission = useMutation({
     mutationFn: write,
     onError: (err) => {
-      if ((editing || revision) && isAxiosError(err) && err.response?.status === 409) {
-        if (revision) setRevision({ ...revision, share_token: null });
-        setError(ko ? "원고가 다른 곳에서 변경됐습니다. 작성한 내용을 복사한 뒤 최신 원고를 열어 주세요."
-          : "This draft changed elsewhere. Copy your edits before opening the latest version.");
+      const status = isAxiosError(err) ? err.response?.status : undefined;
+      if ((editing || revision) && (status === 404 || status === 409)) {
+        if (revision) {
+          setRevision(current => current && { ...current, share_token: null });
+          void refreshSavedArticles(client);
+        }
+        setError(status === 404
+          ? ko ? "원본을 찾을 수 없습니다. 나가기 전에 작성한 내용을 복사해 주세요."
+            : "Original not found. Copy your edits before leaving."
+          : ko ? "원고가 다른 곳에서 변경됐습니다. 작성한 내용을 복사한 뒤 최신 원고를 열어 주세요."
+            : "This draft changed elsewhere. Copy your edits before opening the latest version.");
       } else if (isNetworkFailure(err)) {
         setError(ko ? "연결이 끊겼습니다. 다시 보내기 전에 처리 결과를 확인해 주세요."
           : "Connection lost. Check whether the change went through before trying again.");
@@ -261,7 +268,7 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
         <p>{ko ? "링크가 있는 사람만 읽을 수 있습니다." : "Only people with the link can read this draft."}</p>
         {shareUrl && <><input readOnly aria-label="URL" value={shareUrl} onFocus={e => e.target.select()} />
           <button type="button" className={styles.button} disabled={busy} onClick={() => void submit("revoke")}>{ko ? "링크 해제" : "Revoke link"}</button>
-          <button type="button" className={styles.button} onClick={async () => {
+          <button type="button" className={styles.button} disabled={busy} onClick={async () => {
             try { await navigator.clipboard.writeText(shareUrl); setMessage(ko ? "복사했습니다." : "Copied."); }
             catch (err) { setError(apiErrorDetail(err)); }
           }}>{ko ? "링크 복사" : "Copy link"}</button></>}
