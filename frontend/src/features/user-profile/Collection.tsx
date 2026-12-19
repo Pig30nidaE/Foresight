@@ -40,7 +40,7 @@ export default function Collection({ profile, visitor = false, onAccessLost }: C
   const { t, language } = useTranslation();
   const ko = language === "ko";
   const [page, setPage] = useState(1);
-  const [index, setIndex] = useState<number | null>(null);
+  const [selection, setSelection] = useState<{ number: number; id?: string } | null>(null);
   const visible = !visitor || profile.collection_public;
   const cards = useQuery({
     queryKey: ["brilliant-cards", visitor, profile.id, page],
@@ -60,13 +60,27 @@ export default function Collection({ profile, visitor = false, onAccessLost }: C
 
   const total = cards.data?.total ?? profile.collection_count ?? 0;
   const first = total - (page - 1) * pageSize;
-  const number = first - (index ?? 0);
-  const card = index !== null && !cards.isError ? cards.data?.items[index] : null;
+  // New cards are prepended. Track the open card by identity and use its
+  // collection number to follow it across a page boundary after a refresh.
+  const items = cards.isSuccess ? cards.data.items : undefined;
+  const index = !selection || !items ? -1 : selection.id
+    ? items.findIndex(item => item.id === selection.id) : first - selection.number;
+  const card = items?.[index];
+  const number = card ? first - index : selection?.number ?? 0;
+  if (selection && cards.isSuccess && !cards.isFetching) {
+    if (card) {
+      if (selection.id !== card.id || selection.number !== number) setSelection({ id: card.id, number });
+    } else {
+      const target = Math.floor((total - number) / pageSize) + 1;
+      if (target === page || target < 1) setSelection(null);
+      else setPage(target);
+    }
+  }
   const moveBy = (delta: number) => {
     if (!card || total < 2) return;
     const next = (total - number + delta + total) % total;
     setPage(Math.floor(next / pageSize) + 1);
-    setIndex(next % pageSize);
+    setSelection({ number: total - next });
   };
   const heading = ko ? "명수 컬렉션" : "Brilliant collection";
   return (
@@ -99,7 +113,7 @@ export default function Collection({ profile, visitor = false, onAccessLost }: C
         <>
           <div className={styles.grid}>
             {cards.data.items.map((item, i) => (
-              <button type="button" key={item.id} className={`${styles.card} ${editions[(first - i) % 4]}`} onClick={() => setIndex(i)} aria-haspopup="dialog">
+              <button type="button" key={item.id} className={`${styles.card} ${editions[(first - i) % 4]}`} onClick={() => setSelection({ id: item.id, number: first - i })} aria-haspopup="dialog">
                 <div className={styles.byline}><small>{serial(first - i)}</small><Move card={item} /></div>
                 <CardBoard card={item} />
                 <div className={styles.caption}>
@@ -112,8 +126,8 @@ export default function Collection({ profile, visitor = false, onAccessLost }: C
           <Pager page={page} onPage={setPage} size={pageSize} total={total} />
         </>
       )}
-      {visible && index !== null && (
-        <ProfileDialog title={heading} width={540} customHeader className={`${styles.expanded} ${editions[number % 4] ?? styles.jade}`} onClose={() => setIndex(null)} onKeyDown={(event) => {
+      {visible && selection && (
+        <ProfileDialog title={heading} width={540} customHeader className={`${styles.expanded} ${editions[number % 4] ?? styles.jade}`} onClose={() => setSelection(null)} onKeyDown={(event) => {
           if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
             event.preventDefault();
             moveBy(event.key === "ArrowLeft" ? -1 : 1);
@@ -122,7 +136,7 @@ export default function Collection({ profile, visitor = false, onAccessLost }: C
           <header className={styles.expandedHeader}>
             <small>{card && serial(number)}</small>
             <h2>What Foresight!</h2>
-            <button type="button" onClick={() => setIndex(null)} aria-label={ko ? "닫기" : "Close"}><X size={20} /></button>
+            <button type="button" onClick={() => setSelection(null)} aria-label={ko ? "닫기" : "Close"}><X size={20} /></button>
           </header>
           {card ? (
             <>
@@ -134,7 +148,7 @@ export default function Collection({ profile, visitor = false, onAccessLost }: C
                 <button type="button" disabled={total === 1} aria-label={t("forum.pagination.next")} onClick={() => moveBy(1)}><ChevronRight /></button>
               </footer>
             </>
-          ) : cards.isPending ? <Loading /> : <ErrorMessage error={cards.error} retry={cards.refetch} />}
+          ) : cards.isError ? <ErrorMessage error={cards.error} retry={cards.refetch} /> : <Loading />}
         </ProfileDialog>
       )}
     </section>
