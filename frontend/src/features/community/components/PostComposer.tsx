@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, useCallback, useMemo, useRef, useState } from "react";
+import { Activity, memo, useCallback, useMemo, useRef, useState } from "react";
 import { isAxiosError } from "axios";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -15,7 +15,7 @@ import { forumPostHref } from "@/shared/lib/forumPostHref";
 import { createBoardPost, createForumPost, saveArticleDraft, shareArticleDraft, updateForumPost, type ArticleDraft, type BoardKind, type DraftRevision, type Paper } from "../api";
 import { articleKinds, FORUM_BODY_LIMIT, FORUM_TITLE_LIMIT, label, PAPER_LIMITS, paperLimitError, topics } from "../lib/forumPaper";
 import { emptyPaper, moveLabel, positionLine, type Attachment, type Manuscript } from "../lib/manuscript";
-import { variationLine } from "../lib/forumChess";
+import { variationLine, type PgnReplayPosition } from "../lib/forumChess";
 import { paragraph, readBlocks, writeBlocks } from "../lib/paperBlocks";
 import { useCommunityAccount } from "../lib/useCommunityAccount";
 import { refreshPublishedPosts, refreshSavedArticles } from "../lib/refreshPublishedPosts";
@@ -25,6 +25,7 @@ import BoardComposer from "./BoardComposer";
 import CommunityDialog from "./CommunityDialog";
 import ForumPaperEditor from "./ForumPaperEditor";
 import ForumPositionFigure from "./ForumPositionFigure";
+import type { ReplayControl } from "./ForumPgnReplay";
 import styles from "./forum-paper.module.css";
 
 type Props = {
@@ -35,6 +36,10 @@ type Props = {
 };
 
 type Dialog = "save" | "publish" | "share";
+
+const BranchOptions = memo(function BranchOptions({ positions, ko }: { positions: PgnReplayPosition[]; ko: boolean }) {
+  return positions.map((_, i) => <option key={i} value={i}>{i ? moveLabel(positions, i, true) : ko ? "처음" : "Start"}</option>);
+});
 
 export default function PostComposer({ board, initial, initialRevision, onClose }: Props) {
   const { language, t } = useTranslation();
@@ -98,6 +103,11 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
     if ("variation" in changes || "variation_ply" in changes || "ply" in changes) setAlternativeStep(null);
     setPaper(prev => ({ ...prev, ...changes }));
   }, []);
+  const replay = useMemo<ReplayControl>(() => ({
+    step: alternativeStep ?? current,
+    variation: alternativeStep !== null,
+    select: (step, variation) => variation ? setAlternativeStep(step) : changePaper({ ply: step }),
+  }), [alternativeStep, current, changePaper]);
   const openDialog = (next: Dialog) => { setError(""); setMessage(""); setDialog(next); };
   const closeDialog = () => { if (!busy) { setError(""); setDialog(undefined); } };
   const shareUrl = shareToken && typeof window !== "undefined" ? `${window.location.origin}/forum?shared=${encodeURIComponent(shareToken)}` : "";
@@ -234,15 +244,11 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
         onBoardOpen={() => setBoardOpen(true)} thumbnail={thumbnail} setThumbnail={setThumbnail} />
       <aside className="min-w-0">
         {hasBoard ? <>
-          <ForumPositionFigure fen={attachment.fen_initial} pgn={attachment.pgn_text} annotations={attachment.board_annotations} paper={paper}
-            control={{
-              step: alternativeStep ?? current,
-              variation: alternativeStep !== null,
-              select: (step, variation) => variation ? setAlternativeStep(step) : changePaper({ ply: step }),
-            }} />
+          <ForumPositionFigure fen={attachment.fen_initial} pgn={attachment.pgn_text} annotations={attachment.board_annotations}
+            positions={positions} paper={paper} control={replay} />
           <div className={styles.metadata}>
             <label>{ko ? "대안" : "Alternative"} <select aria-label={ko ? "시작 수" : "Branch from"} value={paper.variation_ply} onChange={e => changePaper({ variation_ply: Number(e.target.value) })}>
-              {positions.map((_, i) => <option key={i} value={i}>{i ? moveLabel(positions, i, true) : ko ? "처음" : "Start"}</option>)}
+              <BranchOptions positions={positions} ko={ko} />
             </select></label>
             <input aria-label={ko ? "대안 수순" : "Alternative moves"} placeholder={ko ? "대안 수순 (SAN)" : "Alternative line (SAN)"} value={paper.variation} maxLength={PAPER_LIMITS.variation} onChange={e => changePaper({ variation: e.target.value })} />
           </div>

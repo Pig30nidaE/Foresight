@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useMemo, useState, type KeyboardEvent } from "react";
+import { memo, useCallback, useId, useMemo, useState, type KeyboardEvent } from "react";
 import Link from "next/link";
 import { ChartNoAxesCombined, ChevronFirst, ChevronLast, ChevronLeft, ChevronRight } from "lucide-react";
 import { Chessboard } from "react-chessboard";
@@ -27,6 +27,22 @@ type Props = {
   published?: boolean;
   control?: ReplayControl;
 };
+
+const MoveRow = memo(function MoveRow({ row, index, branch, select }: {
+  row: PgnReplayPosition[]; index: number; branch: boolean; select: ReplayControl["select"];
+}) {
+  const ko = useTranslation().language === "ko";
+  if (row.length < 2) return null;
+  return <div>
+    <b>{branch ? (ko ? "대안" : "Alt.") : (ko ? "실전" : "Game")}</b>
+    <div>{row.map((_, i) => {
+      if (!i) return null;
+      const current = i === index;
+      return <button key={i} type="button" ref={current ? observeCurrentMove : undefined} aria-current={current ? "step" : undefined}
+        aria-label={moveLabel(row, i, true)} onClick={() => select(i, branch)}>{moveLabel(row, i)}</button>;
+    })}</div>
+  </div>;
+});
 
 export default function ForumPgnReplay({ positions, pgn, annotations, paper, board, published, control }: Props) {
   const { language, t } = useTranslation();
@@ -57,10 +73,11 @@ export default function ForumPgnReplay({ positions, pgn, annotations, paper, boa
   const analysisLabel = ko ? "분석에서 열기" : "Open in analysis";
   const analyze = <Link className={styles.iconButton} href={analysisHref(fen, published && !alt ? pgn : null, index)} title={analysisLabel} aria-label={analysisLabel}><ChartNoAxesCombined size={19} aria-hidden /></Link>;
 
-  function select(target: number, branch = Boolean(alt)) {
-    if (control) control.select(target, branch);
+  const onSelect = control?.select;
+  const select = useCallback((target: number, branch = Boolean(alt)) => {
+    if (onSelect) onSelect(target, branch);
     else setCursor({ step: target, variation: branch });
-  }
+  }, [alt, onSelect]);
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     switch (e.key) {
@@ -71,18 +88,6 @@ export default function ForumPgnReplay({ positions, pgn, annotations, paper, boa
       default: return;
     }
     e.preventDefault();
-  }
-  function moves(row: PgnReplayPosition[], branch: boolean) {
-    if (row.length < 2) return null;
-    return <div>
-      <b>{branch ? (ko ? "대안" : "Alt.") : (ko ? "실전" : "Game")}</b>
-      <div>{row.map((_, i) => {
-        if (!i) return null;
-        const current = i === index && branch === Boolean(alt);
-        return <button key={i} type="button" ref={current ? observeCurrentMove : undefined} aria-current={current ? "step" : undefined}
-          aria-label={moveLabel(row, i, true)} onClick={() => select(i, branch)}>{moveLabel(row, i)}</button>;
-      })}</div>
-    </div>;
   }
   const black = fen.split(" ")[1] === "b";
   const turn = black ? (ko ? "흑 차례" : "Black to move") : (ko ? "백 차례" : "White to move");
@@ -95,7 +100,8 @@ export default function ForumPgnReplay({ positions, pgn, annotations, paper, boa
       </div>
       {board && <div className={styles.caption}><span>{paper?.opening || turn}{index > 0 && `　/　${moveLabel(line, index, true)}`}</span>{analyze}</div>}
       {(positions.length > 1 || alternative?.length) ? <div className={styles.moves}>
-        {moves(positions, false)}{alternative && moves(alternative, true)}
+        <MoveRow row={positions} index={alt ? -1 : index} branch={false} select={select} />
+        {alternative && alternative.length > 1 && <MoveRow row={alternative} index={alt ? index : -1} branch select={select} />}
       </div> : null}
       {note && <p className={styles.note}>{note}</p>}
       {pgn && <details className={styles.rawPgn}>
