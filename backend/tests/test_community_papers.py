@@ -71,6 +71,15 @@ def test_do_not_publish_a_partial_game_on_a_parse_error(pgn):
         validate_pgn_optional(pgn)
 
 
+@pytest.mark.parametrize("newline", ["\r", "\r\n", "\n"])
+def test_line_comments_do_not_hide_the_next_move_or_another_game(newline):
+    pgn = newline.join(['[Event "Study"]', '', '1. e4 ; comment', '1... c5 *'])
+    validate_pgn_optional(pgn)
+    assert thumbnail_fen_for_post(pgn, None) == thumbnail_fen_for_post("1. e4 c5 *", None)
+    with pytest.raises(ValueError):
+        validate_pgn_optional(pgn + newline + "1. d4 *")
+
+
 def test_brackets_escaped_quotes_and_windows_line_endings_in_headers_are_not_extra_tags():
     pgn = '[Event "Match [A] \\"Open\\""] \r\n[White "김"]\r\n\r\n1.e4 *'
     validate_pgn_optional(pgn)

@@ -177,6 +177,13 @@ def test_study_thumbnail_follows_the_selected_variation_not_the_mainline():
     assert error.value.status_code == 422
 
 
+def test_study_keeps_original_carriage_returns_but_replays_past_line_comments():
+    pgn = '[FEN "4k3/8/8/8/8/8/p7/4K3 b - - 0 34"]\r\r34... a1=N ; knight\r35. Kd2 *'
+    saved = _study_values(StudyInput(title="Study", pgn=pgn, path=[0, 0]))
+    assert saved["fen"] == "4k3/8/8/8/8/8/3K4/n7 b - - 1 35"
+    assert saved["pgn"] == pgn
+
+
 def test_study_custom_position_without_moves():
     fen = '4k3/8/8/8/8/8/p7/4K3 b - - 0 34'
     pgn = f'[SetUp "1"]\n[FEN "{fen}"]\n\n*'

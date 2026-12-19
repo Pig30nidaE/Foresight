@@ -32,8 +32,11 @@ _PGN_TOKEN = re.compile(
 _CASTLE = re.compile(r"(?:O-O(?:-O)?|0-0(?:-0)?)[+#]?")
 
 
-def validate_pgn_structure(text: str) -> None:
+def validated_pgn_stream(text: str) -> StringIO:
+    """Give the token check and the chess reader the same logical lines."""
     text = text.removeprefix("\ufeff")
+    if "\r" in text:
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
     offset = depth = 0
     has_move = finished = awaiting_move = False
     while offset < len(text):
@@ -76,6 +79,7 @@ def validate_pgn_structure(text: str) -> None:
             raise ValueError("Invalid PGN move")
     if depth or awaiting_move or not (has_move or finished):
         raise ValueError("Incomplete PGN")
+    return StringIO(text)
 
 
 class _AnalysisReader(chess.pgn.GameBuilder):
@@ -86,8 +90,7 @@ class _AnalysisReader(chess.pgn.GameBuilder):
 
 def read_analysis_game(text: str) -> tuple[chess.pgn.Game, chess.Board]:
     """Read one complete, legal standard game before submitting any engine work."""
-    validate_pgn_structure(text)
-    stream = StringIO(text)
+    stream = validated_pgn_stream(text)
     game = chess.pgn.read_game(stream, Visitor=_AnalysisReader)
     if game is None or stream.read().strip():
         raise ValueError("Expected a single PGN game")

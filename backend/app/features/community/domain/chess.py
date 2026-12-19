@@ -7,7 +7,7 @@ from threading import Lock
 import chess
 import chess.pgn
 
-from app.shared.services.pgn_parser import validate_pgn_structure
+from app.shared.services.pgn_parser import validated_pgn_stream
 
 
 class _ValidateGame(chess.pgn.BaseVisitor[bool]):
@@ -20,8 +20,7 @@ class _ValidateGame(chess.pgn.BaseVisitor[bool]):
 def validate_pgn_optional(pgn_text: str | None) -> None:
     if not pgn_text or not pgn_text.strip():
         return
-    validate_pgn_structure(pgn_text)
-    stream = StringIO(pgn_text)
+    stream = validated_pgn_stream(pgn_text)
     if not chess.pgn.read_game(stream, Visitor=_ValidateGame) or stream.read().strip():
         raise ValueError("Expected a single PGN game")
 
@@ -83,7 +82,7 @@ def thumbnail_fen_for_post(
                     return cached
         diagram = _Diagram(ply)
         try:
-            fen = chess.pgn.read_game(StringIO(pgn_text), Visitor=lambda: diagram)
+            fen = chess.pgn.read_game(StringIO(pgn_text, newline=None), Visitor=lambda: diagram)
         except _ReachedPly:
             fen = diagram.result()
         except ValueError:
