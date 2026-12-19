@@ -56,15 +56,22 @@ export default function ForumPaperEditor({ title, setTitle, blocks, setBlocks, p
     const i = Math.min(active.current, blocks.length - 1);
     const current = blocks[i];
     const field = fields.current.get(i);
-    const cursor = field?.selectionStart;
-    const span = cursor != null && current.type === "prose";
-    const left = span ? current.text.slice(0, cursor) : "";
-    const right = span ? current.text.slice(block.type === "table" ? cursor : field?.selectionEnd) : "";
-    const index = span && !left ? i : i + 1;
-    const inserted = [block, paragraph(right)];
-    if (span && left) inserted.unshift(paragraph(left));
-    setBlocks(blocks.toSpliced(span ? i : i + 1, span ? 1 : 0, ...inserted));
-    focus(block.type === "table" ? index + 1 : index);
+    const table = block.type === "table";
+    const converting = !table && (current.type === "heading" || current.type === "quote")
+      && field && field.selectionStart !== field.selectionEnd;
+    if (!field || (current.type !== "prose" && !converting)) {
+      setBlocks(blocks.toSpliced(i + 1, 0, block, paragraph()));
+      focus(i + (table ? 2 : 1));
+      return;
+    }
+    const left = current.text.slice(0, field.selectionStart);
+    const right = current.text.slice(table ? field.selectionStart : field.selectionEnd);
+    const inserted = [block];
+    if (left) inserted.unshift({ ...current, text: left });
+    if (right) inserted.push({ ...current, text: right });
+    else if (table || blocks[i + 1]?.type !== "prose") inserted.push(paragraph());
+    setBlocks(blocks.toSpliced(i, 1, ...inserted));
+    focus(i + Number(Boolean(left)) + Number(table));
   }
   function format(type: "heading" | "quote" | "bold" | "list" | "code" | "footnote") {
     const i = fields.current.has(active.current) ? active.current : blocks.findIndex(item => item.type === "prose");
