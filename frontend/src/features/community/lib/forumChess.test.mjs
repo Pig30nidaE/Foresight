@@ -24,6 +24,16 @@ test("a variation cannot omit a move, pass a turn or keep only its legal prefix"
   assert.deepEqual(variationLine(start.fen, "  "), []);
 });
 
+test("quoted player names and extended tags do not hide a Black-start continuation", () => {
+  const start = "4k3/8/8/8/8/8/p7/4K3 b - - 0 34";
+  const pgn = `[White "QA \\"king\\""]\r\n[FEN "${start}"]\r\n[Source_2 "Lab"]\r\n\r\n34... a1=N 35. Kd2 *`;
+  const record = readPgnRecord(pgn);
+  assert.equal(record.pgn, pgn);
+  assert.equal(record.start, start);
+  assert.deepEqual(record.moves, ["a2a1n", "e1d2"]);
+  assert.equal(positionsFromPgnText(pgn).at(-1).fen, "4k3/8/8/8/8/8/3K4/n7 b - - 1 35");
+});
+
 test("escaped PGN lines are retained on edit and ignored during main-line replay", () => {
   const pgn = '% Export\n[Event "Study"]\n\n1.e4 {note\n% still a comment}\n% ignored\n1... c5 *';
   const record = readPgnRecord(pgn);

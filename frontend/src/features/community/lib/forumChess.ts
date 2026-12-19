@@ -191,6 +191,16 @@ function replayGame(pgn: string) {
   if (/^%/m.test(pgn)) {
     pgn = pgn.replace(/\{[^}]*\}|;[^\r\n]*|^%[^\r\n]*(?:\r?\n|$)/gm, token => token.startsWith("%") ? "" : token);
   }
+  // chess.js only needs FEN for playback, but rejects digits in tag names
+  // and escaped quotes in player names. Leave the manuscript's PGN untouched.
+  const tag = /\s*\[([A-Za-z0-9_]+)[ \t]+"(?:[^"\\\r\n]|\\.)*"\][ \t]*(?=\r?$|\r)/my;
+  let offset = 0;
+  let setup = "";
+  for (let match; (match = tag.exec(pgn));) {
+    if (match[1].toLowerCase() === "fen") setup = match[0].trim() + "\n\n";
+    offset = tag.lastIndex;
+  }
+  if (offset) pgn = setup + pgn.slice(offset).trimStart();
   const game = new Chess();
   game.loadPgn(pgn, { strict: false });
   return game;
