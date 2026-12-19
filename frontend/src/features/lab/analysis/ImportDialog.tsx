@@ -20,7 +20,8 @@ function preview(game: Analysis, ko: boolean, source: Source) {
     if (ko) return `${turn === "w" ? "백" : "흑"} 차례　/　${number}번째 수`;
     return `${turn === "w" ? "White" : "Black"} to move　/　Move ${number}`;
   }
-  const count = line.at(-1)?.move?.number ?? 0;
+  const last = line.at(-1)?.move;
+  const count = last ? last.number - Number(number) + 1 : 0;
   const result = ({ "1-0": ko ? "백 승" : "White wins", "0-1": ko ? "흑 승" : "Black wins", "1/2-1/2": ko ? "무승부" : "Draw" } as Record<string, string>)[headers.Result];
   return `${ko ? `${count}수` : `${count} ${count === 1 ? "move" : "moves"}`}${result ? `, ${result}` : ""}${headers.Opening ? `　/　${headers.Opening}` : ""}`;
 }
