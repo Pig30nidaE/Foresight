@@ -6,11 +6,14 @@ import time
 from collections.abc import Awaitable, Callable
 from email.utils import parsedate_to_datetime
 from itertools import islice
+from typing import TypeVar
 from weakref import WeakValueDictionary
 
 import httpx
 
 from app.models.schemas import GameSummary
+
+_T = TypeVar("_T")
 
 
 def provider_object(payload: bytes | str) -> dict:
@@ -22,6 +25,21 @@ def provider_object(payload: bytes | str) -> dict:
     if not isinstance(data, dict) or data.get("error"):
         raise httpx.DecodingError("Expected a provider object")
     return data
+
+
+def provider_field(row: dict | None, key: str, kind: type[_T]) -> _T | None:
+    """An absent optional field is normal; the wrong JSON type is a bad export."""
+    value = row.get(key) if row is not None else None
+    if value is not None and type(value) is not kind:  # bool is not a JSON integer
+        raise httpx.DecodingError(f"Invalid provider field: {key}")
+    return value
+
+
+def provider_accuracy(row: dict | None, key: str) -> float | None:
+    value = row.get(key) if row is not None else None
+    if value is not None and (type(value) not in (int, float) or not 0 <= value <= 100):
+        raise httpx.DecodingError("Invalid accuracy")
+    return value
 
 
 class ProviderRateLimitedError(Exception):

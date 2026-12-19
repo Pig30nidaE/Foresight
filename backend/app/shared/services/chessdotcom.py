@@ -10,7 +10,9 @@ from datetime import datetime, timezone
 from typing import List, Optional
 from app.core.config import settings
 from app.models.schemas import PlayerProfile, GameSummary, GameResult, Platform
-from app.shared.services.platform_client import GameHistoryCache, ProviderRequests, provider_object
+from app.shared.services.platform_client import (
+    GameHistoryCache, ProviderRequests, provider_accuracy, provider_field, provider_object,
+)
 
 # PGN 헤더 추출용 정규식
 _RE_ECO         = re.compile(r'\[ECO "([^"]+)"\]')
@@ -260,7 +262,7 @@ class ChessDotComService:
                             continue
                         if raw.get("rules", "chess") != "chess":
                             continue
-                        speed = raw.get("time_class")
+                        speed = provider_field(raw, "time_class", str)
                         if time_class == "all":
                             if speed not in {"rapid", "blitz", "bullet"}:
                                 continue
@@ -274,17 +276,19 @@ class ChessDotComService:
     def _parse_game(self, raw: dict, username: str) -> GameSummary:
         white = raw.get("white", {})
         black = raw.get("black", {})
-        white_name = white.get("username", "").lower()
+        white_name = provider_field(white, "username", str) or ""
+        black_name = provider_field(black, "username", str) or ""
 
-        side = "white" if white_name == username.lower() else "black"
-        result = self._map_result(raw[side].get("result", ""))
+        player = username.lower()
+        side = "white" if white_name.lower() == player else "black" if black_name.lower() == player else None
+        result = self._map_result(raw[side].get("result", "")) if side else GameResult.draw
 
         # ECO 코드: PGN 헤더에서 추출
-        pgn = raw.get("pgn", "") or ""
+        pgn = provider_field(raw, "pgn", str) or ""
         eco_match = _RE_ECO.search(pgn)
         eco_code = eco_match.group(1) if eco_match else None
 
-        eco_url = raw.get("eco", "") or ""
+        eco_url = provider_field(raw, "eco", str)
 
         # 오프닝 이름 결정 (우선순위)
         # 1순위: PGN 헤더 [Opening "..."] + [Variation "..."] — chess.com Review와 동일한 명칭
@@ -307,20 +311,20 @@ class ChessDotComService:
         return GameSummary(
             game_id=str(raw.get("uuid") or raw["url"]),
             platform=Platform.chessdotcom,
-            white=white.get("username", ""),
-            black=black.get("username", ""),
+            white=white_name,
+            black=black_name,
             result=result,
-            time_class=raw.get("time_class", ""),
+            time_class=provider_field(raw, "time_class", str) or "",
             opening_eco=eco_code,
             opening_name=opening_name,
             pgn=pgn if pgn else None,
             played_at=_unix_to_iso(raw.get("end_time")),
-            url=raw.get("url"),
-            rating_white=white.get("rating"),
-            rating_black=black.get("rating"),
-            rated=raw.get("rated"),
-            final_fen=raw.get("fen"),
-            accuracy=(raw.get("accuracies") or {}).get(side),
+            url=provider_field(raw, "url", str),
+            rating_white=provider_field(white, "rating", int),
+            rating_black=provider_field(black, "rating", int),
+            rated=provider_field(raw, "rated", bool),
+            final_fen=provider_field(raw, "fen", str),
+            accuracy=provider_accuracy(provider_field(raw, "accuracies", dict), side) if side else None,
             cp_evals=_parse_cp_evals(pgn),
         )
 

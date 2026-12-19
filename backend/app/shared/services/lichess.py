@@ -15,7 +15,9 @@ from urllib.parse import quote
 from app.core.config import settings
 from app.models.schemas import PlayerProfile, GameSummary, GameResult, Platform
 from app.shared.services import opening_db
-from app.shared.services.platform_client import GameHistoryCache, ProviderRateLimitedError, ProviderRequests, provider_object
+from app.shared.services.platform_client import (
+    GameHistoryCache, ProviderRateLimitedError, ProviderRequests, provider_accuracy, provider_field, provider_object,
+)
 
 # PGN CP eval 추출 (Lichess evals=true 요청 시 포함됨)
 _RE_EVAL = re.compile(r'\[%eval\s+([+-]?(?:\d+\.?\d*|#[+-]?\d+))\]')
@@ -29,7 +31,7 @@ class LichessRateLimitedError(ProviderRateLimitedError):
 
 def _build_pgn(raw: dict, w_disp: str, b_disp: str, played_at: str) -> Optional[str]:
     """Reconstruct exports lacking pgnInJson from SAN and centisecond clocks."""
-    moves_str = (raw.get("moves") or "").strip()
+    moves_str = (provider_field(raw, "moves", str) or "").strip()
     if not moves_str:
         return None
 
@@ -43,9 +45,9 @@ def _build_pgn(raw: dict, w_disp: str, b_disp: str, played_at: str) -> Optional[
 
     date_str = played_at[:10].replace("-", ".") if played_at else "????.??.??"
 
-    tc_obj = raw.get("clock") or {}
-    initial = tc_obj.get("initial")
-    increment = tc_obj.get("increment")
+    tc_obj = provider_field(raw, "clock", dict)
+    initial = provider_field(tc_obj, "initial", int)
+    increment = provider_field(tc_obj, "increment", int)
     tc_str = f"{initial}+{increment}" if initial is not None and increment is not None else "-"
 
     opening = raw.get("opening") or {}
@@ -67,8 +69,9 @@ def _build_pgn(raw: dict, w_disp: str, b_disp: str, played_at: str) -> Optional[
             continue
         if player.get("rating") is not None:
             lines.append(f'[{side.title()}Elo "{player["rating"]}"]')
-        if player.get("ratingDiff") is not None:
-            lines.append(f'[{side.title()}RatingDiff "{player["ratingDiff"]:+d}"]')
+        change = provider_field(player, "ratingDiff", int)
+        if change is not None:
+            lines.append(f'[{side.title()}RatingDiff "{change:+d}"]')
     if eco:
         lines.append(f'[ECO "{eco}"]')
     if opening_name:
@@ -76,15 +79,17 @@ def _build_pgn(raw: dict, w_disp: str, b_disp: str, played_at: str) -> Optional[
     lines.append("")  # blank line before moves
 
     move_tokens = moves_str.split()
-    clocks = raw.get("clocks")  # centiseconds, alternates white/black
+    clocks = provider_field(raw, "clocks", list)  # centiseconds, alternates white/black
     parts: list = []
     move_num = 1
     for i, san in enumerate(move_tokens):
         if i % 2 == 0:
             parts.append(f"{move_num}.")
         parts.append(san)
-        if isinstance(clocks, list) and i < len(clocks):
-            total_s, fraction = divmod(int(clocks[i]), 100)
+        # A missing clock belongs to this ply. Never shift later clocks to fill it.
+        clock = clocks[i] if clocks and i < len(clocks) else None
+        if type(clock) is int and clock >= 0:
+            total_s, fraction = divmod(clock, 100)
             h, remainder = divmod(total_s, 3600)
             m, s = divmod(remainder, 60)
             suffix = f".{fraction:02d}" if fraction else ""
@@ -142,20 +147,11 @@ def _quote_user_path(username: str) -> str:
     return quote(_api_username(username), safe="")
 
 
-def _side_user_id(side: dict) -> str:
-    u = side.get("user")
-    if isinstance(u, dict):
-        return str(u.get("id") or u.get("name") or "").strip().lower()
-    return ""
-
-
-def _side_display_name(side: dict) -> str:
-    u = side.get("user")
-    if isinstance(u, dict) and u.get("name"):
-        return str(u["name"])
-    if side.get("aiLevel") is not None:
-        return "Stockfish"
-    return "?"
+def _side_identity(side: dict) -> tuple[str, str]:
+    user = provider_field(side, "user", dict)
+    uid = provider_field(user, "id", str) or ""
+    name = provider_field(user, "name", str) or uid
+    return uid.strip().lower(), name or ("Stockfish" if side.get("aiLevel") is not None else "?")
 
 
 class LichessService:
@@ -290,7 +286,7 @@ class LichessService:
                         timestamp = raw.get("createdAt")
                         tied = tied + 1 if timestamp == last else 1
                         last = timestamp
-                        if raw.get("status") in {"aborted", "created", "started", "noStart"}:
+                        if provider_field(raw, "status", str) in {"aborted", "created", "started", "noStart"}:
                             continue
                         if standard and raw.get("variant", "standard") != "standard":
                             continue
@@ -319,10 +315,8 @@ class LichessService:
         white = players.get("white") if isinstance(players.get("white"), dict) else {}
         black = players.get("black") if isinstance(players.get("black"), dict) else {}
 
-        w_id = _side_user_id(white)
-        b_id = _side_user_id(black)
-        w_disp = _side_display_name(white)
-        b_disp = _side_display_name(black)
+        w_id, w_disp = _side_identity(white)
+        b_id, b_disp = _side_identity(black)
 
         def _matches(uid: str, disp: str) -> bool:
             d = disp.strip().lower() if disp else ""
@@ -345,21 +339,20 @@ class LichessService:
             logger.warning("Lichess game could not be attributed to a side; defaulting to draw")
             result = GameResult.draw
 
-        opening = raw.get("opening", {}) if isinstance(raw.get("opening"), dict) else {}
-        speed = raw.get("speed") or perf_type or ""
-        player = white if user_is_white else black
+        opening = provider_field(raw, "opening", dict)
+        speed = provider_field(raw, "speed", str) or perf_type or ""
+        player = white if user_is_white else black if user_is_black else None
 
-        eco_code: Optional[str] = opening.get("eco")
+        eco_code = provider_field(opening, "eco", str)
         # Lichess가 제공하는 이름이 우선 (이미 동일 DB 사용)
         # 누락 시 opening_db로 fallback
-        opening_name: Optional[str] = opening.get("name")
+        opening_name = provider_field(opening, "name", str)
         if not opening_name and eco_code:
             opening_name = opening_db.get_name_by_eco(eco_code)
 
         played_at = _lichess_ts_to_iso(raw.get("createdAt"))
-        pgn_out = raw.get("pgn") or _build_pgn(raw, w_disp, b_disp, played_at)
-        ma = raw.get("analysis")
-        move_analysis = ma if isinstance(ma, list) else None
+        pgn_out = provider_field(raw, "pgn", str) or _build_pgn(raw, w_disp, b_disp, played_at)
+        move_analysis = provider_field(raw, "analysis", list)
 
         return GameSummary(
             game_id=str(raw.get("id", "") or ""),
@@ -367,18 +360,18 @@ class LichessService:
             white=w_disp,
             black=b_disp,
             result=result,
-            time_class=str(speed),
+            time_class=speed,
             opening_eco=eco_code,
             opening_name=opening_name,
             pgn=pgn_out,
             played_at=played_at,
             url=f"https://lichess.org/{raw.get('id', '')}",
-            rating_white=white.get("rating"),
-            rating_black=black.get("rating"),
-            rated=raw.get("rated"),
-            final_fen=raw.get("lastFen"),
-            rating_change=player.get("ratingDiff"),
-            accuracy=(player.get("analysis") or {}).get("accuracy"),
+            rating_white=provider_field(white, "rating", int),
+            rating_black=provider_field(black, "rating", int),
+            rated=provider_field(raw, "rated", bool),
+            final_fen=provider_field(raw, "lastFen", str),
+            rating_change=provider_field(player, "ratingDiff", int),
+            accuracy=provider_accuracy(provider_field(player, "analysis", dict), "accuracy"),
             cp_evals=_parse_cp_evals(pgn_out or "") if move_analysis else None,
             move_analysis=move_analysis,
         )

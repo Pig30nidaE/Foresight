@@ -457,6 +457,57 @@ async def test_analysis_keeps_all_speeds_and_last_twenty_results_in_order(record
 
 
 @pytest.mark.anyio
+async def test_missing_lichess_clock_does_not_move_an_opponents_clock_or_judgment(records):
+    game = {
+        "id": "partial", "speed": "blitz", "moves": "e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6",
+        "players": {"white": {"user": {"id": "abe"}, "ratingDiff": 0}, "black": {"user": {"name": "Bea"}}},
+        "clock": {"initial": 60, "increment": 1},
+        "clocks": [6000, 5700, None, 5600, 2751, -1, 0, False],
+        "analysis": [None, None, None, {"judgment": {"name": "Mistake"}}, {"judgment": {"name": "Blunder"}}],
+    }
+    async with records(lambda _: Response(200, json=game)) as client:
+        item, = (await client.get("/games/lichess/Abe")).json()
+        assert item["rating_change"] == 0 and item["accuracy"] is None and item["rating_white"] is None
+        assert "Nf3 Nc6 {[%clk 0:00:56]} 3. Bb5 {[%clk 0:00:27.51]} a6 4. Ba4 {[%clk 0:00:00]} Nf6" in item["pgn"]
+        mine = (await client.get("/stats/time-pressure/lichess/Abe")).json()["overall"]["mine"]
+        theirs = (await client.get("/stats/time-pressure/lichess/Bea")).json()["overall"]["mine"]
+        assert (mine["total_moves"], mine["avg_time_spent"], mine["pressure_moves"]) == (3, 28.51, 2)
+        assert mine["under_pressure_quality"]["blunders"] == 1
+        assert (theirs["total_moves"], theirs["avg_time_spent"], theirs["pressure_moves"]) == (2, 2, 0)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("platform", ["lichess", "chess.com"])
+async def test_malformed_provider_fields_fail_before_caching_and_recover(records, platform):
+    if platform == "lichess":
+        white = {"user": {"name": "Abe"}, "analysis": {"accuracy": 0}}
+        base = {"id": "one", "players": {"white": white}, "moves": "e4 e5"}
+        bad = [{"clock": []}, {"moves": ["private-marker"]}, {"opening": {"eco": []}},
+               {"players": {"white": {**white, "ratingDiff": "?"}}},
+               {"players": {"white": {**white, "analysis": {"accuracy": False}}}}]
+    else:
+        base = {"uuid": "one", "end_time": 123, "white": {"username": "Abe"},
+                "black": {"username": None}, "accuracies": {"white": 0}}
+        bad = [{"accuracies": []}, {"accuracies": {"white": 105}}, {"white": {"username": ["private-marker"]}}]
+    bad.extend([{"pgn": {"private-marker": 1}}, {"rated": "private-marker"}])
+    rows = iter([{**base, **patch} for patch in bad] + [base])
+
+    def provider(request):
+        if request.url.path.endswith("/archives"):
+            return Response(200, json={"archives": ["https://provider.test/player/abe/games/1970/01"]})
+        row = next(rows)
+        return Response(200, json=row if platform == "lichess" else {"games": [row]})
+
+    async with records(provider) as client:
+        url = f"/games/{platform}/Abe"
+        for _ in bad:
+            response = await client.get(url)
+            assert response.status_code == 502 and "private-marker" not in response.text
+        recovered, = (await client.get(url)).json()
+        assert recovered["game_id"] == "one" and recovered["accuracy"] == 0
+
+
+@pytest.mark.anyio
 async def test_mixed_fractional_and_whole_seconds_in_provider_clocks(records):
     row = {
         "id": "clocks", "speed": "blitz",
