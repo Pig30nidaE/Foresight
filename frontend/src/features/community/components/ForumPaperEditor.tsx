@@ -115,12 +115,14 @@ export default function ForumPaperEditor({ title, setTitle, blocks, setBlocks, p
       <button type="button" aria-expanded={more} onClick={() => setMore(!more)} aria-label={ko ? "추가 도구" : "More tools"}><MoreHorizontal size={17} /></button>
       <button type="button" className={styles.insert} onClick={onBoardOpen}><Import size={15} />{ko ? "국면 삽입" : "Insert position"}</button>
     </div>
-    {more && <div className={styles.metadata}>
+    {/* Folding tools must not destroy an in-flight upload or enable a second one. */}
+    <div className={more ? styles.metadata : "hidden"}>
       <button type="button" className={styles.iconButton} disabled={source} title={ko ? "목록" : "List"} aria-label={ko ? "목록" : "List"} onClick={() => format("list")}><List size={16} /></button>
       <button type="button" className={styles.iconButton} disabled={source} aria-label={ko ? "수순 표기" : "Move notation"} onClick={() => format("code")}><Code2 size={16} /></button>
       <button type="button" className={styles.button} aria-pressed={source} onClick={() => { if (source) setBlocks(readBlocks(writeBlocks(blocks))); setSource(!source); }}>{source ? (ko ? "문단 편집" : "Blocks") : "Markdown"}</button>
       <ForumImageUploadButton {...uploadProps} onUploaded={appendImage} />
-      <ForumImageUploadButton {...uploadProps} label={t("forum.thumbnail.upload")} onUploaded={setThumbnail} />
+      {/* Removing the current thumbnail also cancels its pending replacement. */}
+      <ForumImageUploadButton key={thumbnail} {...uploadProps} label={t("forum.thumbnail.upload")} onUploaded={setThumbnail} />
       {thumbnail && <>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={thumbnail} alt={t("forum.thumbnail.upload")} />
@@ -128,7 +130,7 @@ export default function ForumPaperEditor({ title, setTitle, blocks, setBlocks, p
       </>}
       <input value={paper.opening} aria-label={ko ? "오프닝" : "Opening"} placeholder={ko ? "오프닝" : "Opening"} maxLength={PAPER_LIMITS.opening} onChange={e => changePaper({ opening: e.target.value })} />
       <input value={paper.discussion} aria-label={ko ? "관련 토론" : "Related discussion"} placeholder={ko ? "관련 토론 · 게시글 링크" : "Board discussion URL"} onChange={e => changePaper({ discussion: e.target.value.replace(/^.*\/board\//, "").split(/[?#]/)[0] })} />
-    </div>}
+    </div>
     <textarea className={styles.titleInput} rows={1} maxLength={FORUM_TITLE_LIMIT} aria-label={t("forum.titleLabel")} placeholder={t("forum.titleLabel")} value={title}
       onChange={e => setTitle(e.target.value.replace(/[\r\n]+/g, " "))} onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); summary.current?.focus(); } }} />
     <label className={styles.abstract}><b>{ko ? "초록" : "Abstract"}</b><textarea ref={summary} rows={1} maxLength={2000} placeholder={ko ? "요약" : "Summary"} value={paper.abstract} onChange={e => changePaper({ abstract: e.target.value })} /></label>

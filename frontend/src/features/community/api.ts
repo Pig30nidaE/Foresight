@@ -304,10 +304,12 @@ export const recognizeBoardImage = async (
 export const uploadForumImage = async (
   token: string,
   file: File,
+  signal: AbortSignal,
 ): Promise<UploadImageResponse> => {
   const form = new FormData();
   form.append("file", file);
   const { data } = await api.post<UploadImageResponse>("/forum/upload", form, {
+    signal,
     headers: {
       ...authHeaders(token),
       "Content-Type": "multipart/form-data",
