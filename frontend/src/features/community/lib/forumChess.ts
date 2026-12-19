@@ -13,19 +13,16 @@ export const EMPTY_BOARD_FEN: string = (() => {
 
 /** 텍스트로 붙여 넣은 FEN을 보드에 반영할 수 있게 정규화. 실패 시 null */
 export function applyFenStringToBoard(raw: string): string | null {
-  const t = raw.trim();
-  if (!t) return null;
-  try {
-    return new Chess(t).fen();
-  } catch {
-    try {
-      const c = new Chess();
-      c.load(t, { skipValidation: true });
-      return c.fen();
-    } catch {
-      return null;
-    }
-  }
+  const text = raw.trim();
+  if (!text || text.length > 120) return null;
+  const [pieces, turn, rights = "-", ep = "-", half = "0", full = "1", extra] = text.split(/\s+/);
+  if (extra || (turn !== "b" && turn !== "w") ||
+      (ep !== "-" && !(turn === "w" ? /^[a-h]6$/ : /^[a-h]3$/).test(ep)) ||
+      !/^\d{1,6}$/.test(half) || !/^\d{1,6}$/.test(full) || Number(full) === 0) return null;
+  // A diagram can have missing kings. Relaxed loading also silently drops
+  // unknown pieces and duplicate kings, so require a lossless placement.
+  const fen = new Chess(text, { skipValidation: true }).fen();
+  return fen.startsWith(`${pieces} ${turn} ${rights} `) ? fen : null;
 }
 
 export function positionDataToFen(position: PositionDataType): string | null {

@@ -149,24 +149,17 @@ async def update_post(*, db: AsyncSession, me: User, post_id: str, body: PostUpd
         post.title = body.title.strip()
     if body.body is not None:
         post.body = body.body
-    if "pgn_text" in patch:
-        post.pgn_text = body.pgn_text
-    if "fen_initial" in patch:
-        post.fen_initial = body.fen_initial
-    if "board_annotations" in patch:
-        try:
-            if body.board_annotations is None:
-                post.board_annotations = None
-            else:
-                post.board_annotations = validate_board_annotations_payload(body.board_annotations)
-        except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     if "thumbnail_image_url" in patch:
         post.thumbnail_image_url = body.thumbnail_image_url
-
     try:
-        validate_pgn_optional(post.pgn_text)
-        validate_fen_optional(post.fen_initial)
+        if "pgn_text" in patch:
+            validate_pgn_optional(body.pgn_text)
+            post.pgn_text = body.pgn_text
+        if "fen_initial" in patch:
+            validate_fen_optional(body.fen_initial)
+            post.fen_initial = body.fen_initial
+        if "board_annotations" in patch:
+            post.board_annotations = validate_board_annotations_payload(body.board_annotations)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 

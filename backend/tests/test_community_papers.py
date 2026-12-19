@@ -9,7 +9,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.db.models.forum import Comment, Post, User
-from app.features.community.domain.chess import thumbnail_fen_for_post, validate_pgn_optional
+from app.features.community.domain.chess import thumbnail_fen_for_post, validate_fen_optional, validate_pgn_optional
 from app.features.community.services.forum_read_service import _decode_cursor, _encode_cursor, _ordered_threaded_comments
 from app.features.community.services.forum_service import delete_comment, delete_post, update_comment, update_post
 from app.features.community.services.saved_articles import save_draft
@@ -35,6 +35,18 @@ def test_threads_keep_visible_replies_after_moderation_and_sort_within_each_pare
     comments = [comment(8, 3), comment(3, hidden=True), comment(7, 2), comment(5, 2, hidden=True),
                 comment(2), comment(9, 4), comment(6, 2), comment(4, deleted=True), comment(1)]
     assert [c.id for c in _ordered_threaded_comments(comments)] == [1, 2, 6, 7, 8, 9]
+
+
+def test_diagram_editor_accepts_partial_positions_but_not_lossy_fen():
+    for fen in ("8/8/8/8/8/8/8/8 w - - 0 1", "8/8/8/3k4/8/8/8/8 b - - 0 5",
+                "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 27"):
+        validate_fen_optional(fen)
+        assert thumbnail_fen_for_post(None, fen) == fen
+    for invalid in ("not a fen", "7/8/8/8/8/8/8/8 w - - 0 1", "8/8/8/8/8/8/8/KK6 w - - 0 1",
+                    "8/8/8/8/8/8/8/8 w KK - 0 1", "8/8/8/8/8/8/8/8 w - a3 0 1",
+                    "8/8/8/8/8/8/8/8 b - - 0 0"):
+        with pytest.raises(ValueError):
+            validate_fen_optional(invalid)
 
 
 def test_diagrams_follow_only_the_main_line_including_setup_positions():

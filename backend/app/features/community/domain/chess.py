@@ -1,3 +1,4 @@
+import re
 from collections import OrderedDict
 from hashlib import sha256
 from io import StringIO
@@ -25,7 +26,18 @@ def validate_pgn_optional(pgn_text: str | None) -> None:
 def validate_fen_optional(fen: str | None) -> None:
     if not fen or not fen.strip():
         return
-    chess.Board(fen)
+    board = chess.Board(fen)
+    # Diagrams may be incomplete, but their placement must round-trip through
+    # the editor, which cannot represent a second king or variant markers.
+    pieces, *fields = fen.split()
+    if pieces != board.board_fen() or pieces.count("K") > 1 or pieces.count("k") > 1:
+        raise ValueError("Invalid diagram placement")
+    if len(fields) >= 2 and not re.fullmatch(r"-|K?Q?k?q?", fields[1]):
+        raise ValueError("Invalid castling rights")
+    if board.ep_square is not None and chess.square_rank(board.ep_square) != (5 if board.turn else 2):
+        raise ValueError("Invalid en passant square")
+    if any(not re.fullmatch(r"[0-9]{1,6}", token) for token in fields[3:]) or (len(fields) == 5 and not int(fields[4])):
+        raise ValueError("Invalid FEN counters")
 
 
 class _ReachedPly(Exception):
