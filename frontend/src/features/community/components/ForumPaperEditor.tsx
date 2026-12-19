@@ -1,11 +1,11 @@
 "use client";
 
-import { useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { memo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { Bold, Code2, Import, List, MoreHorizontal, PenLine } from "lucide-react";
 import { useTranslation } from "@/shared/lib/i18n";
 import {
   blankTable, nextFootnoteNumber, paragraph, readBlocks, readCaption, referenceCaption,
-  referenceFields, removeBlock, writeBlocks, type PaperBlock,
+  referenceFields, removeBlock, writeBlocks, type PaperBlock, type TextBlock,
 } from "../lib/paperBlocks";
 import { FORUM_BODY_LIMIT, FORUM_TITLE_LIMIT, PAPER_LIMITS } from "../lib/forumPaper";
 import type { Paper } from "../api";
@@ -29,6 +29,27 @@ type Props = {
   thumbnail: string | null;
   setThumbnail: (url: string | null) => void;
 };
+
+type TextFieldProps = {
+  block: TextBlock;
+  index: number;
+  hint: string;
+  activeRef: RefObject<number>;
+  fieldsRef: RefObject<Map<number, HTMLTextAreaElement>>;
+  setBlocks: Props["setBlocks"];
+};
+
+const TextField = memo(function TextField({ block, index, hint, activeRef, fieldsRef, setBlocks }: TextFieldProps) {
+  const field = <textarea ref={el => { if (el) fieldsRef.current.set(index, el); else fieldsRef.current.delete(index); }}
+    className={block.type === "heading" ? styles.subheading : block.type === "quote" ? styles.quote : undefined}
+    aria-label={hint} placeholder={!index || block.type !== "prose" ? hint : undefined} rows={1} value={block.text}
+    onFocus={() => { activeRef.current = index; }}
+    onChange={e => {
+      const text = e.target.value;
+      setBlocks(current => current.with(index, { ...block, text }));
+    }} />;
+  return block.type === "footnote" ? <label className={styles.footnote}><b>{hint}</b>{field}</label> : field;
+});
 
 export default function ForumPaperEditor({ title, setTitle, blocks, setBlocks, paper, changePaper, move, canUpload, onUploadChange, setError, onBoardOpen, thumbnail, setThumbnail }: Props) {
   const { t, language } = useTranslation();
@@ -144,28 +165,28 @@ export default function ForumPaperEditor({ title, setTitle, blocks, setBlocks, p
     <textarea className={styles.titleInput} rows={1} maxLength={FORUM_TITLE_LIMIT} aria-label={t("forum.titleLabel")} placeholder={t("forum.titleLabel")} value={title}
       onChange={e => setTitle(e.target.value.replace(/[\r\n]+/g, " "))} onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); summary.current?.focus(); } }} />
     <label className={styles.abstract}><b>{ko ? "초록" : "Abstract"}</b><textarea ref={summary} rows={1} maxLength={2000} placeholder={ko ? "요약" : "Summary"} value={paper.abstract} onChange={e => changePaper({ abstract: e.target.value })} /></label>
-    {source ? <textarea rows={12} aria-label="Markdown" maxLength={FORUM_BODY_LIMIT} value={writeBlocks(blocks)} onChange={e => setBlocks([paragraph(e.target.value)])} /> : <div className={styles.blocks}>
+    {source ? <textarea rows={12} aria-label="Markdown" maxLength={FORUM_BODY_LIMIT} value={writeBlocks(blocks)} onChange={e => setBlocks([paragraph(e.target.value)])} /> : <div className={styles.blocks} onKeyDown={e => {
+      const i = active.current;
+      if (e.nativeEvent.isComposing || fields.current.get(i) !== e.target) return;
+      const block = blocks[i];
+      if (e.key === "Enter" && !e.shiftKey && block.type === "heading") {
+        e.preventDefault();
+        if (blocks[i + 1]?.type !== "prose") setBlocks(blocks.toSpliced(i + 1, 0, paragraph()));
+        focus(i + 1, 0);
+      }
+      if (e.key === "Backspace" && "text" in block && !block.text && blocks.length > 1) {
+        e.preventDefault();
+        remove(i);
+      }
+    }}>
       {blocks.map((block, i) => {
-        if (block.type === "table") return <PaperTable key={i} rows={block.rows} onChange={rows => setBlocks(blocks.with(i, { type: "table", rows }))} onRemove={() => remove(i)} />;
+        if (block.type === "table") return <PaperTable key={i} rows={block.rows} index={i} setBlocks={setBlocks} onRemove={() => remove(i)} />;
         if (block.type === "reference") return <div key={i} className={styles.footnote}>
           <b>{block.label}</b><a target="_blank" rel="noopener noreferrer" href={block.url} className="text-chess-analysis underline">{readCaption(block.caption)}</a>
           <button type="button" className={styles.iconButton} aria-label={ko ? "참고문헌 편집" : "Edit reference"} onClick={() => setReference(i)}><PenLine size={15} /></button>
         </div>;
         const hint = block.type === "heading" ? (ko ? "소제목" : "Heading") : block.type === "quote" ? (ko ? "인용" : "Quote") : block.type === "footnote" ? `${ko ? "각주" : "Note"} ${block.number}` : t("forum.body");
-        const field = <textarea key={i} ref={el => { if (el) fields.current.set(i, el); else fields.current.delete(i); }}
-          className={block.type === "heading" ? styles.subheading : block.type === "quote" ? styles.quote : undefined}
-          aria-label={hint} placeholder={!i || block.type !== "prose" ? hint : undefined} rows={1} value={block.text}
-          onFocus={() => { active.current = i; }} onChange={e => setBlocks(blocks.with(i, { ...block, text: e.target.value }))}
-          onKeyDown={e => {
-            if (e.nativeEvent.isComposing) return;
-            if (e.key === "Enter" && !e.shiftKey && block.type === "heading") {
-              e.preventDefault();
-              if (blocks[i + 1]?.type !== "prose") setBlocks(blocks.toSpliced(i + 1, 0, paragraph()));
-              focus(i + 1, 0);
-            }
-            if (e.key === "Backspace" && !block.text && blocks.length > 1) { e.preventDefault(); remove(i); }
-          }} />;
-        return block.type === "footnote" ? <label key={i} className={styles.footnote}><b>{hint}</b>{field}</label> : field;
+        return <TextField key={i} index={i} block={block} hint={hint} activeRef={active} fieldsRef={fields} setBlocks={setBlocks} />;
       })}
     </div>}
     {move && <div className={styles.moveNote}>
