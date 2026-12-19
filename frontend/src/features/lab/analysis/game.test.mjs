@@ -34,6 +34,20 @@ test("extending a recorded line preserves annotations, variations and the correc
   assert.throws(() => appendMainLine(pgn, game.line[1].fen, ["g4"]));
 });
 
+test("an engine line can follow an existing fork, extend it, or fail without changing the source", () => {
+  const game = fromPgn("1. e4 e5 (1... c5 {private} 2. Nf3) 2. Bc4 1-0", 1);
+  const before = exportPgn(game).pgn;
+  const extended = play(game, ["c5", "Nf3", "d6", "d4"]);
+  assert.equal(extended.line[extended.ply].comment, "private");
+  assert.equal(extended.line.at(-1).move.san, "d4");
+  assert.equal(extended.headers.Result, "1-0");
+  assert.equal(fromPgn(exportPgn(extended).pgn).line.at(-1).move.san, "Bc4");
+  assert.throws(() => play(game, ["c5", "Nf3", "d6", "Qh8"]));
+  assert.equal(exportPgn(game).pgn, before);
+  assert.equal(play(game, []).ply, 1);
+  assert.throws(() => play(game, Array(600).fill("Nf3")), /Too many moves/);
+});
+
 test("a continuation after a black underpromotion retains the custom position and sidelines", () => {
   const fen = "4k3/8/8/8/8/8/p7/4K3 b - - 0 34";
   const pgn = `[SetUp "1"]\n[FEN "${fen}"]\n\n34... a1=N (34... a1=Q+) *`;

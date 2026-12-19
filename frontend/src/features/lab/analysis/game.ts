@@ -188,8 +188,8 @@ export function follow(game: Analysis, from: number, branch: Position): Analysis
 }
 
 // Replace just the affected spine; off-path branches retain their identities.
-function replaceAt(line: Position[], index: number, updated: Position): Position[] {
-  const result = line.slice();
+function replaceAt(line: Position[], index: number, updated: Position, length = line.length): Position[] {
+  const result = line.slice(0, length);
   result[index] = updated;
   for (let i = index - 1; i >= 0; --i) {
     const next = line[i].next.slice();
@@ -214,7 +214,8 @@ export function threefold({ line, ply }: Analysis) {
 
 export function updateNote(game: Analysis, note: string) {
   const current = game.line[game.ply];
-  return { ...game, line: replaceAt(game.line, game.ply, { ...current, comment: note.trim() }) };
+  const comment = note.trim();
+  return current.comment === comment ? game : { ...game, line: replaceAt(game.line, game.ply, { ...current, comment }) };
 }
 
 export function removeMove(game: Analysis): Analysis {
@@ -222,33 +223,43 @@ export function removeMove(game: Analysis): Analysis {
   if (!ply) return game;
   const parent = line[ply - 1];
   const next = parent.next.filter(node => node !== line[ply]);
-  const prefix = replaceAt(line.slice(0, ply), ply - 1, { ...parent, next });
-  const main = line.slice(0, ply).every((node, i) => node.next[0] === line[i + 1]);
+  const prefix = replaceAt(line, ply - 1, { ...parent, next }, ply);
+  const main = prefix.every((_, i) => line[i].next[0] === line[i + 1]);
   return { ...game, headers: main ? { ...game.headers, Result: "*" } : game.headers, line: extend(prefix), ply: ply - 1 };
 }
 
 export function play(game: Analysis, moves: string[]): Analysis {
-  let { line, headers } = game;
   const { ply } = game;
+  if (!moves.length) return game;
+  if (ply + moves.length > MAX_PLY) throw Error("Too many moves");
+  let { line, headers } = game;
   const board = new Chess(line[ply].fen);
-  let current = line[ply];
-  let index = ply;
-  for (const san of moves) {
-    if (index >= MAX_PLY) throw Error("Too many moves");
+  let appending = false;
+  let extendsMain = false;
+  for (let i = 0; i < moves.length; i++) {
+    const index = ply + i;
+    const current = line[index];
     const number = board.moveNumber();
-    const move = board.move(san, { strict: true });
-    let next = current.next.find(n => n.move?.san === move.san);
-    if (!next) {
-      next = child(move, number);
-      line = replaceAt(line.slice(0, index + 1), index, { ...current, next: [...current.next, next] });
-      if (!current.next.length && line.every((p, i) => !i || line[i - 1].next[0] === p)) {
-        const result = board.isCheckmate() ? (move.color === "w" ? "1-0" : "0-1") : board.isDraw() ? "1/2-1/2" : "*";
-        headers = { ...headers, Result: result };
+    const move = board.move(moves[i], { strict: true });
+    if (!appending) {
+      const existing = current.next.find(n => n.move?.san === move.san);
+      if (existing) {
+        if (line[index + 1] !== existing) line = extend([...line.slice(0, index + 1), existing]);
+        continue;
       }
+      // Detach the shared prefix once. All subsequent nodes belong to this
+      // continuation, even if a later move fails and the edit is discarded.
+      extendsMain = !current.next.length && line.every((p, j) => !j || line[j - 1].next[0] === p);
+      line = replaceAt(line, index, { ...current, next: current.next.slice() }, index + 1);
+      appending = true;
     }
-    if (line[index + 1] !== next) line = extend([...line.slice(0, index + 1), next]);
-    current = next;
-    index++;
+    const next = child(move, number);
+    line[index].next.push(next);
+    line.push(next);
+  }
+  if (extendsMain) {
+    const result = board.isCheckmate() ? (board.turn() === "b" ? "1-0" : "0-1") : board.isDraw() ? "1/2-1/2" : "*";
+    headers = { ...headers, Result: result };
   }
   return { ...game, headers, line, ply: ply + 1 };
 }
