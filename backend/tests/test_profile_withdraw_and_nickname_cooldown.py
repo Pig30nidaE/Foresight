@@ -49,16 +49,15 @@ async def test_update_profile_changes_nickname_after_cooldown(monkeypatch):
     db = MagicMock()
     db.get = AsyncMock(return_value=me)
     db.commit = AsyncMock()
-    db.refresh = AsyncMock()
 
-    async def _fake_me_response(_db, _me):
+    async def _fake_me_response(_db, _me, *, collection_count):
         return SimpleNamespace(display_name=_me.display_name)
 
     monkeypatch.setattr(profile_service, "_is_protected_account", lambda _u: False)
     monkeypatch.setattr(profile_service, "_is_display_name_taken", AsyncMock(return_value=False))
     monkeypatch.setattr(profile_service, "_me_response", _fake_me_response)
 
-    await profile_service.update_my_profile_handler(
+    result = await profile_service.update_my_profile_handler(
         request=SimpleNamespace(),
         payload=ProfileUpdateRequest(display_name="New Name"),
         claims={},
@@ -66,10 +65,9 @@ async def test_update_profile_changes_nickname_after_cooldown(monkeypatch):
         me=me,
     )
 
-    assert me.display_name == "New Name"
+    assert result.display_name == me.display_name == "New Name"
     assert me.display_name_changed_at > previous_changed_at
     db.commit.assert_awaited_once()
-    db.refresh.assert_awaited_once_with(me)
 
 
 @pytest.mark.anyio

@@ -140,7 +140,7 @@ def _to_saved_analyzed_game_item(row: SavedAnalyzedGame | Row) -> SavedAnalyzedG
     )
 
 
-async def _me_response(db: AsyncSession, me: User) -> MeResponse:
+async def _me_response(db: AsyncSession, me: User, *, collection_count: int | None = None) -> MeResponse:
     norm = None if me.signup_completed else normalize_email(me.email)
     masked_conflict = mask_email_for_display(norm) if norm and await has_email_conflict(db, me.id, norm) else None
     needs_email_verification = False
@@ -158,7 +158,7 @@ async def _me_response(db: AsyncSession, me: User) -> MeResponse:
         chesscom_username=me.chesscom_username,
         lichess_username=me.lichess_username,
         collection_public=me.collection_public,
-        collection_count=await review_service.collection_count(db, me.id),
+        collection_count=collection_count if collection_count is not None else await review_service.collection_count(db, me.id),
         customization=me.customization,
         display_name_changed_at=me.display_name_changed_at,
         display_name_change_available_at=_display_name_change_available_at(me),
@@ -330,10 +330,13 @@ async def update_my_profile_handler(
             me.display_name_changed_at = now
             changed = True
 
+    collection_count = None
     if payload.customization is not None:
         selection = ProfileCustomization.model_validate({**me.customization, **data["customization"]})
-        if selection.required_cards and await review_service.collection_count(db, me.id) < selection.required_cards:
-            raise HTTPException(status_code=403, detail="Profile item is not unlocked")
+        if required := selection.required_cards:
+            collection_count = await review_service.collection_count(db, me.id)
+            if collection_count < required:
+                raise HTTPException(status_code=403, detail="Profile item is not unlocked")
         data["customization"] = selection.model_dump()
 
     required_fields = ("profile_public", "collection_public", "customization")
@@ -344,20 +347,19 @@ async def update_my_profile_handler(
             setattr(me, key, data[key])
             changed = True
 
-    if not changed:
-        return await _me_response(db, me)
+    if changed:
+        try:
+            await db.commit()
+        except IntegrityError as exc:
+            await db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="이미 사용 중인 닉네임입니다.",
+            ) from exc
 
-    try:
-        await db.commit()
-    except IntegrityError as exc:
-        await db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="이미 사용 중인 닉네임입니다.",
-        ) from exc
-
-    await db.refresh(me)
-    return await _me_response(db, me)
+    # lock_profile refreshed the row and sessions retain it through commit.
+    # Return this edit's values, not a later writer's settings.
+    return await _me_response(db, me, collection_count=collection_count)
 
 
 async def withdraw_my_account_handler(
