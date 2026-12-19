@@ -1,4 +1,5 @@
-import type { AnalyzedMove, Platform, PlayerAnalysis, ReviewLine } from "@/shared/types";
+import { validateFen } from "chess.js";
+import type { AnalyzedMove, BothPlayersAnalysis, Platform, PlayerAnalysis, ReviewLine } from "@/shared/types";
 import type { QueueItem } from "./AnalysisQueueContext";
 
 export const CACHE_LIMIT = 8;
@@ -21,14 +22,17 @@ function uci(value: string) {
 function validLine(line: ReviewLine) {
   return !!line && uci(line.uci) && typeof line.san === "string" && typeof line.pv_san === "string" &&
     Number.isInteger(line.rank) && Number.isInteger(line.depth) && Number.isFinite(line.expected_score) &&
-    Number.isFinite(line.wdl?.wins) && Number.isFinite(line.wdl.draws) && Number.isFinite(line.wdl.losses) &&
+    line.expected_score >= 0 && line.expected_score <= 1 &&
+    Number.isInteger(line.wdl?.wins) && Number.isInteger(line.wdl.draws) && Number.isInteger(line.wdl.losses) &&
+    line.wdl.wins >= 0 && line.wdl.draws >= 0 && line.wdl.losses >= 0 &&
+    line.wdl.wins + line.wdl.draws + line.wdl.losses === 1000 &&
     (line.cp === null || Number.isFinite(line.cp)) && (line.mate === null || Number.isFinite(line.mate)) &&
     Array.isArray(line.pv) && line.pv[0] === line.uci && line.pv.every(uci);
 }
 
 function validPlayer(player: PlayerAnalysis, side: AnalyzedMove["color"]) {
   return player?.color === side && typeof player.username === "string" &&
-    (player.accuracy === null || Number.isFinite(player.accuracy)) &&
+    (player.accuracy === null || (Number.isFinite(player.accuracy) && player.accuracy >= 0 && player.accuracy <= 100)) &&
     Number.isInteger(player.unclassified_moves) && !!player.tier_counts && typeof player.tier_counts === "object" &&
     !Array.isArray(player.tier_counts) && Object.values(player.tier_counts).every(Number.isInteger) &&
     Array.isArray(player.analyzed_moves) && player.analyzed_moves.length === player.total_moves;
@@ -39,22 +43,41 @@ function validPlayer(player: PlayerAnalysis, side: AnalyzedMove["color"]) {
 function validMoves(white: PlayerAnalysis, black: PlayerAnalysis) {
   const total = white.total_moves + black.total_moves;
   if (!total || total > 600) return false;
+  const remaining = {
+    white: { ...white.tier_counts, unclassified: white.unclassified_moves },
+    black: { ...black.tier_counts, unclassified: black.unclassified_moves },
+  };
   let next = black.analyzed_moves[0]?.halfmove === 0 ? black : white;
   let previous: string | undefined;
   for (let ply = 0; ply < total; ply++) {
     const move = next.analyzed_moves[ply >> 1];
     if (!move || move.halfmove !== ply || move.color !== next.color ||
         !Number.isInteger(move.move_number) || !uci(move.uci) || typeof move.san !== "string" ||
-        typeof move.fen_before !== "string" || !move.fen_before || typeof move.fen_after !== "string" || !move.fen_after ||
-        (previous !== undefined && move.fen_before !== previous) ||
+        (previous === undefined ? typeof move.fen_before !== "string" || !validateFen(move.fen_before).ok
+          : move.fen_before !== previous) ||
+        typeof move.fen_after !== "string" || !validateFen(move.fen_after).ok ||
+        !move.fen_before.includes(next === white ? " w " : " b ") ||
+        !move.fen_after.includes(next === white ? " b " : " w ") ||
         (move.tier !== null && (typeof move.tier !== "string" || !Object.hasOwn(next.tier_counts, move.tier))) ||
         (move.annotation !== null && typeof move.annotation !== "string") ||
         !Array.isArray(move.top_moves) || !move.top_moves.every(validLine) ||
         (move.played !== null && (!validLine(move.played) || move.played.uci !== move.uci))) return false;
+    remaining[move.color][move.tier ?? "unclassified"]--;
     previous = move.fen_after;
     next = next === white ? black : white;
   }
-  return true;
+  return Object.values(remaining.white).every(n => n === 0) && Object.values(remaining.black).every(n => n === 0);
+}
+
+// Both live passes and restored games reach the same review UI.
+export function validReviewResult(result: BothPlayersAnalysis) {
+  const { white_analysis: white, black_analysis: black, opening } = result;
+  return typeof result.engine === "string" && Number.isFinite(result.nodes_budget) &&
+    (opening == null || (typeof opening === "object" && !Array.isArray(opening) &&
+      (opening.name === undefined || typeof opening.name === "string") &&
+      (opening.eco === undefined || typeof opening.eco === "string"))) &&
+    validPlayer(white, "white") && validPlayer(black, "black") &&
+    result.white_player === white.username && result.black_player === black.username && validMoves(white, black);
 }
 
 export function readCompletedReviews(key: string, supportedDepths: readonly number[]) {
@@ -75,11 +98,7 @@ export function readCompletedReviews(key: string, supportedDepths: readonly numb
         typeof entry.label !== "string" || !supportedDepths.includes(entry.depth) ||
         entry.id !== reviewId(entry.platform, entry.gameId, entry.depth)) continue;
     const { phase, game_id, depth, white_analysis: white, black_analysis: black } = entry.result;
-    if (phase !== "refining" || game_id !== entry.gameId || depth !== entry.depth ||
-        typeof entry.result.engine !== "string" || !Number.isFinite(entry.result.nodes_budget) ||
-        !validPlayer(white, "white") || !validPlayer(black, "black") ||
-        entry.result.white_player !== white.username || entry.result.black_player !== black.username ||
-        !validMoves(white, black)) continue;
+    if (phase !== "refining" || game_id !== entry.gameId || depth !== entry.depth || !validReviewResult(entry.result)) continue;
     const totalMoves = white.total_moves + black.total_moves;
     completed.set(entry.id, { ...storedFields(entry), status: "complete", phase, totalMoves, progress: totalMoves, error: null });
   }

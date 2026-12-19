@@ -75,6 +75,29 @@ test("a malformed, incomplete or mismatched review does not block a later intact
   assert.equal(saved.get(intact.id).reviewProof, undefined);
 });
 
+test("invalid positions, opening labels, accuracy and mismatched grade counts cannot reach a restored review", t => {
+  const data = browser(t, 50000);
+  const damaged = [
+    (p, m) => { m.fen_before = "not a position"; },
+    (p, m) => { m.fen_after = m.fen_before; },
+    (p, m, r) => { r.opening = { name: {} }; },
+    p => { p.accuracy = 101; },
+    p => { p.tier_counts.book = 1; p.unclassified_moves = 0; },
+    p => { p.unclassified_moves = -1; },
+  ].map((change, i) => {
+    const entry = game(`damaged-${i}`);
+    const player = entry.result.white_analysis;
+    change(player, player.analyzed_moves[0], entry.result);
+    return entry;
+  });
+  const intact = game("book");
+  intact.result.white_analysis.analyzed_moves[0].tier = "book";
+  intact.result.white_analysis.tier_counts.book = 1;
+  intact.result.white_analysis.unclassified_moves = 0;
+  data.set("owner", JSON.stringify([intact, ...damaged]));
+  assert.deepEqual([...readCompletedReviews("owner", REVIEW_DEPTHS).keys()], [intact.id]);
+});
+
 test("broken plies, obsolete depth and malformed engine lines cannot displace a valid Black start", t => {
   const data = browser(t, 50000);
   const black = game("black");

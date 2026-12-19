@@ -10,7 +10,7 @@ import { REVIEW_DEPTHS } from "@/shared/lib/gameAnalysisHref";
 import { clearTransfers, settingsKey } from "@/shared/lib/accountStorage";
 import type { BothPlayersAnalysis, Platform, ReviewPhase } from "@/shared/types";
 import { ReviewProgress } from "./reviewProgress";
-import { CACHE_LIMIT, readCompletedReviews, reviewId, writeCompletedReviews } from "./completedReviews";
+import { CACHE_LIMIT, readCompletedReviews, reviewId, validReviewResult, writeCompletedReviews } from "./completedReviews";
 
 export type QueueItemStatus = "queued" | "analyzing" | "complete" | "error";
 
@@ -203,6 +203,7 @@ class AnalysisQueueStore {
         if (controller.signal.aborted) return;
         const patch = review.accept(event, next);
         if (!patch) continue;
+        if (patch.result && !validReviewResult(patch.result)) throw new Error("Invalid game review");
         if (patch.status !== "complete") {
           this.update(next.id, patch);
           continue;
