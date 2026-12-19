@@ -16,7 +16,8 @@ from app.core.config import settings
 from app.models.schemas import PlayerProfile, GameSummary, GameResult, Platform
 from app.shared.services import opening_db
 from app.shared.services.platform_client import (
-    GameHistoryCache, ProviderRateLimitedError, ProviderRequests, provider_accuracy, provider_field, provider_object,
+    GameHistoryCache, ProviderRateLimitedError, ProviderRequests,
+    provider_accuracy, provider_count, provider_field, provider_object,
 )
 
 # PGN CP eval 추출 (Lichess evals=true 요청 시 포함됨)
@@ -182,24 +183,21 @@ class LichessService:
 
         data = provider_object(resp.content)
         canonical = data.get("username") or data.get("id")
-        perfs = data.get("perfs", {})
-        if not isinstance(canonical, str) or not canonical or not isinstance(perfs, dict):
+        if not isinstance(canonical, str) or not canonical.strip():
             raise httpx.DecodingError("Invalid Lichess profile")
-        profile = data.get("profile") if isinstance(data.get("profile"), dict) else {}
-        avatar_url: Optional[str] = None
-        if isinstance(profile.get("image"), str) and profile["image"].startswith("http"):
-            avatar_url = profile["image"]
+        profile = provider_field(data, "profile", dict)
+        image = provider_field(profile, "image", str)
+        country = provider_field(profile, "flag", str) or provider_field(profile, "country", str)
+        perfs = provider_field(data, "perfs", dict)
 
-        def _perf_games(key: str) -> Optional[int]:
-            try:
-                return perfs[key].get("games", None)
-            except (KeyError, TypeError):
-                return None
+        def pool(key: str) -> tuple[int | None, int | None]:
+            perf = provider_field(perfs, key, dict)
+            return provider_count(perf, "games"), provider_field(perf, "rating", int)
 
-        games_bullet    = _perf_games("bullet")
-        games_blitz     = _perf_games("blitz")
-        games_rapid     = _perf_games("rapid")
-        games_classical = _perf_games("classical")
+        games_bullet, rating_bullet = pool("bullet")
+        games_blitz, rating_blitz = pool("blitz")
+        games_rapid, rating_rapid = pool("rapid")
+        games_classical, rating_classical = pool("classical")
         tc_counts = {
             "bullet": games_bullet or 0,
             "blitz": games_blitz or 0,
@@ -209,14 +207,14 @@ class LichessService:
         preferred = max(tc_counts, key=lambda k: tc_counts[k]) if any(tc_counts.values()) else None
 
         return PlayerProfile(
-            username=str(canonical),
+            username=canonical.strip(),
             platform=Platform.lichess,
-            rating_rapid=perfs.get("rapid", {}).get("rating"),
-            rating_blitz=perfs.get("blitz", {}).get("rating"),
-            rating_bullet=perfs.get("bullet", {}).get("rating"),
-            rating_classical=perfs.get("classical", {}).get("rating"),
-            country=profile.get("flag") or profile.get("country") or data.get("country"),
-            avatar_url=avatar_url,
+            rating_rapid=rating_rapid,
+            rating_blitz=rating_blitz,
+            rating_bullet=rating_bullet,
+            rating_classical=rating_classical,
+            country=country or provider_field(data, "country", str),
+            avatar_url=image if image and image.startswith(("http://", "https://")) else None,
             joined=str(data.get("createdAt", "")),
             games_bullet=games_bullet,
             games_blitz=games_blitz,

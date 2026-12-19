@@ -35,6 +35,13 @@ def provider_field(row: dict | None, key: str, kind: type[_T]) -> _T | None:
     return value
 
 
+def provider_count(row: dict | None, key: str) -> int | None:
+    value = provider_field(row, key, int)
+    if value is not None and value < 0:
+        raise httpx.DecodingError("Invalid game count")
+    return value
+
+
 def provider_accuracy(row: dict | None, key: str) -> float | None:
     value = row.get(key) if row is not None else None
     if value is not None and (type(value) not in (int, float) or not 0 <= value <= 100):

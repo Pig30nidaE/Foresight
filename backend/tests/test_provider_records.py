@@ -444,6 +444,40 @@ async def test_failed_profile_is_not_confirmed_as_the_requested_name(records, pl
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("platform", ["lichess", "chess.com"])
+async def test_profile_distinguishes_unplayed_pools_from_bad_counts_and_recovers(records, platform):
+    if platform == "lichess":
+        failures = [{"bullet": []}, {"bullet": {"games": "12"}}, {"blitz": {"games": -1}},
+                    {"blitz": {"rating": False}}, {"bullet": {"games": "private-marker"}}]
+        ready = {"blitz": {"games": 0}, "bullet": None, "rapid": {"rating": 1733, "games": 4}}
+    else:
+        failures = [{"chess_bullet": {"record": []}}, {"chess_bullet": {"record": {"win": "12"}}},
+                    {"chess_blitz": {"record": {"draw": -1}}}, {"chess_blitz": {"last": {"rating": False}}},
+                    {"chess_rapid": {"last": "private-marker"}}]
+        ready = {"chess_bullet": {"record": None}, "chess_blitz": {"last": None, "record": {}},
+                 "chess_rapid": {"record": {"win": 2, "draw": 1, "loss": 1}, "last": {"rating": 1733}}}
+    pools = iter([*failures, {}, ready])
+
+    def provider(request):
+        if request.url.path.endswith("/stats"):
+            return Response(200, json=next(pools))
+        if platform == "lichess":
+            return Response(200, json={"username": "Bea", "perfs": next(pools), "profile": {"flag": "KR"}})
+        return Response(200, json={"username": "Bea", "country": "https://provider.test/country/KR"})
+
+    async with records(provider) as client:
+        url = f"/player/{platform}/bea"
+        for _ in failures:
+            error = await client.get(url)
+            assert error.status_code == 502 and "private-marker" not in error.text
+        assert (await client.get(url)).json()["preferred_time_class"] is None
+        profile = (await client.get(url)).json()
+        assert profile["country"] == "KR" and profile["preferred_time_class"] == "rapid"
+        assert profile["games_bullet"] is None and profile["games_blitz"] == 0
+        assert profile["games_rapid"] == 4 and profile["rating_rapid"] == 1733
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("suffix", ['{"id":', '{"error":"private-marker"}', "null", '{"players":{}}'])
 async def test_truncated_export_never_publishes_partial_history(records, suffix):
     first = json.dumps({"id": "one", "players": {}, "speed": "blitz"}) + "\n"

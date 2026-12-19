@@ -11,7 +11,7 @@ from typing import List, Optional
 from app.core.config import settings
 from app.models.schemas import PlayerProfile, GameSummary, GameResult, Platform
 from app.shared.services.platform_client import (
-    GameHistoryCache, ProviderRequests, provider_accuracy, provider_field, provider_object,
+    GameHistoryCache, ProviderRequests, provider_accuracy, provider_count, provider_field, provider_object,
 )
 
 # PGN 헤더 추출용 정규식
@@ -147,36 +147,36 @@ class ChessDotComService:
         async with self._client(timeout=15) as client:
             profile_resp = await self._requests.get(client, url, headers=self.HEADERS)
             profile = provider_object(profile_resp.content)
-            if not isinstance(profile.get("username"), str) or not profile["username"]:
+            canonical = provider_field(profile, "username", str)
+            if not canonical or not canonical.strip():
                 raise httpx.DecodingError("Missing Chess.com username")
             stats_resp = await self._requests.get(client, f"{url}/stats", headers=self.HEADERS)
 
         stats = provider_object(stats_resp.content)
 
-        def _record_count(key: str) -> Optional[int]:
-            """stats[key].record.win + loss + draw = 누적 게임 수"""
-            try:
-                rec = stats[key]["record"]
-                return rec.get("win", 0) + rec.get("loss", 0) + rec.get("draw", 0)
-            except (KeyError, TypeError):
-                return None
+        def pool(key: str) -> tuple[int | None, int | None]:
+            info = provider_field(stats, key, dict)
+            record = provider_field(info, "record", dict)
+            last = provider_field(info, "last", dict)
+            games = None if record is None else sum(provider_count(record, k) or 0 for k in ("win", "loss", "draw"))
+            return games, provider_field(last, "rating", int)
 
-        games_bullet = _record_count("chess_bullet")
-        games_blitz  = _record_count("chess_blitz")
-        games_rapid  = _record_count("chess_rapid")
+        games_bullet, rating_bullet = pool("chess_bullet")
+        games_blitz, rating_blitz = pool("chess_blitz")
+        games_rapid, rating_rapid = pool("chess_rapid")
         # chess.com 에는 classical 카테고리가 없으므로 None
         tc_counts = {"bullet": games_bullet or 0, "blitz": games_blitz or 0, "rapid": games_rapid or 0}
         preferred = max(tc_counts, key=lambda k: tc_counts[k]) if any(tc_counts.values()) else None
 
         return PlayerProfile(
-            username=profile["username"],
+            username=canonical.strip(),
             platform=Platform.chessdotcom,
-            rating_rapid=self._extract_rating(stats, "chess_rapid"),
-            rating_blitz=self._extract_rating(stats, "chess_blitz"),
-            rating_bullet=self._extract_rating(stats, "chess_bullet"),
+            rating_rapid=rating_rapid,
+            rating_blitz=rating_blitz,
+            rating_bullet=rating_bullet,
             rating_classical=None,
-            country=(profile.get("country") or "").split("/")[-1],
-            avatar_url=profile.get("avatar"),
+            country=(provider_field(profile, "country", str) or "").rsplit("/", 1)[-1],
+            avatar_url=provider_field(profile, "avatar", str),
             joined=str(profile.get("joined", "")),
             games_bullet=games_bullet,
             games_blitz=games_blitz,
@@ -348,9 +348,3 @@ class ChessDotComService:
         if result_str in ("checkmated", "resigned", "timeout", "abandoned", "lose"):
             return GameResult.loss
         return GameResult.draw
-
-    def _extract_rating(self, stats: dict, key: str) -> Optional[int]:
-        try:
-            return stats[key]["last"]["rating"]
-        except (KeyError, TypeError):
-            return None
