@@ -4,8 +4,10 @@ import logging
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from app.api.routes import forum, games
+from app.db import session
 from app.main import app
 
 
@@ -104,8 +106,22 @@ async def test_anonymous_profile_aliases_have_the_same_revocation_policy(client,
 
 
 @pytest.mark.anyio
+async def test_unconfigured_database_is_unavailable_not_an_unhandled_error(monkeypatch):
+    monkeypatch.setattr(session, "engine", None)
+    monkeypatch.setattr(session, "AsyncSessionLocal", None)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.get("/health")).status_code == 200
+        for path in ("users/reader", "forum/posts", "arena/matches"):
+            response = await client.get(f"/api/v1/{path}")
+            assert response.status_code == 503 and "DATABASE_URL" not in response.text
+            assert "no-store" in response.headers["cache-control"]
+            assert response.headers["x-content-type-options"] == "nosniff"
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("error", [
     OperationalError("private query", {}, Exception("internal host")),
+    PoolTimeout("internal connection pool"),
     ConnectionRefusedError(errno.ECONNREFUSED, "internal host"),
     OSError(errno.EADDRNOTAVAIL, "internal host"),
 ])

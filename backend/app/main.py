@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
@@ -126,8 +127,9 @@ async def validation_error(_request: Request, exc: RequestValidationError):
 
 
 @app.exception_handler(OperationalError)
+@app.exception_handler(PoolTimeout)
 @app.exception_handler(OSError)
-async def connection_error(_request: Request, exc: OperationalError | OSError):
+async def connection_error(_request: Request, exc: OperationalError | PoolTimeout | OSError):
     if isinstance(exc, OSError) and exc.errno not in (errno.ECONNREFUSED, errno.EADDRNOTAVAIL):
         raise exc
     logger.warning("Service connection failed: %s", type(exc).__name__)

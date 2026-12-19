@@ -81,7 +81,7 @@ def _creation(request: Request):
 
 def _db():
     if session.engine is None:
-        raise HTTPException(503, "경기 저장소가 연결되지 않았습니다. DATABASE_URL을 확인하세요.")
+        raise HTTPException(503, "경기 저장소에 연결할 수 없습니다.")
     return session.engine
 
 
