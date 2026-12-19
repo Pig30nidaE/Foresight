@@ -477,7 +477,13 @@ async def test_a_complete_small_archive_can_answer_a_larger_request(records):
 
 
 @pytest.mark.anyio
-async def test_http_date_rate_limit_and_expiry_are_shared_across_routes(records, monkeypatch):
+@pytest.mark.parametrize(("header", "seconds"), [
+    (formatdate(1724301110 + 300, usegmt=True), 300), ("2592000", 2592000), ("0", 60),
+    pytest.param("9" * 330, 60, id="timestamp-overflow"),
+    pytest.param("1" * 4400, 60, id="integer-overflow"),
+    ("Sun, 30 Feb 2025 12:00:00 GMT", 60), ("Mon, 09 Nov 2026 16:10:01", 60),
+])
+async def test_provider_rate_limit_and_expiry_are_shared_across_routes(records, monkeypatch, header, seconds):
     from app.shared.services import platform_client
 
     calls = []
@@ -486,14 +492,14 @@ async def test_http_date_rate_limit_and_expiry_are_shared_across_routes(records,
     def provider(request):
         calls.append(request.url.path)
         if len(calls) == 1:
-            return Response(429, headers={"Retry-After": formatdate(now + 300, usegmt=True)})
+            return Response(429, headers={"Retry-After": header})
         return Response(200, text="")
 
     async with records(provider) as client:
         monkeypatch.setattr(platform_client, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
         response = await client.get("/player/lichess/bea")
-        assert response.status_code == 429 and response.headers["retry-after"] == "300"
-        now += 299
+        assert response.status_code == 429 and response.headers["retry-after"] == str(seconds)
+        now += seconds - 1
         blocked = await client.get("/games/lichess/bea")
         assert blocked.status_code == 429 and blocked.headers["retry-after"] == "1"
         now += 1

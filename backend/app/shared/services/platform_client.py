@@ -5,6 +5,7 @@ import math
 import re
 import time
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from itertools import islice
 from typing import TypeVar
@@ -87,15 +88,19 @@ class ProviderRateLimitedError(Exception):
 
 def _cooldown(value: str) -> int:
     """Retry-After permits either seconds or an HTTP date. Keep the provider's one-minute floor."""
-    if value.isdecimal():
-        return max(60, int(value))
     try:
-        retry_at = parsedate_to_datetime(value)
-    except (TypeError, ValueError, OverflowError):
+        if value.isdecimal():
+            seconds = int(value)
+            # A delta must represent a real retry date, just like an HTTP date.
+            datetime.fromtimestamp(time.time() + seconds, tz=timezone.utc)
+        else:
+            retry_at = parsedate_to_datetime(value)
+            if retry_at.tzinfo is None:
+                return 60
+            seconds = math.ceil(retry_at.timestamp() - time.time())
+    except (TypeError, ValueError, OverflowError, OSError):
         return 60
-    if retry_at.tzinfo is None:
-        return 60
-    return max(60, math.ceil(retry_at.timestamp() - time.time()))
+    return max(60, seconds)
 
 
 class ProviderRequests:
