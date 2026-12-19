@@ -148,6 +148,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
+    expose_headers=["Retry-After"],
 )
 
 # 라우터 등록
@@ -169,6 +170,7 @@ async def lichess_rate_limit_handler(_request, exc: LichessRateLimitedError):
     return JSONResponse(
         status_code=503,
         content={"detail": str(exc)},
+        headers={"Retry-After": str(exc.retry_after)},
     )
 
 

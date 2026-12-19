@@ -7,8 +7,10 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from app.api.routes import forum, games
+from app.core.config import settings
 from app.db import session
 from app.main import app
+from app.shared.services.lichess import LichessRateLimitedError
 
 
 @pytest.fixture
@@ -55,6 +57,23 @@ async def test_bad_query_keeps_field_diagnostic_but_not_input(client):
     assert error["loc"] == ["query", "max_games"] and error["msg"]
     assert "private-marker" not in response.text
     assert "no-store" in response.headers["cache-control"]
+
+
+@pytest.mark.anyio
+async def test_browser_can_read_retry_delay_only_from_an_allowed_origin(client, monkeypatch):
+    async def limited(*args, **kwargs):
+        raise LichessRateLimitedError("Lichess", 87)
+
+    monkeypatch.setattr(games, "load_games", limited)
+    path = "/api/v1/games/lichess/player"
+    allowed = settings.ALLOWED_ORIGINS[0]
+    async with client:
+        response = await client.get(path, headers={"Origin": allowed})
+        denied = await client.get(path, headers={"Origin": "https://outside.invalid"})
+    assert response.status_code == 503 and response.headers["retry-after"] == "87"
+    assert response.headers["access-control-allow-origin"] == allowed
+    assert "retry-after" in response.headers["access-control-expose-headers"].lower().split(", ")
+    assert "access-control-allow-origin" not in denied.headers
 
 
 @pytest.mark.anyio
