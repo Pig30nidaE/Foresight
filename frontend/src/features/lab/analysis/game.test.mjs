@@ -116,6 +116,21 @@ test("the serialized study limit includes headers and escaped notes, without tru
   assert.throws(() => fromPgn(oversized.pgn));
 });
 
+test("a missing move cannot be silently removed by importing and exporting the legal prefix", () => {
+  for (const pgn of ["1.e4 e5 2.", "1. e4 1... {missing} *", "1. e4 * 2.", "1. e4 e5 (1... c5 2.) *",
+    "1. e4 e5 2. (1...c5) Nf3 *", "1. e4 e5 ($1 1...c5) *", "1. e4 % hidden moves\ne5 *"]) {
+    assert.throws(() => fromPgn(pgn), pgn);
+  }
+});
+
+test("compact results and comments between a number and its move preserve the whole line", () => {
+  const game = fromPgn("1.e4\n% escaped line\n1... {plan} e5 (1... c5 2. Nf3) 2.Bc4*");
+  assert.equal(game.line[1].comment, "plan");
+  assert.equal(game.line[1].next[1].move.san, "c5");
+  assert.equal(game.line[3].move.san, "Bc4");
+  assert.equal(game.headers.Result, "*");
+});
+
 test("a saved variation path cannot extend past the end of the game", () => {
   assert.throws(() => fromPgn("1. e4 *", 1, [0, 0]));
 });

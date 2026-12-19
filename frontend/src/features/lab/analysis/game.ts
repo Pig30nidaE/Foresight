@@ -118,15 +118,16 @@ export function fromPgn(text: string, ply?: number, path?: number[]): Analysis {
   type Frame = { current: Position; parent?: Position; depth: number; board: Chess; intro?: string };
   let frame: Frame = { current: start, depth: 0, board };
   const stack: Frame[] = [];
-  const tokens = /\s+|;[^\n\r]*|%[^\n\r]*|\{[^}]*\}|[()]|\$\d+|\d+\.{1,3}|\.{3}|[^\s;{}()$]+/gy;
+  const tokens = /\s+|;[^\n\r]*|^%[^\n\r]*|\{[^}]*\}|[()*]|\$\d+|\d+\.{1,3}|\.{3}|[^\s;{}()$*%]+/my;
   tokens.lastIndex = offset;
   let count = 0;
+  let awaitingMove = false;
   let result: string | undefined;
   while (tokens.lastIndex < text.length) {
     const token = tokens.exec(text)?.[0];
     if (!token) throw Error("Malformed PGN");
     const { current, parent, depth }: Frame = frame;
-    if (/^(\s|%|\d+\.|\.\.\.)/.test(token)) continue;
+    if (/^[\s%]/.test(token)) continue;
     if (token.startsWith("{") || token.startsWith(";")) {
       const note = decodeNote((token.startsWith(";") ? token.slice(1) : token.slice(1, -1)).trim());
       if (!note) continue;
@@ -134,6 +135,10 @@ export function fromPgn(text: string, ply?: number, path?: number[]): Analysis {
       else current.comment = appendNote(current.comment, note);
     } else if (result) {
       throw Error("Only one game is supported");
+    } else if (/^(?:\d+\.{1,3}|\.{3})$/.test(token)) {
+      awaitingMove = true;
+    } else if (awaitingMove && (token === "(" || token === ")" || resultToken.test(token))) {
+      throw Error("Missing PGN move");
     } else if (resultToken.test(token)) {
       if (stack.length) throw Error("Unexpected result in variation");
       result = token;
@@ -146,7 +151,7 @@ export function fromPgn(text: string, ply?: number, path?: number[]): Analysis {
       if (!outer || !parent) throw Error("Invalid variation");
       frame = outer;
     } else if (/^(\$\d+|[?!]{1,2})$/.test(token)) {
-      if (!current.move || token.length > 4 || current.nags.length > 16) throw Error("Invalid annotation");
+      if (!parent || token.length > 4 || current.nags.length > 16) throw Error("Invalid annotation");
       current.nags.push(token);
     } else {
       if (++count > MAX_MOVES || depth >= MAX_PLY || token.length > 16) throw Error("Oversized game");
@@ -159,13 +164,14 @@ export function fromPgn(text: string, ply?: number, path?: number[]): Analysis {
         ? game.move({ from: san.slice(0, 2), to: san.slice(2, 4), promotion: san[4] })
         : game.move(san, { strict: true });
       const next = child(move, number);
+      awaitingMove = false;
       if (frame.intro) next.comment = frame.intro;
       if (suffix) next.nags.push(suffix);
       current.next.push(next);
       frame = { current: next, parent: current, depth: depth + 1, board: game };
     }
   }
-  if (stack.length || (!count && !headers.FEN && !result)) throw Error("Incomplete PGN");
+  if (stack.length || awaitingMove || (!count && !headers.FEN && !result)) throw Error("Incomplete PGN");
   if (result) headers.Result = result;
   if (headers.Result && !resultToken.test(headers.Result)) throw Error("Invalid result");
   const line = extend([start], path);
