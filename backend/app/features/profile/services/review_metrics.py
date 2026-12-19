@@ -61,11 +61,18 @@ def _drill(move: dict) -> dict | None:
     }
 
 
+class _ReviewedLine(chess.pgn.GameBuilder):
+    # The engine already checked the whole PGN. Its move events, clocks and
+    # awards belong to the played line, never an annotated alternative.
+    def begin_variation(self):
+        return chess.pgn.SKIP
+
+
 def review_metrics(
     source: ReviewSource, linked_username: str | None, pgn: str, final: dict, moves: list[dict],
 ) -> tuple[dict, dict | None, list[dict]]:
     """The searched player's history is independent from the linked player's rewards."""
-    game = chess.pgn.read_game(io.StringIO(pgn))
+    game = chess.pgn.read_game(io.StringIO(pgn), Visitor=_ReviewedLine)
     linked_color = source.color_for(linked_username)
     color = linked_color or source.perspective
     other = "black" if color == "white" else "white"

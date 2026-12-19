@@ -35,19 +35,25 @@ async def purge_expired_games(db: AsyncSession, *, owner: UUID | None = None) ->
 
 
 async def persist_review(
-    *, user_id: UUID, platform: Platform, source: ReviewSource, proof: str,
+    *, user: User, platform: Platform, source: ReviewSource, proof: str,
     pgn: str, final: dict, moves: list[dict], saved_game_id: UUID | None = None,
 ) -> bool:
-    # The SSE request can outlive the auth dependency. Read the current link and
-    # serialize with account removal or unlinking only at the end of the review.
+    # Compute against the authenticated snapshot without holding a connection
+    # or blocking account edits while parsing the game and building puzzles.
+    user_id = user.id
+    link = User.chesscom_username if platform == Platform.chessdotcom else User.lichess_username
+    username = getattr(user, link.key)
+    summary, report, cards = await asyncio.to_thread(review_metrics, source, username, pgn, final, moves)
+
     async with AsyncSessionLocal.begin() as db:
-        account = (await db.execute(
-            select(User.chesscom_username, User.lichess_username).where(User.id == user_id).with_for_update()
-        )).one_or_none()
+        account = (await db.execute(select(link).where(User.id == user_id).with_for_update())).one_or_none()
         if account is None:
             return False
-        username = account.chesscom_username if platform == Platform.chessdotcom else account.lichess_username
-        summary, report, cards = await asyncio.to_thread(review_metrics, source, username, pgn, final, moves)
+        # A long-running review can outlive a link change. Only a different
+        # playing side (including unlinking) changes the computed awards.
+        current, = account
+        if source.color_for(current) != source.color_for(username):
+            summary, report, cards = await asyncio.to_thread(review_metrics, source, current, pgn, final, moves)
         summary["review_proof"] = proof
         game_id = final["game_id"]
         now = datetime.now(timezone.utc)

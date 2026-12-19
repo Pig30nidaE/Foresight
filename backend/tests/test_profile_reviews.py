@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
+from threading import Event
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -825,6 +826,41 @@ async def test_history_paging_preserves_ties_and_excludes_expired_games(client):
     assert (await http.delete(path)).status_code == 204
     assert (await http.delete(path)).status_code == 404
     assert await fetch(2) == {"total": 50, "items": []}
+
+
+@pytest.mark.anyio
+async def test_profile_edit_during_puzzle_generation_changes_the_awarded_side(client, game, monkeypatch):
+    http, sessions = client
+    http.headers["x-account"] = "first"
+    assert (await http.patch("/me/profile", json={"chesscom_username": "Alice"})).status_code == 200
+    game.pgn = PGN.replace("2. g4", "(1... d5 {[%clk 0:00:02]} 2. d4) 2. g4")
+    payload = {"game_id": game.game_id, "platform": game.platform.value, "pgn": game.pgn,
+               "review_proof": sign_review_game(game, "Alice")}
+    loop = asyncio.get_running_loop()
+    ready, release = asyncio.Event(), Event()
+
+    def paused(*args):
+        result = review_metrics(*args)
+        loop.call_soon_threadsafe(ready.set)
+        assert release.wait(5)
+        return result
+
+    monkeypatch.setattr(review_service, "review_metrics", paused)
+    saving = asyncio.create_task(http.post("/game/stream", json=payload))
+    try:
+        await asyncio.wait_for(ready.wait(), 3)
+        async with sessions.begin() as db:
+            owner = await db.scalar(select(User).where(User.public_id == "first").with_for_update(nowait=True))
+            owner.chesscom_username = "Bob"
+    finally:
+        release.set()
+        response = await saving
+    assert '"complete"' in response.text
+    report = (await http.get("/me/analysis-report")).json()
+    assert report["wins"] == 1 and not report["drills"]
+    assert [(b["bucket"], b["moves"]) for b in report["clock_buckets"]] == [("30+", 0), ("10-29", 1), ("<10", 0)]
+    card, = (await http.get("/me/brilliant-cards")).json()["items"]
+    assert card["color"] == "black" and card["san"] == "e5"
 
 
 @pytest.mark.anyio

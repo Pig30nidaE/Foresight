@@ -265,7 +265,7 @@ async def analyze_game_stream(
             elif event["type"] == "complete" and final_moves is not None:
                 try:
                     saved = await persist_review(
-                        user_id=current_user.id, platform=game_req.platform, source=source,
+                        user=current_user, platform=game_req.platform, source=source,
                         proof=game_req.review_proof, pgn=game_req.pgn, final=event, moves=final_moves,
                         saved_game_id=game_req.saved_game_id,
                     )
