@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { signOut, useSession } from "next-auth/react";
@@ -6,6 +6,7 @@ import { disposeAnalysisQueueForUserKey } from "@/features/dashboard/contexts/An
 import { sessionUserKey } from "@/shared/lib/sessionUserKey";
 import { Check, ChevronDown, LogOut, Pencil, X } from "lucide-react";
 import SettingsModal from "@/shared/components/settings/SettingsModal";
+import { useBeforeDeadline } from "@/shared/hooks/useBeforeDeadline";
 import { useTranslation } from "@/shared/lib/i18n";
 import { clearBackendJwtCache } from "@/shared/lib/backendJwt";
 import { formatPostDateTime } from "@/shared/lib/formatLocaleDate";
@@ -46,11 +47,12 @@ function BasicInfo({ profile }: { profile: MeProfile }) {
   const ko = language === "ko";
   const router = useRouter();
   const [dialog, setDialog] = useState<"photo" | "country" | null>(null);
-  const [editedName, setName] = useState<string>();
+  const [editedName, setName] = useState<{ original: string; value: string }>();
   const [editedCountry, setCountry] = useState<string | null>();
   const [editedPublic, setPublic] = useState<boolean>();
   const [editedCards, setShareCards] = useState<boolean>();
-  const name = editedName ?? profile.display_name;
+  // A rename in another tab invalidates the nickname draft, not privacy or country edits.
+  const name = editedName?.original === profile.display_name ? editedName.value : profile.display_name;
   const country = editedCountry === undefined ? profile.country_code : editedCountry;
   const isPublic = editedPublic ?? profile.profile_public;
   const shareCards = editedCards ?? profile.collection_public;
@@ -67,20 +69,8 @@ function BasicInfo({ profile }: { profile: MeProfile }) {
     save.reset();
   }
   const nextChange = profile.display_name_change_available_at;
-  const [locked, setLocked] = useState(() => !!nextChange && Date.parse(nextChange) > Date.now());
+  const locked = useBeforeDeadline(nextChange ? Date.parse(nextChange) : 0);
   const save = useProfileUpdate();
-
-  useEffect(() => {
-    if (!locked || !nextChange) return;
-    let timer: number;
-    const scheduleUnlock = () => {
-      const remaining = Date.parse(nextChange) - Date.now();
-      if (remaining <= 0) setLocked(false);
-      else timer = window.setTimeout(scheduleUnlock, Math.min(remaining, 2_147_483_647));
-    };
-    scheduleUnlock();
-    return () => window.clearTimeout(timer);
-  }, [locked, nextChange]);
 
   return (
     <section>
@@ -109,7 +99,8 @@ function BasicInfo({ profile }: { profile: MeProfile }) {
       }}>
         <label>
           {t("mypage.label.nickname")}
-          <input id="nickname" className={ui.field} autoComplete="nickname" value={name} disabled={locked || save.isPending} minLength={2} maxLength={50} required onChange={(e) => setName(e.target.value)} />
+          <input id="nickname" className={ui.field} autoComplete="nickname" value={name} disabled={locked || save.isPending} minLength={2} maxLength={50} required
+            onChange={(e) => setName({ original: profile.display_name, value: e.target.value })} />
           {locked && nextChange && <small>{t("mypage.nicknameCooldownHint").replace("{at}", formatPostDateTime(nextChange, language))}</small>}
         </label>
         <div>
@@ -148,7 +139,7 @@ export default function Account({ profile }: { profile: MeProfile }) {
   const edit = ko ? "프로필 꾸미기" : "Customize profile";
   return (
     <div className={styles.account}>
-      <BasicInfo key={profile.display_name_change_available_at} profile={profile} />
+      <BasicInfo key={profile.id} profile={profile} />
       <section className="min-w-0">
         <header className={ui.heading}>
           <h2>{edit}</h2>

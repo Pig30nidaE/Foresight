@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { retryDeadline } from "@/shared/lib/apiErrorDetail";
+import { useEffect, useMemo } from "react";
 import { infiniteQueryOptions, useInfiniteQuery, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSession } from "next-auth/react";
+import { useBeforeDeadline } from "@/shared/hooks/useBeforeDeadline";
+import { retryDeadline } from "@/shared/lib/apiErrorDetail";
 import { getMyReviewIndex, type ReviewIndexItem } from "@/features/user-profile/api";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
 import { useTranslation } from "@/shared/lib/i18n";
@@ -18,7 +19,6 @@ type ProviderResult = { error: unknown; errorUpdatedAt: number };
 
 export function useProviderCooldown(results: readonly (ProviderResult | undefined)[]) {
   const { language } = useTranslation();
-  const [expired, setExpired] = useState(0);
   let until = 0;
   let receivedAt = 0;
   for (const result of results) {
@@ -29,23 +29,8 @@ export function useProviderCooldown(results: readonly (ProviderResult | undefine
       receivedAt = result.errorUpdatedAt;
     }
   }
-  useEffect(() => {
-    if (!until || until <= expired) return;
-    let timer: number;
-    const schedule = () => {
-      window.clearTimeout(timer);
-      const remaining = until - Date.now();
-      if (remaining <= 0) setExpired(until);
-      else timer = window.setTimeout(schedule, Math.min(remaining, 2_147_483_647));
-    };
-    schedule();
-    document.addEventListener("visibilitychange", schedule);
-    return () => {
-      window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", schedule);
-    };
-  }, [until, expired]);
-  if (until <= expired) return null;
+  const limited = useBeforeDeadline(until);
+  if (!limited) return null;
   const deadline = new Date(until);
   const sameDay = deadline.toDateString() === new Date(receivedAt).toDateString();
   const time = deadline.toLocaleString(language === "en" ? "en-US" : "ko-KR", {
