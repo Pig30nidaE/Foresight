@@ -28,14 +28,15 @@ export default function SaveStudy({ game, title, onClose }: { game: Analysis; ti
       if (!token) throw Error("Sign-in required");
       await saveMyStudy(token, { title: name.trim(), pgn, path: pathToCursor(game) }, game.study);
     },
-    onSuccess: () => { void client.invalidateQueries({ queryKey: ["private-studies"] }); },
+    onSettled: () => { void client.invalidateQueries({ queryKey: ["private-studies"] }); },
   });
   const pending = update.isPending || update.isSuccess;
-  const stale = isAxiosError(update.error) && update.error.response?.status === 409;
+  const failure = game.study && isAxiosError(update.error) ? update.error.response?.status : undefined;
+  const stale = failure === 409 || failure === 404;
 
   function save(event: FormEvent) {
     event.preventDefault();
-    if (tooLarge || !name.trim() || pending || status !== "authenticated") return;
+    if (tooLarge || !name.trim() || pending || stale || status !== "authenticated") return;
     update.mutate(undefined, { onSuccess: () => router.push("/mypage?tab=studies") });
   }
 
@@ -49,7 +50,9 @@ export default function SaveStudy({ game, title, onClose }: { game: Analysis; ti
         <span>{ko ? "비공개" : "Private"}</span>
       </div>
       {tooLarge && <p className={styles.error} role="alert">{studySizeHint(ko)}</p>}
-      {update.isError && <p className={styles.error} role="alert">{stale
+      {update.isError && <p className={styles.error} role="alert">{failure === 404
+        ? ko ? "연구를 찾을 수 없습니다. 현재 보드의 변경은 저장되지 않았습니다." : "Study not found. Your board edits were not saved."
+        : failure === 409
         ? ko ? "다른 곳에서 수정한 연구입니다. 현재 보드의 변경은 저장되지 않았습니다." : "This study changed elsewhere. Your board edits were not saved."
         : isNetworkFailure(update.error)
           ? ko ? "연결 후 내 연구에서 저장 여부를 확인해 주세요." : "Reconnect and check My studies to see if the study was saved."
@@ -60,7 +63,7 @@ export default function SaveStudy({ game, title, onClose }: { game: Analysis; ti
         </Transfer>
         {status === "unauthenticated" ? <Transfer game={game} title={name} disabled={tooLarge} action="signin" className={styles.save}>
           {ko ? "로그인 후 저장" : "Sign in to save"}
-        </Transfer> : <button type="submit" disabled={tooLarge || !name.trim() || pending || status === "loading"} className={styles.save}>
+        </Transfer> : <button type="submit" disabled={stale || tooLarge || !name.trim() || pending || status === "loading"} className={styles.save}>
           <Glyph name="check" />{pending ? (ko ? "저장 중…" : "Saving…") : (ko ? "저장" : "Save")}
         </button>}
       </div>

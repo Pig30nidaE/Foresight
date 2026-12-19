@@ -11,6 +11,7 @@ import { forumPostHref } from "@/shared/lib/forumPostHref";
 import { deleteSavedArticle } from "@/features/community/api";
 import { refreshSavedArticles } from "@/features/community/lib/refreshPublishedPosts";
 import { fromFen } from "@/features/lab/analysis/game";
+import type { Study } from "@/features/lab/analysis/studies";
 import ImportDialog from "@/features/lab/analysis/ImportDialog";
 import { resumeAnalysisHref } from "@/features/lab/analysis/Transfer";
 import { ErrorMessage, Loading, profileToken, shortDate } from "./controls";
@@ -26,7 +27,7 @@ const labels = {
   en: { all: "All", draft: "Drafts", private: "Private", public: "Public", bookmark: "Saved" },
 };
 
-function StudyCard({ entry, userId }: { entry: Entry; userId: string }) {
+function StudyCard({ entry, onManage }: { entry: Entry; onManage: (study: Study) => void }) {
   const { language } = useTranslation();
   const ko = language === "ko";
   const [open, setOpen] = useState(false);
@@ -62,7 +63,7 @@ function StudyCard({ entry, userId }: { entry: Entry; userId: string }) {
         <header><b>{status}</b><time dateTime={date}>{shortDate(date)}</time></header>
         <div>
           <h3>
-            {kind === "private" ? <button type="button" onClick={() => setOpen(true)} aria-haspopup="dialog">{title}</button>
+            {kind === "private" ? <button type="button" onClick={() => onManage(data)} aria-haspopup="dialog">{title}</button>
               : href ? <Link href={href}>{title}</Link> : title}
           </h3>
           {opening && <p>{opening}</p>}
@@ -70,7 +71,7 @@ function StudyCard({ entry, userId }: { entry: Entry; userId: string }) {
         <footer>
           {kind === "private" && <>
             <span>{ko ? `변화도 ${data.variation_count}개　/　주석 ${data.annotation_count}개` : `${data.variation_count} variations · ${data.annotation_count} notes`}</span>
-            <button className={ui.icon} aria-label={manage} aria-haspopup="dialog" title={manage} onClick={() => setOpen(true)}><Ellipsis size={18} /></button>
+            <button className={ui.icon} aria-label={manage} aria-haspopup="dialog" title={manage} onClick={() => onManage(data)}><Ellipsis size={18} /></button>
           </>}
           {kind === "public" && <>
             <span>{data.paper?.ply != null ? `${data.paper.ply} ${ko ? "플라이" : "plies"}` : (ko ? "포럼" : "Forum")}</span>
@@ -90,7 +91,6 @@ function StudyCard({ entry, userId }: { entry: Entry; userId: string }) {
           ? ko ? "원고 삭제 여부를 확인하지 못했습니다." : "Could not confirm draft deletion."
           : ko ? "저장 취소 여부를 확인하지 못했습니다." : "Could not confirm bookmark removal."} />
       </div>
-      {open && kind === "private" && <StudyManager study={data} userId={userId} onClose={() => setOpen(false)} />}
       {open && kind === "public" && href && <ShareDialog title={title} href={href} editHref={`${href}?edit=1`} onClose={() => setOpen(false)} />}
     </article>
   );
@@ -100,6 +100,8 @@ function ShelfList({ userId }: { userId: string }) {
   const { language } = useTranslation();
   const ko = language === "ko";
   const [view, setView] = useState<{ shelf: Shelf; query: string; limit: number }>({ shelf: "all", query: "", limit: 4 });
+  // Keep the opened revision and unsaved title even if a refresh removes its card.
+  const [managed, setManaged] = useState<Study>();
   const { shelf, query, limit } = view;
   const list = useStudies(userId, query, shelf, limit);
   const total = list.counts[shelf];
@@ -131,7 +133,7 @@ function ShelfList({ userId }: { userId: string }) {
       <ErrorMessage error={list.error} retry={list.fetching ? undefined : list.retry ?? showMore} />
       {list.pending ? <Loading /> : list.entries.length ? (
         <div className={styles.grid}>
-          {list.entries.map((entry) => <StudyCard key={`${entry.kind}:${entry.data.id}`} entry={entry} userId={userId} />)}
+          {list.entries.map((entry) => <StudyCard key={`${entry.kind}:${entry.data.id}`} entry={entry} onManage={setManaged} />)}
         </div>
       ) : !list.error && <div className={ui.empty}>
         {query ? (ko ? "검색 결과가 없습니다." : "No results.") : (ko ? "아직 보관된 연구가 없습니다." : "No studies here yet.")}
@@ -139,6 +141,7 @@ function ShelfList({ userId }: { userId: string }) {
           {shelf === "bookmark" ? (ko ? "포럼 보기" : "Browse forum") : (ko ? "새 연구" : "New study")}
         </Link>
       </div>}
+      {managed && <StudyManager study={managed} userId={userId} onClose={() => setManaged(undefined)} />}
       {total !== undefined && list.entries.length < total && !list.pending && !list.error && (
         <div className="mt-5 text-center">
           <button type="button" className={ui.secondary} disabled={list.fetching} onClick={showMore}>
@@ -168,7 +171,7 @@ export default function Studies({ userId }: { userId: string }) {
           <Link href="/forum?compose=1" className={ui.action} aria-label={create} title={create}><FilePlus2 size={19} /></Link>
         </div>
       </header>
-      <ShelfList userId={userId} />
+      <ShelfList key={userId} userId={userId} />
       {importing && <ImportDialog game={fromFen()} onClose={() => setImporting(false)} onChange={(analysis) => {
         router.push(resumeAnalysisHref(analysis, sessionUserKey(session)));
         setImporting(false);
