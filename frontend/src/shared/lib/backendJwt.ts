@@ -3,6 +3,12 @@ type Credential = { token: string; expiresAt: number };
 let owner: string | null = null;
 let cached: Credential | null = null;
 let pending: Promise<string | null> | null = null;
+let session: AbortController | null = null;
+
+// A token refresh keeps the same session. Signing out and back in does not.
+export function backendSessionSignal() {
+  return (session ??= new AbortController()).signal;
+}
 
 // The API verifies the signature. Here the subject only prevents client-side
 // cache reuse and 401 retries across a change of signed-in account.
@@ -22,6 +28,8 @@ function claims(token: string) {
 export function clearBackendJwtCache() {
   cached = null;
   pending = null;
+  session?.abort();
+  session = null;
 }
 
 export function setBackendJwtOwner(subject: string | null) {

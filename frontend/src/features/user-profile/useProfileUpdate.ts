@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { backendSessionSignal } from "@/shared/lib/backendJwt";
 import { updateMyProfile, uploadProfileImage } from "./api";
 import { profileToken } from "./controls";
 import type { MeProfile } from "./types";
@@ -16,8 +17,10 @@ export function useProfileUpdate() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: async (patch: ProfilePatch | File) => {
+      const session = backendSessionSignal();
       const token = await profileToken();
       const body = patch instanceof File ? { avatar_url: (await uploadProfileImage(token, patch)).url } : patch;
+      session.throwIfAborted();
       return updateMyProfile(token, body);
     },
     onSuccess: (profile, input) => {

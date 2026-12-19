@@ -1,6 +1,6 @@
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { clearBackendJwtCache, getBackendJwt, refreshBackendJwt, setBackendJwtOwner } from "./backendJwt.ts";
+import { backendSessionSignal, clearBackendJwtCache, getBackendJwt, refreshBackendJwt, setBackendJwtOwner } from "./backendJwt.ts";
 
 const first = "lichess:one";
 const second = "other:one";
@@ -39,6 +39,25 @@ test("a late response is discarded even after signing back into the same account
   assert.equal(await getBackendJwt(), fresh);
   clearBackendJwtCache();
   assert.equal(await refreshBackendJwt(fresh), null);
+});
+
+test("an unfinished upload may continue after token renewal but never after account changes", async t => {
+  setBackendJwtOwner(first);
+  const renewed = token(first, 2);
+  const tokens = [token(first, 1), renewed];
+  t.mock.method(globalThis, "fetch", async () => reply(tokens.shift()));
+  const uploading = backendSessionSignal();
+  const initial = await getBackendJwt();
+  assert.equal(await refreshBackendJwt(initial), renewed);
+  setBackendJwtOwner(first);
+  assert.equal(uploading.aborted, false);
+  setBackendJwtOwner(second);
+  setBackendJwtOwner(first);
+  assert.throws(() => uploading.throwIfAborted(), { name: "AbortError" });
+  const resumed = backendSessionSignal();
+  assert.equal(resumed.aborted, false);
+  clearBackendJwtCache();
+  assert.throws(() => resumed.throwIfAborted(), { name: "AbortError" });
 });
 
 test("a switched session cannot replay an old write or populate a mismatched cache", async t => {

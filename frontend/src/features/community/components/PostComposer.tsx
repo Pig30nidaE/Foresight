@@ -9,6 +9,7 @@ import { ArrowLeft, Check, Eye, Folder, Send } from "lucide-react";
 import PositionThumbnail from "@/shared/components/ui/PositionThumbnail";
 import { apiErrorDetail, isNetworkFailure } from "@/shared/lib/apiErrorDetail";
 import { storeTransfer, transferStorageError } from "@/shared/lib/accountStorage";
+import { backendSessionSignal } from "@/shared/lib/backendJwt";
 import { useTranslation } from "@/shared/lib/i18n";
 import { forumPostHref } from "@/shared/lib/forumPostHref";
 import { createBoardPost, createForumPost, saveArticleDraft, shareArticleDraft, updateForumPost, type ArticleDraft, type BoardKind, type DraftRevision, type Paper } from "../api";
@@ -128,11 +129,13 @@ export default function PostComposer({ board, initial, initialRevision, onClose 
     if (!variationLine(positions[paper.variation_ply]?.fen, paper.variation)) throw new Error(ko ? "대안 수순을 확인하세요." : "Check the alternative line.");
     const payload = { ...draft, title: title.trim() };
     if (action === "save" || action === "share") {
+      const session = backendSessionSignal();
       const token = await account.requireToken();
       const saved = await saveArticleDraft(token, payload, revision);
       setRevision(saved);
       try {
         if (action === "share") {
+          session.throwIfAborted();
           setRevision(await shareArticleDraft(token, saved, true));
           setMessage(ko ? "링크가 만들어졌습니다." : "Link created.");
         } else {
