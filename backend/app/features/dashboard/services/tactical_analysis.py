@@ -16,10 +16,32 @@ class TacticalPatternResult:
     chart_data: Optional[dict]
 
 
+class _IsolatedPawnReader(chess.pgn.BaseVisitor[bool]):
+    _ADVANCED = ((chess.WHITE, sum(chess.BB_RANKS[3:])), (chess.BLACK, sum(chess.BB_RANKS[:5])))
+
+    def __init__(self) -> None:
+        self.found = False
+
+    def begin_variation(self):
+        return chess.pgn.SKIP
+
+    def visit_board(self, board: chess.Board) -> None:
+        if self.found or not board.move_stack:
+            return
+        for color, advanced in self._ADVANCED:
+            pawns = board.pawns & board.occupied_co[color]
+            central = pawns & advanced
+            if ((central & chess.BB_FILE_D and not pawns & (chess.BB_FILE_C | chess.BB_FILE_E))
+                    or (central & chess.BB_FILE_E and not pawns & (chess.BB_FILE_D | chess.BB_FILE_F))):
+                self.found = True
+                return
+
+    def result(self) -> bool:
+        return self.found
+
+
 class TacticalAnalysisService:
     """Compare scores with and without an advanced isolated central pawn."""
-
-    _ADVANCED = ((chess.WHITE, sum(chess.BB_RANKS[3:])), (chess.BLACK, sum(chess.BB_RANKS[:5])))
 
     IQP_SITUATION_ID = 10
 
@@ -27,22 +49,10 @@ class TacticalAnalysisService:
         if not pgn or not pgn.strip():
             return False
         try:
-            game = chess.pgn.read_game(io.StringIO(pgn))
-            if game is None:
-                return False
-            board = game.board()
-            for move in game.mainline_moves():
-                board.push(move)
-                for color, advanced in self._ADVANCED:
-                    pawns = board.pawns & board.occupied_co[color]
-                    central = pawns & advanced
-                    if central & chess.BB_FILE_D and not pawns & (chess.BB_FILE_C | chess.BB_FILE_E):
-                        return True
-                    if central & chess.BB_FILE_E and not pawns & (chess.BB_FILE_D | chess.BB_FILE_F):
-                        return True
-        except Exception:
+            return bool(chess.pgn.read_game(io.StringIO(pgn), Visitor=_IsolatedPawnReader))
+        except ValueError:
+            # Never classify a partial line or log the position on an illegal move.
             return False
-        return False
 
     def _score_game(self, result: GameResult) -> float:
         if result == GameResult.win:

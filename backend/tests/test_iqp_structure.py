@@ -69,6 +69,15 @@ def test_isolated_pawns_respect_rank_color_and_neighbors_on_any_rank():
     assert not isolated("4k3/8/3p4/8/8/8/8/4K3", "Kd2")
 
 
+def test_only_complete_mainline_positions_contribute_and_bad_games_stay_private(caplog):
+    svc = TacticalAnalysisService()
+    setup = '[SetUp "1"]\n[FEN "4k3/8/8/8/8/3P4/8/4K3 w - - 0 1"]\n\n'
+    assert not svc._has_iqp(setup + "1. Kd2 (1. d4) *")
+    assert svc._has_iqp(setup + "1. d4 Kd7 *")
+    assert not svc._has_iqp(setup + "1. d4 Ke2 *")
+    assert "4k3/" not in caplog.text
+
+
 def test_analysis_counts_only_finished_games_and_keeps_empty_averages_finite():
     svc = TacticalAnalysisService()
     games = [_mk_game(str(i), GameResult.draw, "") for i in range(300)]
