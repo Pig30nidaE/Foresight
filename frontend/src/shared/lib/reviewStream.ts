@@ -12,6 +12,15 @@ async function errorMessage(response: Response) {
   return `Review failed (HTTP ${response.status})`;
 }
 
+function parseFrame(data: string): AnalysisSSEEvent {
+  try {
+    return JSON.parse(data);
+  } catch {
+    // SyntaxError.message may contain a fragment of the private review.
+    throw new Error("Invalid review response");
+  }
+}
+
 export async function* readReviewEvents(response: Response): AsyncGenerator<AnalysisSSEEvent> {
   if (!response.ok) {
     yield { type: "error", message: await errorMessage(response) };
@@ -19,12 +28,15 @@ export async function* readReviewEvents(response: Response): AsyncGenerator<Anal
   }
   if (!response.body) throw new Error("Missing review response");
   const reader = response.body.getReader();
-  const decoder = new TextDecoder();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
   let buffer = "";
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        decoder.decode(); // Reject a truncated final UTF-8 sequence.
+        break;
+      }
       buffer += decoder.decode(value, { stream: true });
       const frames = buffer.split(/\r?\n\r?\n/);
       buffer = frames.pop()!;
@@ -32,7 +44,7 @@ export async function* readReviewEvents(response: Response): AsyncGenerator<Anal
         const data = frame.includes("\n")
           ? frame.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5)).join("\n")
           : frame.startsWith("data:") ? frame.slice(5) : "";
-        if (data) yield JSON.parse(data) as AnalysisSSEEvent;
+        if (data) yield parseFrame(data);
       }
     }
   } finally {

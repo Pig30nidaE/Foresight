@@ -22,6 +22,23 @@ test("validation errors disclose only messages, not the submitted PGN or proof",
   assert.doesNotMatch(event.message, /proxy/);
 });
 
+test("broken JSON does not expose a private frame in the retry message", async () => {
+  const response = new Response('data: {"type":"move","data":PRIVATE_POSITION}\n\n');
+  await assert.rejects(Array.fromAsync(readReviewEvents(response)), error => {
+    assert.doesNotMatch(error.message, /PRIVATE/);
+    return true;
+  });
+  assert.equal(response.body.locked, false);
+});
+
+test("invalid UTF-8 cannot silently change a player name, even at EOF", async () => {
+  for (const tail of ['"}\n\n', ""]) {
+    const response = new Response(new Blob(['data: {"type":"init","white_player":"A', Uint8Array.of(0xe3), tail]));
+    await assert.rejects(Array.fromAsync(readReviewEvents(response)), TypeError);
+    assert.equal(response.body.locked, false);
+  }
+});
+
 test("unsubscribing after a complete frame cancels unread work and releases the reader", async () => {
   let cancelled = false;
   const stream = new ReadableStream({ start(controller) {
