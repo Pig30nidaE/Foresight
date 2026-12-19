@@ -91,12 +91,27 @@ def test_review_rejects_unsupported_depth():
         game_analysis.GameAnalysisRequest(pgn=PGN, stockfish_depth=100)
 
 
+@pytest.mark.parametrize("field,value", [
+    ("pgn", " \t\n"), ("pgn", "1. e4 {\x00} *"), ("game_id", "a\x00b"),
+    ("review_proof", "a\x00b"), ("pgn", "1. e4 {\udfff} *"), ("stockfish_depth", 17.7),
+])
+def test_invalid_review_fields_fail_before_queueing(field, value):
+    with pytest.raises(ValidationError) as exc:
+        game_analysis.GameAnalysisRequest.model_validate({"pgn": PGN, **{field: value}})
+    assert exc.value.errors()[0]["loc"] == (field,)
+
+
 @pytest.mark.anyio
-async def test_invalid_pgn_not_cached():
-    request = game_analysis.GameAnalysisRequest(pgn="not a game", game_id="invalid")
+@pytest.mark.parametrize("pgn", [
+    "not a game", "1. e4 {cut", "1. e4 e5 2. Nf", "1. e4 e5 2.",
+    "1. e4 (1. d4", "1. e4 e5 (1... c5 2. e7) *", "1. e4 *\n\n1. d4 *",
+    '[FEN "private-position"]\n\n1. e4 *',
+])
+async def test_invalid_pgn_not_cached(pgn, caplog):
+    request = game_analysis.GameAnalysisRequest(pgn=pgn, game_id="invalid")
     events = await _events(request)
-    assert events[0] == {"type": "queued"}
-    assert events[-1]["type"] == "error"
+    assert [event["type"] for event in events] == ["queued", "error"]
+    assert "private-position" not in events[-1]["message"] and "private-position" not in caplog.text
     assert not game_analysis._analysis_stream_cache
 
 

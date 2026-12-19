@@ -32,7 +32,7 @@ _CASTLE = re.compile(r"(?:O-O(?:-O)?|0-0(?:-0)?)[+#]?")
 def validate_pgn_structure(text: str) -> None:
     text = text.removeprefix("\ufeff")
     offset = depth = 0
-    has_move = finished = False
+    has_move = finished = awaiting_move = False
     while offset < len(text):
         match = _PGN_TOKEN.match(text, offset)
         if not match:
@@ -47,7 +47,9 @@ def validate_pgn_structure(text: str) -> None:
             if has_move or depth or not chess.pgn.TAG_REGEX.fullmatch(token):
                 raise ValueError("Invalid PGN header")
         elif match.lastgroup == "number":
-            continue
+            awaiting_move = True
+        elif awaiting_move and token in ("(", ")", "1-0", "0-1", "1/2-1/2", "*"):
+            raise ValueError("Missing PGN move")
         elif match.lastgroup == "nag":
             if not has_move:
                 raise ValueError("Annotation without a move")
@@ -66,9 +68,10 @@ def validate_pgn_structure(text: str) -> None:
             finished = True
         elif chess.SAN_REGEX.fullmatch(token) or _CASTLE.fullmatch(token):
             has_move = True
+            awaiting_move = False
         else:
             raise ValueError("Invalid PGN move")
-    if depth or not (has_move or finished):
+    if depth or awaiting_move or not (has_move or finished):
         raise ValueError("Incomplete PGN")
 
 

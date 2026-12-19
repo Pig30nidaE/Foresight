@@ -63,6 +63,7 @@ def test_diagrams_follow_only_the_main_line_including_setup_positions():
     "1. e4 e5 2. d5 *", "1. e4 e5 (1... c5 2. e7) *", "1. e4 *\n\n1. d4 *",
     "1. e4 {missing end", "1. e4 (1. d4", "1. e4 () e5 *", "1. e4 ) e5 *",
     "1. e4 * e5 *", "1. e4 stray words e5 *", "not a game", "???",
+    "1. e4 e5 2.", "1. e4 (1. d4 1... ) *", "1. e4 e5 2. {note} *",
 ])
 def test_do_not_publish_a_partial_game_on_a_parse_error(pgn):
     with pytest.raises(ValueError):

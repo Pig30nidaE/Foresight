@@ -34,7 +34,7 @@ from app.ml.game_analyzer import (
     analyze_game_streaming,
 )
 from app.ml.review_engine_pool import ReviewEnginePool
-from app.models.schemas import Platform
+from app.models.schemas import Platform, StoredText
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -158,11 +158,11 @@ def _cache_set(key: CacheKey, entry: _StreamCacheEntry) -> None:
 
 
 class GameAnalysisRequest(BaseModel):
-    pgn: str = Field(min_length=1, max_length=MAX_PGN_LENGTH)
-    game_id: str = Field(default="", max_length=120)
+    pgn: StoredText = Field(min_length=1, max_length=MAX_PGN_LENGTH, pattern=r"\S")
+    game_id: StoredText = Field(default="", max_length=120)
     stockfish_depth: Literal[12, 18, 24] = DEFAULT_REVIEW_DEPTH
     platform: Platform | None = None
-    review_proof: str | None = Field(default=None, max_length=4096)
+    review_proof: StoredText | None = Field(default=None, max_length=4096)
     saved_game_id: UUID | None = None
 
 
