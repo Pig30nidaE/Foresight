@@ -117,13 +117,24 @@ async def security_headers(request: Request, call_next):
 
 @app.exception_handler(RequestValidationError)
 async def validation_error(_request: Request, exc: RequestValidationError):
-    # FastAPI can include the entire submitted document in `input` and `ctx`.
-    return JSONResponse(status_code=422, content={
-        "detail": [
-            {"type": item["type"], "loc": item["loc"], "msg": item["msg"]}
-            for item in exc.errors()
-        ],
-    })
+    # In addition to input/ctx, FastAPI puts user-supplied dictionary keys in
+    # loc. A bad key and its value can produce separate errors for the same path.
+    errors = exc.errors()
+    invalid_keys = {
+        tuple(item["loc"][:-1]) for item in errors
+        if item["type"] != "extra_forbidden" and item["loc"] and item["loc"][-1] == "[key]"
+    }
+    detail = []
+    for item in errors:
+        loc = item["loc"]
+        if item["type"] == "extra_forbidden":
+            loc = loc[:-1]
+        elif loc and loc[-1] == "[key]":
+            loc = loc[:-2]
+        elif invalid_keys and tuple(loc) in invalid_keys:
+            continue
+        detail.append({"type": item["type"], "loc": loc, "msg": item["msg"]})
+    return JSONResponse(status_code=422, content={"detail": detail})
 
 
 @app.exception_handler(OperationalError)

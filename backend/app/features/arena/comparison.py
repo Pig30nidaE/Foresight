@@ -23,22 +23,26 @@ class Opening(BaseModel):
 
     @model_validator(mode="after")
     def legal_position(self):
+        self.start_fen = self.start_fen or chess.STARTING_FEN
         try:
-            self.start_fen = self.start_fen or chess.STARTING_FEN
             board = chess.Board(self.start_fen)
-            if not board.is_valid():
-                raise ValueError("Invalid starting position")
-            for move in self.moves:
-                if board.is_game_over(claim_draw=True):
-                    raise ValueError("Opening continues after the game ended")
-                parsed = chess.Move.from_uci(move)
-                if parsed not in board.legal_moves:
-                    raise ValueError("Illegal opening move")
-                board.push(parsed)
-            if board.is_game_over(claim_draw=True):
-                raise ValueError("Starting position is already finished")
         except ValueError as exc:
-            raise ValueError(f"Invalid opening: {exc}") from exc
+            # python-chess includes the submitted position in parser errors.
+            raise ValueError("Invalid starting position") from exc
+        if not board.is_valid():
+            raise ValueError("Invalid starting position")
+        for move in self.moves:
+            if board.is_game_over(claim_draw=True):
+                raise ValueError("Opening continues after the game ended")
+            try:
+                parsed = chess.Move.from_uci(move)
+            except ValueError as exc:
+                raise ValueError("Invalid opening move") from exc
+            if parsed not in board.legal_moves:
+                raise ValueError("Illegal opening move")
+            board.push(parsed)
+        if board.is_game_over(claim_draw=True):
+            raise ValueError("Starting position is already finished")
         return self
 
 

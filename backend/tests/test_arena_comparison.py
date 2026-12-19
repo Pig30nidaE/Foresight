@@ -31,6 +31,18 @@ def test_study_games_swap_colors_and_position_calls():
             "f2f3", "e7e5", "g2g4", "d8h4", "e2e4"]}], max_calls=1)
 
 
+@pytest.mark.parametrize(("opening", "private"), [
+    ({"start_fen": "private-position"}, "private-position"),
+    ({"moves": ["z9e4"]}, "z9"),
+])
+def test_invalid_openings_identify_the_field_without_echoing_input(opening, private):
+    with pytest.raises(ValidationError) as caught:
+        StudyRequest(white="a", black="b", mode="paired", openings=[opening], max_calls=1)
+    error = caught.value.errors()[0]
+    assert error["loc"] == ("openings", 0)
+    assert error["msg"] and private not in error["msg"]
+
+
 def test_position_variants_share_positions_and_reverse_trial_order():
     body = StudyRequest(white="a", black="b", mode="position", openings=[{}, {"moves": ["e2e4"]}],
                         prompt_variants=["baseline", "mixed"], max_calls=1)

@@ -60,6 +60,23 @@ async def test_bad_query_keeps_field_diagnostic_but_not_input(client):
 
 
 @pytest.mark.anyio
+async def test_validation_keeps_known_paths_but_not_submitted_keys(client, monkeypatch):
+    monkeypatch.setitem(app.dependency_overrides, forum.get_current_user_completed, lambda: None)
+    monkeypatch.setitem(app.dependency_overrides, forum.get_token_payload, lambda: {})
+    async with client:
+        notes = await client.post("/api/v1/forum/saved/drafts", json={
+            "title": "Draft", "paper": {"notes": {"private-key": 4, "12": []}},
+        })
+        profile = await client.patch("/api/v1/me/profile", json={"customization": {"private-key": True}})
+    for response in (notes, profile):
+        assert response.status_code == 422 and "private-key" not in response.text
+    assert [item["loc"] for item in notes.json()["detail"]] == [
+        ["body", "paper", "notes"], ["body", "paper", "notes", "12"],
+    ]
+    assert profile.json()["detail"][0]["loc"] == ["body", "customization"]
+
+
+@pytest.mark.anyio
 async def test_browser_can_read_retry_delay_only_from_an_allowed_origin(client, monkeypatch):
     async def limited(*args, **kwargs):
         raise LichessRateLimitedError("Lichess", 87)
