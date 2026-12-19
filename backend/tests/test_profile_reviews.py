@@ -118,6 +118,35 @@ def test_invalid_profile_options_are_rejected(payload):
         ProfileUpdateRequest.model_validate(payload)
 
 
+@pytest.mark.parametrize("rated", [True, False])
+def test_report_rating_matches_record_chart_and_excludes_unrated_games(game, rated):
+    game.platform = Platform.lichess
+    game.rated = rated
+    game.rating_change = -7
+    game.pgn = '[BlackRatingDiff "+5"]\n' + PGN
+    proof = sign_review_game(game, "Alice")
+    source = verify_review_game(proof, game.platform, game.game_id, hashlib.sha256(game.pgn.encode()).hexdigest())
+    final = {"white": {"accuracy": 51.1, "tier_counts": {}}, "black": {"accuracy": 99.5, "tier_counts": {}}}
+
+    def row(owner, older=False):
+        summary, report, _ = review_metrics(source, owner, game.pgn, final, list(_moves()))
+        if older and rated:
+            summary["rating"] = 1530
+        return SimpleNamespace(id=uuid4(), game_id="old" if older else "latest", played_at=source.played_at,
+                               platform=game.platform.value, summary=summary, report=report)
+
+    for owner, expected in [("Alice", (1563, -7)), ("Bob", (1515, 5))]:
+        single = analysis_report([row(owner)], game.platform)
+        assert single.games == 1
+        assert (single.rating, single.rating_change) == (expected if rated else (None, None))
+        multi = analysis_report([row(owner), row(owner, True)], game.platform)
+        assert multi.rating_change == (expected[0] - 1530 if rated else None)
+    game.pgn = '[BlackRatingDiff "+-5"]\n' + PGN
+    proof = sign_review_game(game, "Alice")
+    source = verify_review_game(proof, game.platform, game.game_id, hashlib.sha256(game.pgn.encode()).hexdigest())
+    assert analysis_report([row("Bob")], game.platform).rating_change is None
+
+
 def test_invalid_clocks_do_not_change_the_review_or_count_as_time_pressure(game):
     pgn = (PGN.replace("180+2", "8" * 400).replace("0:00:30", "0:62:30")
            .replace("0:00:09.8", "0:00:09.8] [%emt 0:00:40"))

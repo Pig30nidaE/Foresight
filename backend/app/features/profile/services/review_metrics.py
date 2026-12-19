@@ -1,6 +1,7 @@
 """Reduce the engine's ordered, final move stream to player-level review metrics."""
 from collections.abc import Iterable
 import io
+import re
 
 import chess.pgn
 
@@ -81,6 +82,15 @@ def review_metrics(
     }
     priority = 0
     report = {"mistakes": 0, "buckets": {key: [0, 0] for key in _BUCKETS}, "drills": []} if linked_color else None
+    if report is not None and summary["rating"] is not None:
+        change = source.rating_change if color == source.perspective else None
+        # A linked opponent's delta can only come from their own signed PGN tag.
+        if change is None:
+            tag = game.headers.get(f"{color.title()}RatingDiff", "").strip()
+            if re.fullmatch(r"[+-]?[0-9]{1,10}", tag):
+                change = int(tag)
+        if change is not None:
+            report["rating_change"] = change
     cards = []
     for node, move in zip(game.mainline(), moves, strict=True):
         if move["color"] != color:
@@ -134,6 +144,11 @@ def analysis_report(rows: Iterable, platform: Platform | None) -> AnalysisReport
         if summary["rating"] is not None:
             if newest_rating is None:
                 newest_rating = summary["rating"]
+                # Lichess supplies the pre-game rating; Chess.com supplies the
+                # post-game rating. Match the record chart's first and last points.
+                if row.platform == Platform.lichess and "rating_change" in report:
+                    oldest_rating = newest_rating
+                    newest_rating += report["rating_change"]
             else:
                 oldest_rating = summary["rating"]
         if summary["opening"]:
