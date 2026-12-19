@@ -38,6 +38,7 @@ export default function Notation({ game, title, onChange, onEdit }: {
     const box = list.current;
     if (!box) return;
     const active = box.querySelector<HTMLButtonElement>("[aria-current='step']");
+    if (box.contains(document.activeElement)) (active ?? box).focus({ preventScroll: true });
     if (!active) box.scrollTop = 0;
     else if (active.offsetTop < box.scrollTop) box.scrollTop = active.offsetTop - 4;
     else if (active.offsetTop + active.offsetHeight > box.scrollTop + box.clientHeight) {
@@ -58,7 +59,7 @@ export default function Notation({ game, title, onChange, onEdit }: {
       <Transfer game={game} action="forum" title={title} label={insert}><Glyph name="insert" /></Transfer>
       <span>{ko ? "백  /  흑" : "White / Black"}</span>
     </div>
-    <div className={styles.record} ref={list}>
+    <div className={styles.record} ref={list} role="group" aria-label={ko ? "기보" : "Moves"} tabIndex={-1}>
       {!rows.length && <p>{ko ? "체스판에서 첫 수를 두세요." : "Play a move on the board."}</p>}
       {rows.map(row => <div key={row.number} className={styles.moveRow}>
         <span>{row.number}.</span>
@@ -68,6 +69,7 @@ export default function Notation({ game, title, onChange, onEdit }: {
           const active = index === ply;
           return <button type="button" key={side} title={node.comment || (active ? edit : moveLabel(node.move!))}
             aria-label={moveLabel(node.move!)} aria-current={active ? "step" : undefined} data-future={index > ply}
+            tabIndex={index === Math.max(1, ply) ? 0 : -1}
             onClick={() => active ? onEdit() : onChange({ ...game, ply: index })}>
             {node.move!.san}{node.nags.join("")}{node.comment && <sup>*</sup>}
           </button>;
