@@ -95,16 +95,6 @@ def _monthly_games(response: httpx.Response) -> list[dict]:
     return rows
 
 
-def _first_occurrence(row: dict, seen: set[str]) -> bool:
-    game_id = row.get("uuid") or row["url"]
-    if not isinstance(game_id, str):
-        raise httpx.DecodingError("Invalid Chess.com game ID")
-    if game_id in seen:
-        return False
-    seen.add(game_id)
-    return True
-
-
 class ChessDotComService:
     BASE_URL = settings.CHESSDOTCOM_BASE_URL
     HEADERS = {"User-Agent": "Foresight Chess Analytics App (contact@foresight.dev)"}
@@ -188,7 +178,7 @@ class ChessDotComService:
         async with self._client(timeout=20) as client:
             resp = await self._requests.get(client, url, headers=self.HEADERS)
         seen: set[str] = set()
-        return [self._parse_game(game, username) for game in _monthly_games(resp) if _first_occurrence(game, seen)]
+        return [game for row in _monthly_games(resp) if (game := self._parse_game(row, username, seen)) is not None]
 
     async def get_recent_games(
         self,
@@ -255,21 +245,29 @@ class ChessDotComService:
                                 continue
                         elif time_class and speed != time_class:
                             continue
-                        if _first_occurrence(raw, seen):
-                            games.append(self._parse_game(raw, username))
+                        game = self._parse_game(raw, username, seen)
+                        if game is not None:
+                            games.append(game)
             return games, len(games) < effective_cap
 
         return await self._history.get(cache_key, effective_cap, load, refresh=refresh)
 
-    def _parse_game(self, raw: dict, username: str) -> GameSummary:
-        white = raw.get("white", {})
-        black = raw.get("black", {})
-        white_name = provider_field(white, "username", str) or ""
-        black_name = provider_field(black, "username", str) or ""
+    def _parse_game(self, raw: dict, username: str, seen: set[str]) -> GameSummary | None:
+        game_id = provider_field(raw, "uuid", str) or provider_field(raw, "url", str)
+        if not game_id or game_id in seen:
+            return None
+        white = raw["white"]
+        black = raw["black"]
+        white_name = (provider_field(white, "username", str) or "").strip()
+        black_name = (provider_field(black, "username", str) or "").strip()
 
         player = username.lower()
-        side = "white" if white_name.lower() == player else "black" if black_name.lower() == player else None
-        result = self._map_result(raw[side].get("result", "")) if side else GameResult.draw
+        user_is_white = white_name.lower() == player
+        if not player or user_is_white == (black_name.lower() == player):
+            return None
+        seen.add(game_id)
+        side = "white" if user_is_white else "black"
+        result = self._map_result(raw[side].get("result", ""))
 
         # ECO 코드: PGN 헤더에서 추출
         pgn = provider_field(raw, "pgn", str) or ""
@@ -297,7 +295,7 @@ class ChessDotComService:
             opening_name = eco_code
 
         return GameSummary(
-            game_id=raw.get("uuid") or raw["url"],
+            game_id=game_id,
             platform=Platform.chessdotcom,
             white=white_name,
             black=black_name,
@@ -312,7 +310,7 @@ class ChessDotComService:
             rating_black=provider_field(black, "rating", int),
             rated=provider_field(raw, "rated", bool),
             final_fen=provider_field(raw, "fen", str),
-            accuracy=provider_accuracy(provider_field(raw, "accuracies", dict), side) if side else None,
+            accuracy=provider_accuracy(provider_field(raw, "accuracies", dict), side),
             cp_evals=parse_cp_evals(pgn),
         )
 

@@ -207,8 +207,10 @@ async def test_bad_provider_timestamp_does_not_poison_history(records, platform,
         if request.url.path.endswith("/archives"):
             return Response(200, json={"archives": ["https://provider.test/player/abe/games/1970/01"]})
         if platform == "lichess":
-            return Response(200, json={"id": "one", "players": {}, "createdAt": next(times), "moves": "e4 e5"})
-        return Response(200, json={"games": [{"uuid": "one", "white": {}, "black": {}, "end_time": next(times)}]})
+            return Response(200, json={"id": "one", "players": {"white": {"user": {"id": "abe"}}},
+                                       "createdAt": next(times), "moves": "e4 e5"})
+        return Response(200, json={"games": [{"uuid": "one", "white": {"username": "Abe"},
+                                              "black": {}, "end_time": next(times)}]})
 
     async with records(provider) as client:
         url = f"/games/{platform}/Abe"
@@ -328,6 +330,42 @@ async def test_repeated_game_ids_do_not_use_slots_or_inflate_statistics(records,
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("platform", ["lichess", "chess.com"])
+async def test_player_history_never_counts_missing_unrelated_or_ambiguous_sides(records, platform):
+    names = [("Other", "Visitor"), (None, None), ("Abe", "abe"), ("Abe", None), (None, "ABE")]
+
+    def provider(request):
+        if request.url.path.endswith("/archives"):
+            return Response(200, json={"archives": ["https://provider.test/player/abe/games/1970/01"]})
+        rows = []
+        for index, (white, black) in enumerate(names):
+            if platform == "lichess":
+                players = {"white": {"user": {"name": white}}, "black": {"user": {"name": black}}}
+                rows.append({"id": str(index), "speed": "blitz", "players": players, "winner": "black",
+                             "createdAt": 9000 - index, "moves": "e4 e5"})
+            else:
+                rows.append({"uuid": str(index), "time_class": "blitz", "end_time": 9 - index,
+                             "white": {"username": white, "result": "resigned"}, "pgn": "1. e4 e5 *",
+                             "black": {"username": black, "result": "win"}})
+        if platform == "chess.com":
+            return Response(200, json={"games": rows})
+        params = request.url.params
+        window = [r for r in rows if r["createdAt"] <= int(params.get("until", "9000"))]
+        return Response(200, text="".join(json.dumps(row) + "\n" for row in window[:int(params["max"])]))
+
+    async with records(provider) as client:
+        query = f"{platform}/Abe?time_class=blitz&max_games=2"
+        results = (await client.get(f"/games/{query}")).json()
+        assert [(g["game_id"], g["result"]) for g in results] == [("3", "loss"), ("4", "win")]
+        for item, side in zip(results, ("white", "black"), strict=True):
+            source = verify_review_game(item["review_proof"], Platform(platform), item["game_id"],
+                                        hashlib.sha256(item["pgn"].encode()).hexdigest())
+            assert source.perspective == side and source.color_for("Abe") == side
+        totals = (await client.get(f"/analysis/performance/{query}")).json()
+        assert (totals["total_games"], totals["wins"], totals["draws"], totals["losses"]) == (2, 1, 0, 1)
+
+
+@pytest.mark.anyio
 async def test_linked_game_filters_before_signing_without_truncating_the_cached_window(records, monkeypatch):
     calls = []
     signed = []
@@ -362,7 +400,7 @@ async def test_failed_filtered_continuation_does_not_cache_a_short_page(records)
     responses = iter([
         Response(200, text='{"status":"aborted","createdAt":5000}\n'),
         Response(502),
-        Response(200, text='{"id":"valid","players":{},"createdAt":5000}\n'),
+        Response(200, text='{"id":"valid","players":{"white":{"user":{"name":"Bea"}}},"createdAt":5000}\n'),
     ])
     async with records(lambda _: next(responses)) as client:
         url = "/games/lichess/bea?max_games=1"
@@ -543,7 +581,7 @@ async def test_damaged_text_never_becomes_a_signed_game_and_valid_unicode_round_
 @pytest.mark.anyio
 @pytest.mark.parametrize("suffix", ['{"id":', '{"error":"private-marker"}', "null", '{"players":{}}'])
 async def test_truncated_export_never_publishes_partial_history(records, suffix):
-    first = json.dumps({"id": "one", "players": {}, "speed": "blitz"}) + "\n"
+    first = json.dumps({"id": "one", "players": {"black": {"user": {"id": "bea"}}}, "speed": "blitz"}) + "\n"
     responses = iter([first + suffix, first + first.replace("one", "two")])
     async with records(lambda _: Response(200, text=next(responses))) as client:
         path = "/games/lichess/bea"

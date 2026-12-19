@@ -5,7 +5,6 @@ Docs: https://lichess.org/api
 """
 from __future__ import annotations
 
-import logging
 import httpx
 from datetime import datetime, timezone
 from io import BytesIO
@@ -19,10 +18,7 @@ from app.shared.services.platform_client import (
     GameHistoryCache, ProviderRateLimitedError, ProviderRequests,
     provider_accuracy, provider_count, provider_field, provider_object,
 )
-
 from app.shared.services.pgn_parser import parse_cp_evals
-
-logger = logging.getLogger(__name__)
 
 
 class LichessRateLimitedError(ProviderRateLimitedError):
@@ -131,8 +127,9 @@ def _quote_user_path(username: str) -> str:
 def _side_identity(side: dict) -> tuple[str, str]:
     user = provider_field(side, "user", dict)
     uid = provider_field(user, "id", str) or ""
-    name = provider_field(user, "name", str) or uid
-    return uid.strip().lower(), name or ("Stockfish" if side.get("aiLevel") is not None else "?")
+    name = (provider_field(user, "name", str) or uid).strip()
+    # Display fallbacks such as Stockfish are not provider account identities.
+    return (uid or name).strip().lower(), name or ("Stockfish" if side.get("aiLevel") is not None else "?")
 
 
 class LichessService:
@@ -274,8 +271,11 @@ class LichessService:
                             raise httpx.DecodingError("Invalid Lichess export")
                         if game_id in seen:
                             continue
+                        game = self._parse_game(raw, uname, perf_type)
+                        if game is None:
+                            continue
                         seen.add(game_id)
-                        games.append(self._parse_game(raw, uname, perf_type))
+                        games.append(game)
                         if len(games) == fetch_max:
                             return games, False
                     if received < params["max"]:
@@ -290,7 +290,7 @@ class LichessService:
 
         return await self._history.get(cache_key, fetch_max, load, refresh=refresh)
 
-    def _parse_game(self, raw: dict, username_lower: str, perf_type: Optional[str] = None) -> GameSummary:
+    def _parse_game(self, raw: dict, username_lower: str, perf_type: Optional[str] = None) -> GameSummary | None:
         players = raw.get("players", {})
         white = players.get("white") if isinstance(players.get("white"), dict) else {}
         black = players.get("black") if isinstance(players.get("black"), dict) else {}
@@ -298,30 +298,20 @@ class LichessService:
         w_id, w_disp = _side_identity(white)
         b_id, b_disp = _side_identity(black)
 
-        def _matches(uid: str, disp: str) -> bool:
-            d = disp.strip().lower() if disp else ""
-            return (bool(uid) and uid == username_lower) or (bool(d) and d == username_lower)
-
-        user_is_white = _matches(w_id, w_disp)
-        user_is_black = _matches(b_id, b_disp)
-        if user_is_white and user_is_black:
-            user_is_black = False
-
-        winner = raw.get("winner")  # "white" | "black" | None (draw / abort)
+        user_is_white = w_id == username_lower
+        if not username_lower or user_is_white == (b_id == username_lower):
+            return None
+        winner = provider_field(raw, "winner", str)
         if winner is None:
             result = GameResult.draw
-        elif user_is_white and not user_is_black:
-            result = GameResult.win if winner == "white" else GameResult.loss
-        elif user_is_black and not user_is_white:
-            result = GameResult.win if winner == "black" else GameResult.loss
+        elif winner in ("white", "black"):
+            result = GameResult.win if (winner == "white") == user_is_white else GameResult.loss
         else:
-            # /games/user/{user} 스트림이지만 파싱 예외 시 무승부로 처리
-            logger.warning("Lichess game could not be attributed to a side; defaulting to draw")
-            result = GameResult.draw
+            raise httpx.DecodingError("Invalid Lichess result")
 
         opening = provider_field(raw, "opening", dict)
         speed = provider_field(raw, "speed", str) or perf_type or ""
-        player = white if user_is_white else black if user_is_black else None
+        player = white if user_is_white else black
 
         eco_code = provider_field(opening, "eco", str)
         # Lichess가 제공하는 이름이 우선 (이미 동일 DB 사용)
