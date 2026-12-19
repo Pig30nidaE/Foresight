@@ -13,12 +13,18 @@ from functools import partial
 from typing import Any, AsyncIterator, Callable, Literal
 
 import anyio
-from fastapi import APIRouter, Body, Depends, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import StreamingResponse
 
 from app.api.deps import get_current_user
 from app.core.config import settings
+from app.db.models.forum import User
+from app.db.session import get_async_session
+from app.features.profile.services.review_proof import verify_review_game
+from app.features.profile.services.review_service import persist_review
 from app.ml.game_analyzer import (
     DEFAULT_REVIEW_DEPTH,
     MAX_PGN_LENGTH,
@@ -29,6 +35,7 @@ from app.ml.game_analyzer import (
     analyze_game_streaming,
 )
 from app.ml.review_engine_pool import ReviewEnginePool
+from app.models.schemas import Platform
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -150,6 +157,8 @@ class GameAnalysisRequest(BaseModel):
     pgn: str = Field(min_length=1, max_length=MAX_PGN_LENGTH)
     game_id: str = Field(default="", max_length=120)
     stockfish_depth: Literal[12, 18, 24] = DEFAULT_REVIEW_DEPTH
+    platform: Platform | None = None
+    review_proof: str | None = Field(default=None, max_length=4096)
 
 
 def _summary_from_result(result: PlayerAnalysisResult) -> dict:
@@ -223,15 +232,53 @@ def _sse(event: dict) -> str:
     return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
 
+async def _review_user(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_async_session),
+) -> User:
+    # Auth refreshes the user in a transaction. Don't tie up a pool connection
+    # throughout the engine search or while waiting for another review.
+    await db.commit()
+    return current_user
+
+
 @router.post("/game/stream")
 async def analyze_game_stream(
     http_request: Request,
     game_req: GameAnalysisRequest = Body(...),
-    current_user=Depends(get_current_user),
+    current_user=Depends(_review_user),
 ):
     """Stream a free preview followed by refined analysis, with per-phase progress."""
     requester_key = _resolve_requester_key(http_request, current_user)
     ck = _cache_key(game_req.game_id, game_req.pgn, game_req.stockfish_depth)
+    source = None
+    if game_req.review_proof:
+        source = verify_review_game(game_req.review_proof, game_req.platform, game_req.game_id, ck[1])
+        if source is None:
+            raise HTTPException(status_code=422, detail="Invalid game source. Refresh the records and retry.")
+
+    # This sink is request-local: identical cached events may belong to two users
+    # with different linked players. Never cache an award or a persistence error.
+    final_moves: list[dict] | None = None
+
+    async def render(event: dict) -> str:
+        nonlocal final_moves
+        if source is not None:
+            if event["type"] == "phase" and event["phase"] == "refining":
+                final_moves = []
+            elif event["type"] == "move" and final_moves is not None:
+                final_moves.append(event["data"])
+            elif event["type"] == "complete" and final_moves is not None:
+                try:
+                    await persist_review(
+                        user_id=current_user.id, platform=game_req.platform, source=source,
+                        proof=game_req.review_proof, pgn=game_req.pgn, final=event, moves=final_moves,
+                    )
+                except SQLAlchemyError as exc:
+                    # The database exception may contain private game data in SQL parameters.
+                    logger.error("Could not save completed review (%s)", type(exc).__name__)
+                    return _sse({"type": "error", "message": "Could not save the review. Please retry."})
+        return _sse(event)
 
     async def event_generator():
         yield _sse({"type": "queued"})
@@ -240,7 +287,7 @@ async def analyze_game_stream(
             for event in cached.events:
                 if await http_request.is_disconnected():
                     return
-                yield _sse(event)
+                yield await render(event)
             return
 
         loop = asyncio.get_running_loop()
@@ -278,7 +325,7 @@ async def analyze_game_stream(
                     continue
                 if event is None:
                     break
-                yield _sse(event)
+                yield await render(event)
         finally:
             cancel_event.set()
             # Drop queued work immediately. An active search holds its execution

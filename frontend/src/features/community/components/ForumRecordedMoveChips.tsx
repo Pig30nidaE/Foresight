@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "@/shared/lib/i18n";
 
 export type ForumRecordedMoveChipsProps = {
@@ -8,8 +8,6 @@ export type ForumRecordedMoveChipsProps = {
   disabled?: boolean;
   /** 삭제 모드에서 i번째 칩 클릭 시: i수만 남기고 해당 수·이후 삭제 (i는 0 … sanList.length) */
   onDeleteFromChipIndex: (keepMoveCount: number) => void;
-  /** false가 되면 삭제 모드 해제 */
-  active?: boolean;
 };
 
 /**
@@ -19,14 +17,9 @@ export default function ForumRecordedMoveChips({
   sanList,
   disabled = false,
   onDeleteFromChipIndex,
-  active = true,
 }: ForumRecordedMoveChipsProps) {
   const { t } = useTranslation();
   const [deleteMode, setDeleteMode] = useState(false);
-
-  useEffect(() => {
-    if (!active) setDeleteMode(false);
-  }, [active]);
 
   if (sanList.length === 0) return null;
 

@@ -66,7 +66,7 @@ async def get_global_opening_tiers(
     q: str | None = Query(None, min_length=1, max_length=80, description="오프닝 검색어 (ECO/이름)"),
     allow_cold_fetch: bool = Query(
         False,
-        description="true면 캐시 미존재 시 즉시 계산(무거움). 기본값 false면 warming 상태를 반환.",
+        description="true면 직전 달 캐시가 없을 때 요청한 구간만 수집합니다. 기본값 false는 로컬 캐시만 조회합니다.",
     ),
 ):
     """레이팅 구간별 오프닝 티어 랭킹 반환.
@@ -91,7 +91,7 @@ async def get_global_opening_tiers(
                 "speed": speed,
                 "color": color,
                 "retry_after_seconds": 8,
-                "detail": "opening tier cache warming in progress",
+                "detail": "No cached tiers yet. Request allow_cold_fetch=true to collect this bracket.",
                 "data_period": "",
                 "collected_at": "",
                 "openings": [],

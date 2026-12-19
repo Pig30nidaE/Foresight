@@ -1,5 +1,4 @@
 import chess
-import json
 import pytest
 from pydantic import ValidationError
 
@@ -92,8 +91,16 @@ def test_variants_separate_provider_and_move_cost_including_retries_not_forced_m
     assert mixed["first_success_rate"] == 0 and mixed["estimated_cost_per_move"] is None
 
 
-def test_popular_opening_pool_uses_observed_counts_and_ranks():
-    pool = popular_top30()
+@pytest.fixture
+def recorded_pool(monkeypatch, tmp_path):
+    monkeypatch.setattr(opening_pool, "PUBLISHED_PATH", tmp_path / "popular_top30.json")
+    opening_pool._continuations.cache_clear()
+    yield popular_top30()
+    opening_pool._continuations.cache_clear()
+
+
+def test_popular_opening_pool_uses_observed_counts_and_ranks(recorded_pool):
+    pool = recorded_pool
     assert len(pool) == 30
     assert (pool[0]["eco"], pool[0]["name"], pool[0]["games"], pool[0]["rank"]) == (
         "C20", "King's Pawn Game", 6336932, 1)
@@ -102,36 +109,43 @@ def test_popular_opening_pool_uses_observed_counts_and_ranks():
     assert pool[0]["since"] == "2026-03-01" and pool[0]["until"] == "2026-03-31"
 
 
-def test_pool_deduplicates_repeated_bucket_position(monkeypatch, tmp_path):
-    expected = popular_top30()
-    snapshot = json.loads(opening_pool._SNAPSHOT.read_text(encoding="utf-8"))
-    bucket = snapshot["rolling_openings"]["1800|blitz"]
-    bucket["duplicate"] = dict(next(record for record in bucket.values() if record["eco"] == "C20"))
-    path = tmp_path / "snapshot.json"
-    path.write_text(json.dumps(snapshot), encoding="utf-8")
-    monkeypatch.setattr(opening_pool, "_SNAPSHOT", path)
-    assert popular_top30() == expected
+def test_draw_only_needs_the_selected_root_and_reuses_it(recorded_pool, monkeypatch):
+    # The book has no lines for the other 29 roots. The same ECO reached
+    # via a different move order must not enlarge the draw.
+    def book():
+        return [
+            {"eco": "D10", "name": "Slav", "pgn": "1. d4 d5 2. c4 c6 3. Nc3 Nf6"},
+            {"eco": "D10", "name": "Transposition", "pgn": "1. d4 c6 2. c4 d5 3. Nc3 Nf6"},
+        ]
+
+    monkeypatch.setattr(opening_pool.opening_db, "cached_rows", book)
+    monkeypatch.setattr(opening_pool.random, "choice", lambda options: options[-1])
+    moves, draw = opening_pool.draw_opening()
+    assert moves == ["d2d4", "d7d5", "c2c4", "c7c6", "b1c3", "g8f6"]
+    assert draw["rank"] == 30 and draw["line"] == {"name": "Slav", "eco": "D10"}
+    monkeypatch.setattr(opening_pool.opening_db, "cached_rows", lambda: pytest.fail("book was read again"))
+    assert opening_pool.draw_opening() == (moves, draw)
 
 
-def test_each_rank_has_playable_eco_continuations():
-    for opening in popular_top30():
+def test_each_rank_has_playable_eco_continuations(recorded_pool):
+    for opening in recorded_pool:
         root = opening["moves"]
-        lines = opening["lines"]
+        lines = opening_pool._continuations(tuple(root))
         assert len(lines) >= 2, opening["name"]
         for line in lines:
             board = chess.Board()
             moves = [board.push_san(san).uci() for san in line["san"]]
-            assert moves[:len(root)] == root and len(moves) > len(root)
+            assert moves[:len(root)] == root and max(5, len(root) + 2) <= len(moves) <= 16
             assert not board.is_game_over(claim_draw=True)
 
 
-def test_popular_study_draws_once_and_shares_opening(monkeypatch):
-    pool = popular_top30()
+def test_popular_study_draws_once_and_shares_opening(monkeypatch, recorded_pool):
+    pool = recorded_pool
     choices = iter([29, 0])
     monkeypatch.setattr(opening_pool.random, "choice", lambda options: options[next(choices)])
     games = build_games(StudyRequest(white="a", black="b", mode="paired",
                                      opening_source="popular_top30", max_calls=5))
-    line = pool[29]["lines"][0]
+    line = opening_pool._continuations(tuple(pool[29]["moves"]))[0]
     board = chess.Board()
     expected = [board.push_san(san).uci() for san in line["san"]]
     assert [(g["white"], g["black"]) for g in games] == [("a", "b"), ("b", "a")]

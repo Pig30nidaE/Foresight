@@ -3,7 +3,6 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.features.profile.services import profile_service
 from app.api.deps import (
 	get_current_user,
 	get_current_user_completed,
@@ -13,6 +12,7 @@ from app.api.deps import (
 from app.core.limiter import limiter
 from app.db.models.forum import User
 from app.db.session import get_async_session
+from app.features.profile.services import profile_service, review_service
 from app.models.forum_schemas import (
 	AccountWithdrawRequest,
 	MeResponse,
@@ -20,6 +20,7 @@ from app.models.forum_schemas import (
 	MyPostListResponse,
 	ProfileUpdateRequest,
 	SavedAnalyzedGameCreateRequest,
+	SavedAnalyzedGameDetail,
 	SavedAnalyzedGameItem,
 	SavedAnalyzedGameListResponse,
 	SignupEmailCodeVerify,
@@ -27,8 +28,15 @@ from app.models.forum_schemas import (
 	UploadResponse,
 	UserPublicProfileResponse,
 )
+from app.models.profile_reviews import AnalysisReport, BrilliantCardList
+from app.models.schemas import Platform
 
-router = APIRouter()
+
+async def _private_response(response: Response) -> None:
+    response.headers["Cache-Control"] = "private, no-store"
+
+
+router = APIRouter(dependencies=[Depends(_private_response)])
 
 
 @router.get("/me", response_model=MeResponse)
@@ -128,12 +136,16 @@ async def get_my_posts(
     me: User = Depends(get_current_user_completed),
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=50),
+    forum_only: bool = False,
+    q: str | None = Query(None, max_length=100),
 ):
     return await profile_service.get_my_posts_handler(
         db=db,
         me=me,
         page=page,
         page_size=page_size,
+        forum_only=forum_only,
+        q=q,
     )
 
 
@@ -187,6 +199,52 @@ async def get_my_analyzed_games(
 		q=q,
 		depth=depth,
 	)
+
+
+@router.get("/me/analyzed-games/{saved_game_id}", response_model=SavedAnalyzedGameDetail)
+@limiter.limit("60/minute")
+async def get_my_analyzed_game(
+    request: Request,
+    saved_game_id: str,
+    db: AsyncSession = Depends(get_async_session),
+    me: User = Depends(get_current_user),
+):
+    return await profile_service.get_my_analyzed_game_handler(db=db, me=me, saved_game_id=saved_game_id)
+
+
+@router.get("/me/analysis-report", response_model=AnalysisReport)
+@limiter.limit("60/minute")
+async def get_my_analysis_report(
+    request: Request,
+    platform: Platform | None = None,
+    db: AsyncSession = Depends(get_async_session),
+    me: User = Depends(get_current_user_completed),
+):
+    return await review_service.get_report(db, me, platform)
+
+
+@router.get("/me/brilliant-cards", response_model=BrilliantCardList)
+@limiter.limit("60/minute")
+async def get_my_brilliant_cards(
+    request: Request,
+    db: AsyncSession = Depends(get_async_session),
+    me: User = Depends(get_current_user_completed),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(12, ge=1, le=50),
+):
+    return await review_service.list_cards(db, me.id, page, page_size)
+
+
+@router.get("/users/{user_id}/brilliant-cards", response_model=BrilliantCardList)
+@limiter.limit("60/minute")
+async def get_public_brilliant_cards(
+    request: Request,
+    user_id: str,
+    db: AsyncSession = Depends(get_async_session),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(12, ge=1, le=50),
+):
+    return await profile_service.get_public_cards_handler(db=db, user_id=user_id, page=page, page_size=page_size)
 
 
 @router.delete("/me/analyzed-games/{saved_game_id}", status_code=status.HTTP_204_NO_CONTENT)

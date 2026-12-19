@@ -18,7 +18,7 @@ import {
   FORUM_ANNOTATION_COLORS,
   FORUM_ANNOTATION_EMOJIS,
   FORUM_ANNOTATION_SYMBOL_COLORS,
-  mergeAnnotationsForRecordCurrentPly,
+  mergeAnnotationsForReplayIndex,
   pruneAnnotationsBeyondPly,
   type BoardAnnotations,
 } from "@/features/community/lib/forumBoardAnnotations";
@@ -29,6 +29,9 @@ import { useTranslation } from "@/shared/lib/i18n";
 type ForumBoardEditOverlayProps = {
   open: boolean;
   onClose: () => void;
+  onDone: () => void;
+  error?: string;
+  importTools: ReactNode;
   boardFen: string;
   /** 수 기록 모드일 때 시작 FEN (FEN 입력란 동기화용) */
   recordStartFen: string;
@@ -105,6 +108,9 @@ function FenInput({ fen, readOnly, busy, inputClassName, onApply, children }: {
 export default function ForumBoardEditOverlay({
   open,
   onClose,
+  onDone,
+  error,
+  importTools,
   boardFen,
   recordStartFen,
   onBoardFenChange,
@@ -133,6 +139,13 @@ export default function ForumBoardEditOverlay({
   const recognizeInputRef = useRef<HTMLInputElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
 
+  const replacePosition = (fen: string) => {
+    onBoardFenChange(fen);
+    onRecordStartFenChange(fen);
+    onMoveUcisChange([]);
+    onAnnotationsChange(pruneAnnotationsBeyondPly(annotations, -1));
+  };
+
   const handleRecognizeBoard = async (file: File) => {
     setRecognizing(true);
     setRecognizeError(null);
@@ -141,12 +154,8 @@ export default function ForumBoardEditOverlay({
       const token = await getBackendJwt();
       if (!token) throw new Error("No token");
       const result = await recognizeBoardImage(token, file);
-      onBoardFenChange(result.fen);
+      replacePosition(result.fen);
       onAnnotationsChange(emptyBoardAnnotations());
-      if (recordMoves) {
-        onRecordStartFenChange(result.fen);
-        onMoveUcisChange([]);
-      }
       if (result.confidence !== null && result.confidence < 0.7) {
         setRecognizeWarning(t("forum.boardRecognition.lowConfidence"));
       }
@@ -165,7 +174,7 @@ export default function ForumBoardEditOverlay({
 
   const displayAnnotations = useMemo(() => {
     if (!recordMoves) return annotations;
-    return mergeAnnotationsForRecordCurrentPly(annotations, moveUcis.length);
+    return mergeAnnotationsForReplayIndex(annotations, moveUcis.length);
   }, [annotations, recordMoves, moveUcis.length]);
 
   const overlaySanList = useMemo(
@@ -349,7 +358,7 @@ export default function ForumBoardEditOverlay({
         onClick={onClose}
         aria-label={t("forum.overlay.closeBackdrop")}
       />
-      <div className="relative z-10 flex max-h-[min(92dvh,40rem)] w-full max-w-lg flex-col overflow-hidden pixel-frame bg-chess-bg font-sans antialiased dark:bg-chess-elevated">
+      <div className="relative z-10 flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-chess-border bg-chess-surface font-sans antialiased">
         <div className="flex items-center justify-between gap-2 border-b border-chess-border/80 px-3 py-2">
           <h3 id={ariaTitleId} className="text-sm font-semibold text-chess-primary">
             {t("forum.overlay.title")}
@@ -365,6 +374,7 @@ export default function ForumBoardEditOverlay({
           </button>
         </div>
         <div className="overflow-y-auto overscroll-contain p-3">
+          {importTools}
           <div className="space-y-1.5">
             <FenInput
               key={`${recordMoves}:${inputFen}`}
@@ -372,7 +382,7 @@ export default function ForumBoardEditOverlay({
               readOnly={recordMoves}
               busy={busy}
               inputClassName={inputClassName}
-              onApply={onBoardFenChange}
+              onApply={replacePosition}
             >
               <input
                 ref={recognizeInputRef}
@@ -412,7 +422,7 @@ export default function ForumBoardEditOverlay({
               type="button"
               disabled={busy || recordMoves}
               onClick={() => {
-                onBoardFenChange(DEFAULT_START_FEN);
+                replacePosition(DEFAULT_START_FEN);
                 onAnnotationsChange(emptyBoardAnnotations());
               }}
               className="rounded-md border border-chess-border bg-chess-surface/80 px-2.5 py-1.5 text-xs font-medium text-chess-primary transition hover:bg-chess-elevated/80 disabled:opacity-50"
@@ -423,7 +433,7 @@ export default function ForumBoardEditOverlay({
               type="button"
               disabled={busy || recordMoves}
               onClick={() => {
-                onBoardFenChange(EMPTY_BOARD_FEN);
+                replacePosition(EMPTY_BOARD_FEN);
                 onAnnotationsChange(emptyBoardAnnotations());
               }}
               className="rounded-md border border-chess-border bg-chess-surface/80 px-2.5 py-1.5 text-xs font-medium text-chess-primary transition hover:bg-chess-elevated/80 disabled:opacity-50"
@@ -489,7 +499,7 @@ export default function ForumBoardEditOverlay({
                 sanList={overlaySanList}
                 disabled={busy}
                 onDeleteFromChipIndex={trimMovesToIndex}
-                active={recordMoves}
+                key={recordMoves ? "record" : "view"}
               />
             </div>
           )}
@@ -557,7 +567,7 @@ export default function ForumBoardEditOverlay({
           <div className="mt-3">
             <ForumPositionEditor
               fen={displayFen}
-              onFenChange={onBoardFenChange}
+              onFenChange={replacePosition}
               disabled={busy}
               annotations={displayAnnotations}
               annotationTool={annotationTool}
@@ -567,11 +577,13 @@ export default function ForumBoardEditOverlay({
             />
           </div>
         </div>
-        <div className="border-t border-chess-border/70 bg-chess-surface/50 px-3 py-2 dark:bg-chess-surface/30">
+        <div className="border-t border-chess-border/70 px-3 py-2">
+          {error && <p role="alert" className="text-sm text-chess-accent">{error}</p>}
           <button
             type="button"
-            onClick={onClose}
-            className="w-full rounded-lg bg-chess-accent py-2 text-sm font-medium text-white transition hover:brightness-105"
+            onClick={onDone}
+            disabled={recognizing}
+            className="w-full rounded-lg bg-chess-analysis py-2 text-sm font-medium text-chess-surface hover:brightness-105"
           >
             {t("forum.overlay.done")}
           </button>

@@ -1,0 +1,56 @@
+.page, .dialog {
+  color: var(--color-chess-primary);
+  letter-spacing: -.01em;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+  font-size: 15px;
+  line-height: 1.55;
+}
+.page { padding-bottom: 27px; }
+:is(.page, .dialog) :where(button:enabled, summary, select) { cursor: pointer; }
+:is(.page, .dialog) :where(button:disabled, select:disabled) { cursor: not-allowed; opacity: .52; }
+:is(.page, .dialog) :where(a, button, input, select, summary, textarea):focus-visible {
+  outline: 2px solid var(--color-chess-accent);
+  outline-offset: 3px;
+}
+:is(.page, .dialog) :where(button:enabled, a):hover { text-decoration: underline; text-underline-offset: .24em; }
+.navigation, .back { display: flex; align-items: center; min-height: 80px; }
+.navigation { justify-content: space-between; border-bottom: 1px solid var(--color-chess-primary); }
+.navigation h1 { font-size: 24px; font-weight: 700; letter-spacing: -.025em; }
+.menu { display: flex; align-items: center; gap: 32px; color: var(--color-chess-muted); font-weight: 500; }
+.menu :is(a, button) { display: inline-flex; align-items: center; gap: 10px; min-height: 48px; white-space: nowrap; border-bottom: 2px solid transparent; }
+.menu :is([aria-current], [aria-pressed=true]) { border-color: currentColor; color: var(--color-chess-accent); font-weight: 700; }
+.menu :is(a, button):hover { text-decoration: none; color: var(--color-chess-accent); }
+.back { padding-inline: 8px; gap: 12px; color: var(--color-chess-analysis); font-weight: 500; }
+.heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 54px; border-bottom: 1px solid var(--color-chess-primary); }
+.heading :is(h2, h3) { font-weight: 700; font-size: 21px; letter-spacing: -.015em; }
+.dialog { margin: auto; padding: 0; border: 1px solid var(--color-chess-border); border-radius: 16px; max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); overscroll-behavior: contain; background: var(--color-chess-bg); box-shadow: 0 12px 30px #21140f35; }
+.dialog::backdrop { background-color: #221a1559; }
+.dialogBody { padding: 20px clamp(16px, 4vw, 30px) 24px; }
+.dialogBody > .heading { margin-bottom: 14px; }
+.dialogBody .menu { gap: 28px; margin-bottom: 16px; border-bottom: 1px solid var(--color-chess-border); flex-wrap: wrap; }
+.icon, .action, .primary, .secondary { display: inline-flex; justify-content: center; align-items: center; gap: 10px; min-height: 44px; font-weight: 600; border-radius: 6px; }
+.icon { color: var(--color-chess-accent); min-height: 36px; min-width: 36px; }
+.icon:is(:enabled, a):hover { background: var(--color-chess-elevated); }
+.primary, .secondary { padding-inline: 20px; }
+.primary { background: #254235; color: #fdf9f1; }
+.secondary { background: var(--color-chess-elevated); }
+.action { background: #6d2417; color: white; min-width: 44px; border-radius: 4px; flex-shrink: 0; }
+:is(.primary, .action):is(:enabled, a):hover { filter: brightness(1.18); text-decoration: none; }
+.field { width: 100%; min-width: 0; min-height: 48px; background: var(--color-chess-surface); border-radius: 3px; border: 1px solid var(--color-chess-border); padding: 10px 14px; font-size: 16px; line-height: 1.5; color: var(--color-chess-primary); }
+.field:disabled { color: var(--color-chess-muted); background: var(--color-chess-elevated); }
+.field:focus { border-color: var(--color-chess-analysis); }
+.empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; min-height: 230px; padding: 24px; text-align: center; color: var(--color-chess-muted); }
+.empty a { color: var(--color-chess-analysis); font-weight: 700; text-decoration: underline; text-underline-offset: 4px; }
+@media (max-width: 780px) {
+  .navigation { flex-direction: column; align-items: start; gap: 4px; padding-top: 14px; }
+  .navigation h1 { font-size: 21px; }
+  .menu { column-gap: 20px; row-gap: 0; font-size: 14px; flex-wrap: wrap; }
+  .menu :is(a, button) { min-height: 42px; gap: 6px; }
+  .back { min-height: 60px; }
+}
+@media (max-width: 480px) {
+  .menu { column-gap: 13px; font-size: 13px; }
+  .navigation .menu svg { display: none; }
+  .heading :is(h2, h3) { font-size: 18px; }
+}

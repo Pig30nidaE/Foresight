@@ -1,0 +1,64 @@
+.dialog {
+  margin: auto;
+  background: var(--color-chess-bg);
+  color: var(--color-chess-primary);
+  border: 1px solid var(--color-chess-border);
+  border-radius: 3px;
+  width: min(576px, 100% - 28px);
+  max-height: calc(100dvh - 36px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  font: 500 15px/1.5 var(--font-chess);
+}
+.dialog::backdrop { background: rgb(28 28 23 / 42%); }
+.dialog[data-kind="share"] { width: min(580px, 100% - 28px); }
+.dialog:is([data-kind="save"], [data-kind="edit"]) { width: min(480px, 100% - 28px); }
+.layout, .form { display: flex; flex-direction: column; justify-content: center; gap: 16px; }
+.layout { padding: 30px 31px; min-height: 378px; }
+.dialog[data-kind="import"] .layout { min-height: 428px; gap: 14px; }
+.dialog[data-kind="share"] .layout { min-height: 430px; gap: 17px; }
+.header, .actions, .count, .preview { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.header { min-height: 44px; }
+.header h2 { font-size: 23px; line-height: 35px; letter-spacing: -.01em; font-weight: 700; }
+.dialog button, .primary { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; min-height: 36px; border-radius: 4px; }
+.dialog button:disabled { opacity: .45; }
+.tabs { display: flex; gap: 30px; border-bottom: 1px solid var(--color-chess-border); }
+.tabs button { height: 49px; color: var(--color-chess-muted); border-radius: 0; min-width: auto; }
+.tabs button[aria-pressed="true"] { color: var(--color-chess-accent); font-weight: 700; box-shadow: inset 0 -2px; }
+.editor, .label input, .label textarea, .dialog > div > textarea, .lookup { width: 100%; border: 1px solid var(--color-chess-border); background: var(--color-chess-surface); border-radius: 3px; }
+.editor { padding: 10px 14px; display: flex; flex-direction: column; align-items: flex-start; height: 122px; }
+.editor textarea { flex: 1; min-height: 0; width: 100%; font: 400 15px/25px ui-monospace, monospace; resize: none; word-break: break-all; }
+.lookup { display: flex; gap: 8px; align-items: center; padding-inline: 12px; }
+.lookup input { width: 100%; min-height: 40px; }
+.detail, .error { font-size: 14px; line-height: 21px; color: var(--color-chess-analysis); }
+.error { color: var(--color-chess-loss); }
+.actions { min-height: 48px; }
+.dialog .primary, .dialog .save { min-width: 44px; height: 44px; color: white; background: #6d2417; }
+.dialog .save { min-width: 106px; padding: 0 13px; height: 42px; background: #254235; border-radius: 6px; font-weight: 700; margin-left: auto; gap: 10px; }
+.dialog .manuscript { gap: 10px; }
+.dialog .text { color: var(--color-chess-accent); font-size: 14px; }
+.dialog :is(.save, .primary):not(:disabled):hover { filter: brightness(1.18); }
+.dialog button:enabled:not(.save, .primary):hover { background: var(--color-chess-elevated); }
+.count { min-height: 48px; border-bottom: 1px solid var(--color-chess-border); }
+.count span:last-child { color: var(--color-chess-analysis); font-size: 14px; }
+.label { display: flex; flex-direction: column; gap: 9px; font-size: 14px; font-weight: 700; color: var(--color-chess-muted); }
+.label input, .label textarea, .dialog > div > textarea { padding: 10px 14px; font-weight: 500; color: var(--color-chess-primary); font-size: 16px; }
+.label input { height: 48px; }
+.label textarea { height: 140px; }
+.preview { justify-content: flex-start; gap: 24px; }
+.diagram { width: 40.31%; flex: none; margin-block: 4px; }
+.mini { width: 22%; flex: none; }
+.meta { display: flex; flex-direction: column; gap: 12px; min-width: 0; width: 100%; }
+.meta h3, .meta select { font: 700 19px/26px var(--font-display); letter-spacing: -.01em; }
+.meta p { font-size: 16px; color: var(--color-chess-accent); }
+.meta span, .meta small { color: var(--color-chess-muted); font-size: 14px; }
+.meta span { font: 500 15px/23px var(--font-display); }
+@media (max-width: 520px) {
+  .dialog .layout { padding: 20px 16px; min-height: auto; }
+  .preview, .meta { gap: 12px; }
+  .actions { gap: 5px; flex-wrap: wrap; }
+  .meta h3, .meta select { font-size: 16px; line-height: 22px; }
+  .meta p, .meta span, .meta small, .dialog .text { font-size: 13px; }
+  .tabs { gap: 20px; }
+  .editor textarea { font-size: 16px; }
+}

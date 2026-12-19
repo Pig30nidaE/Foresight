@@ -1,8 +1,12 @@
 import api from "@/shared/lib/api";
+import type { Platform } from "@/shared/types";
 import type {
+  AnalysisReport,
+  BrilliantCard,
   MeProfile,
   ProfileCommentItem,
   ProfilePostItem,
+  SavedAnalyzedGameDetail,
   SavedAnalyzedGameItem,
   UserPublicProfile,
 } from "@/features/user-profile/types";
@@ -48,9 +52,10 @@ export const getMyPosts = async (
   token: string,
   page: number,
   pageSize: number,
+  filters?: { forumOnly?: boolean; q?: string },
 ): Promise<PaginatedProfileList<ProfilePostItem>> => {
   const { data } = await api.get<PaginatedProfileList<ProfilePostItem>>("/me/posts", {
-    params: { page, page_size: pageSize },
+    params: { page, page_size: pageSize, forum_only: filters?.forumOnly, q: filters?.q?.trim() || undefined },
     headers: authHeaders(token),
   });
   return data;
@@ -94,6 +99,51 @@ export const getMyAnalyzedGames = async (
     },
     headers: authHeaders(token),
   });
+  return data;
+};
+
+export const getMyAnalyzedGame = async (
+  token: string,
+  savedGameId: string,
+): Promise<SavedAnalyzedGameDetail> => {
+  const { data } = await api.get<SavedAnalyzedGameDetail>(`/me/analyzed-games/${encodeURIComponent(savedGameId)}`, {
+    headers: authHeaders(token),
+  });
+  return data;
+};
+
+export const getMyAnalysisReport = async (
+  token: string,
+  platform?: Platform,
+): Promise<AnalysisReport> => {
+  const { data } = await api.get<AnalysisReport>("/me/analysis-report", {
+    params: { platform },
+    headers: authHeaders(token),
+  });
+  return data;
+};
+
+export const getMyBrilliantCards = async (
+  token: string,
+  page: number,
+  pageSize: number,
+): Promise<PaginatedProfileList<BrilliantCard>> => {
+  const { data } = await api.get<PaginatedProfileList<BrilliantCard>>("/me/brilliant-cards", {
+    params: { page, page_size: pageSize },
+    headers: authHeaders(token),
+  });
+  return data;
+};
+
+export const getPublicBrilliantCards = async (
+  userId: string,
+  page: number,
+  pageSize: number,
+): Promise<PaginatedProfileList<BrilliantCard>> => {
+  const { data } = await api.get<PaginatedProfileList<BrilliantCard>>(
+    `/users/${encodeURIComponent(userId)}/brilliant-cards`,
+    { params: { page, page_size: pageSize } },
+  );
   return data;
 };
 

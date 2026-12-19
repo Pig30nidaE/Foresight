@@ -6,8 +6,7 @@
 
 - `frontend/src/app`: Next.js App Router 엔트리. 가능하면 페이지 wrapper만 둡니다.
 - `frontend/src/features/community`: 게시판/포럼 페이지, 컴포넌트, 체스 보드 편집/표시 유틸.
-- `frontend/src/features/dashboard`: 대시보드 API, 타입, 차트/분석 컴포넌트.
-- `frontend/src/features/opening-tier`: 오프닝 티어 API, 타입, 카탈로그, 화면 컴포넌트.
+- `frontend/src/features/home`, `dashboard`, `lab`: 플레이어 검색, 전적과 복기, 체스 연습과 연구.
 - `frontend/src/features/user-profile`: 마이페이지/공개 프로필 API, 타입, 페이지 컴포넌트.
 - `frontend/src/shared`: 기능에 종속되지 않는 공통 UI, hooks, API client, i18n, 타입.
 - `frontend/src/auth`: Auth.js 설정과 backend bridge JWT 발급 유틸.
@@ -19,7 +18,7 @@
 - `backend/app/features/community/services`: 게시글, 댓글, 좋아요, 신고, moderation 로직.
 - `backend/app/features/community/domain`: 커뮤니티 체스/보드 annotation/이미지 인식 도메인 유틸.
 - `backend/app/features/dashboard/services`: 전적/전술 분석 서비스.
-- `backend/app/features/opening_tier`: 오프닝 티어 카탈로그와 캐시 갱신 서비스.
+- `backend/app/features/opening_tier`: 요청형 오프닝 티어 API와 운영자용 인기 30개 수집. Arena 추첨은 저장된 순위만 사용.
 - `backend/app/shared`: 공통 인증 보조, 이미지 저장/검증, 외부 API client, signup helper.
 
 ## Guardrails

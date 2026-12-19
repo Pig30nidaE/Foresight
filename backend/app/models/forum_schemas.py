@@ -1,8 +1,11 @@
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
+
+from app.models.profile_reviews import ChesscomUsername, CountryCode, LichessUsername, ProfileCustomization
+from app.models.schemas import GameResult, Platform
 
 
 class AuthorOut(BaseModel):
@@ -15,6 +18,28 @@ class AuthorOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+BoardKind = Literal["notice", "patch", "question", "free"]
+PaperKind = Literal["research", "insight"]
+PaperTopic = Literal["tactics", "strategy", "opening", "endgame"]
+
+
+class PaperSummary(BaseModel):
+    kind: PaperKind = "research"
+    topic: PaperTopic | None = None
+    abstract: str = Field("", max_length=2000)
+    opening: str = Field("", max_length=150)
+    ply: int | None = Field(None, ge=0, le=10000)
+
+
+class Paper(PaperSummary):
+    discussion: str = Field("", max_length=36, pattern=r"^[a-zA-Z0-9_-]*$")
+    notes: dict[Annotated[str, Field(pattern=r"^\d{1,5}$")], Annotated[str, Field(max_length=1000)]] = Field(
+        default_factory=dict, max_length=400,
+    )
+    variation: str = Field("", max_length=2000)
+    variation_ply: int = Field(0, ge=0, le=10000)
+
+
 class PostListItem(BaseModel):
     id: uuid.UUID
     public_id: str
@@ -23,6 +48,7 @@ class PostListItem(BaseModel):
     created_at: datetime
     updated_at: datetime
     board_category: str | None = None
+    paper: PaperSummary | None = None
     author: AuthorOut
     comment_count: int
     like_count: int
@@ -38,6 +64,7 @@ class PostListResponse(BaseModel):
     items: list[PostListItem]
     next_cursor: str | None = None
     next_page: int | None = None
+    counts: dict[str, int] | None = None
 
 
 class CommentOut(BaseModel):
@@ -56,6 +83,9 @@ class PostDetail(BaseModel):
     public_id: str
     title: str
     body: str
+    paper: Paper | None = None
+    accepted_comment_id: uuid.UUID | None = None
+    bookmark_id: uuid.UUID | None = None
     pgn_text: str | None = None
     fen_initial: str | None = None
     board_annotations: dict[str, Any] | None = None
@@ -71,28 +101,46 @@ class PostDetail(BaseModel):
     can_edit: bool = False
 
 
-class PostCreate(BaseModel):
-    title: str = Field(..., min_length=1, max_length=200)
-    body: str = Field(..., min_length=1, max_length=50_000)
+class PostAttachment(BaseModel):
     pgn_text: str | None = Field(None, max_length=200_000)
     fen_initial: str | None = Field(None, max_length=120)
     board_annotations: dict[str, Any] | None = None
     thumbnail_image_url: str | None = Field(None, max_length=2048)
+    paper: Paper | None = None
 
 
-class BoardPostCreate(BaseModel):
+class ArticleDraft(PostAttachment):
     title: str = Field(..., min_length=1, max_length=200)
+    body: str = Field("", max_length=50_000)
+
+
+class PostCreate(ArticleDraft):
     body: str = Field(..., min_length=1, max_length=50_000)
-    kind: Literal["notice", "free", "patch"]
+    draft_id: uuid.UUID | None = None
 
 
-class PostUpdate(BaseModel):
+class BoardPostCreate(PostCreate):
+    kind: BoardKind
+
+
+class PostUpdate(PostAttachment):
     title: str | None = Field(None, min_length=1, max_length=200)
     body: str | None = Field(None, min_length=1, max_length=50_000)
-    pgn_text: str | None = Field(None, max_length=200_000)
-    fen_initial: str | None = Field(None, max_length=120)
-    board_annotations: dict[str, Any] | None = None
-    thumbnail_image_url: str | None = Field(None, max_length=2048)
+    kind: Literal["free", "question"] | None = None
+    accepted_comment_id: uuid.UUID | None = None
+
+
+class SavedArticleOut(BaseModel):
+    id: uuid.UUID
+    kind: Literal["bookmark", "draft"]
+    title: str
+    updated_at: datetime
+    post_public_id: str | None
+    paper: PaperSummary | None
+    thumbnail_fen: str | None
+    fen_initial: str | None
+    pgn_text: str | None
+    thumbnail_image_url: str | None
 
 
 class CommentCreate(BaseModel):
@@ -123,6 +171,12 @@ class MeResponse(BaseModel):
     role: str
     signup_completed: bool
     profile_public: bool = True
+    country_code: str | None = None
+    chesscom_username: str | None = None
+    lichess_username: str | None = None
+    collection_public: bool = False
+    collection_count: int = 0
+    customization: ProfileCustomization = Field(default_factory=ProfileCustomization)
     display_name_changed_at: datetime | None = None
     display_name_change_available_at: datetime | None = None
     # Another account already uses this email (incomplete signup UX).
@@ -138,6 +192,11 @@ class SignupEmailCodeVerify(BaseModel):
 
 
 class ProfileUpdateRequest(BaseModel):
+    country_code: CountryCode | None = None
+    chesscom_username: ChesscomUsername | None = None
+    lichess_username: LichessUsername | None = None
+    collection_public: bool | None = None
+    customization: ProfileCustomization | None = None
     display_name: str | None = Field(None, min_length=2, max_length=50)
     profile_public: bool | None = None
     # Set to uploaded image URL (e.g. from POST /forum/upload). Omit for no change.
@@ -174,6 +233,22 @@ class SavedAnalyzedGameItem(BaseModel):
     depth: int
     dashboard_href: str | None = None
     analyzed_at: datetime
+    platform: Platform | None = None
+    played_at: datetime | None = None
+    opponent: str | None = None
+    color: Literal["white", "black"] | None = None
+    opening: str | None = None
+    time_control: str | None = None
+    result: GameResult | None = None
+    accuracy: float | None = None
+    has_pgn: bool = False
+
+
+class SavedAnalyzedGameDetail(SavedAnalyzedGameItem):
+    pgn: str | None
+    review_proof: str | None
+    opponent_accuracy: float | None
+    highlight_ply: int | None
 
 
 class SavedAnalyzedGameListResponse(BaseModel):
@@ -182,13 +257,24 @@ class SavedAnalyzedGameListResponse(BaseModel):
 
 
 class MyPostListItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
     id: uuid.UUID
     public_id: str
     title: str
-    body_preview: str
+    body_preview: str = Field(validation_alias=AliasChoices("body_preview", "body"))
     created_at: datetime
     updated_at: datetime
     board_category: str | None = None
+    thumbnail_image_url: str | None = None
+    thumbnail_fen: str | None = None
+    paper: PaperSummary | None = None
+    fen_initial: str | None = None
+    pgn_text: str | None = None
+
+    @field_validator("body_preview")
+    @classmethod
+    def preview(cls, body: str) -> str:
+        return body if len(body) <= 280 else body[:280] + "…"
 
 
 class MyPostListResponse(BaseModel):
@@ -212,6 +298,9 @@ class MyCommentListResponse(BaseModel):
 
 
 class UserPublicProfileResponse(BaseModel):
+    customization: ProfileCustomization = Field(default_factory=ProfileCustomization)
+    collection_public: bool = False
+    collection_count: int | None = None
     id: uuid.UUID
     public_id: str
     display_name: str

@@ -2,16 +2,15 @@
 Chess.com Public API 연동 서비스
 Docs: https://www.chess.com/news/view/published-data-api
 """
-import asyncio
 import calendar
 import httpx
 import re
-import time
+from urllib.parse import quote
 from datetime import datetime, timezone
 from typing import List, Optional
 from app.core.config import settings
 from app.models.schemas import PlayerProfile, GameSummary, GameResult, Platform
-from app.shared.services import opening_db
+from app.shared.services.platform_client import GameHistoryCache, ProviderRequests
 
 # PGN 헤더 추출용 정규식
 _RE_ECO         = re.compile(r'\[ECO "([^"]+)"\]')
@@ -112,9 +111,8 @@ def _opening_name_from_url(eco_url: str) -> str:
 class ChessDotComService:
     BASE_URL = settings.CHESSDOTCOM_BASE_URL
     HEADERS = {"User-Agent": "Foresight Chess Analytics App (contact@foresight.dev)"}
-    _RECENT_GAMES_TTL_SEC = 45.0
-    _recent_games_cache: dict[tuple, tuple[float, List[GameSummary]]] = {}
-    _recent_games_locks: dict[tuple, asyncio.Lock] = {}
+    _history = GameHistoryCache()
+    _requests = ProviderRequests("Chess.com")
 
     @staticmethod
     def _client(timeout: int) -> httpx.AsyncClient:
@@ -123,15 +121,10 @@ class ChessDotComService:
 
     async def get_player_profile(self, username: str) -> PlayerProfile:
         """플레이어 기본 프로필 조회"""
+        url = f"{self.BASE_URL}/player/{quote(username.lower(), safe='')}"
         async with self._client(timeout=15) as client:
-            profile_resp = await client.get(
-                f"{self.BASE_URL}/player/{username}", headers=self.HEADERS
-            )
-            profile_resp.raise_for_status()
-            stats_resp = await client.get(
-                f"{self.BASE_URL}/player/{username}/stats", headers=self.HEADERS
-            )
-            stats_resp.raise_for_status()
+            profile_resp = await self._requests.get(client, url, headers=self.HEADERS)
+            stats_resp = await self._requests.get(client, f"{url}/stats", headers=self.HEADERS)
 
         profile = profile_resp.json()
         stats = stats_resp.json()
@@ -152,13 +145,13 @@ class ChessDotComService:
         preferred = max(tc_counts, key=lambda k: tc_counts[k]) if any(tc_counts.values()) else None
 
         return PlayerProfile(
-            username=username,
+            username=profile.get("username") or username,
             platform=Platform.chessdotcom,
             rating_rapid=self._extract_rating(stats, "chess_rapid"),
             rating_blitz=self._extract_rating(stats, "chess_blitz"),
             rating_bullet=self._extract_rating(stats, "chess_bullet"),
             rating_classical=None,
-            country=profile.get("country", "").split("/")[-1],
+            country=(profile.get("country") or "").split("/")[-1],
             avatar_url=profile.get("avatar"),
             joined=str(profile.get("joined", "")),
             games_bullet=games_bullet,
@@ -171,11 +164,10 @@ class ChessDotComService:
     async def _get_archives(self, username: str) -> List[str]:
         """아카이브 URL 목록 조회 (최신순)"""
         async with self._client(timeout=15) as client:
-            resp = await client.get(
-                f"{self.BASE_URL}/player/{username}/games/archives",
+            resp = await self._requests.get(
+                client, f"{self.BASE_URL}/player/{quote(username.lower(), safe='')}/games/archives",
                 headers=self.HEADERS,
             )
-            resp.raise_for_status()
         archives = resp.json().get("archives", [])
         return list(reversed(archives))  # 최신 월 먼저
 
@@ -183,10 +175,9 @@ class ChessDotComService:
         self, username: str, year: int, month: int
     ) -> List[GameSummary]:
         """특정 월의 게임 목록 조회"""
-        url = f"{self.BASE_URL}/player/{username}/games/{year}/{month:02d}"
+        url = f"{self.BASE_URL}/player/{quote(username.lower(), safe='')}/games/{year}/{month:02d}"
         async with self._client(timeout=20) as client:
-            resp = await client.get(url, headers=self.HEADERS)
-            resp.raise_for_status()
+            resp = await self._requests.get(client, url, headers=self.HEADERS)
         games_data = resp.json().get("games", [])
         return [self._parse_game(game, username) for game in games_data]
 
@@ -196,32 +187,18 @@ class ChessDotComService:
         max_games: int = 100,
         since_ts: Optional[int] = None,   # Unix seconds (inclusive lower bound)
         until_ts: Optional[int] = None,   # Unix seconds (inclusive upper bound)
-        time_class: Optional[str] = None, # 수집 단계에서 타임클래스 필터링 (bullet/blitz/rapid 등)
+        time_class: Optional[str] = None,
+        *,
+        refresh: bool = False,
     ) -> List[GameSummary]:
-        """
-        아카이브 API를 기반으로 게임 조회.
-        아카이브를 병렬(배치 8)로 fetching하여 속도 향상.
-        time_class 를 지정하면 수집 단계에서 필터링하여 cap 을 의미 있게 만듦.
-        since_ts/until_ts 가 주어지면 시간 범위로 필터링. (seconds)
-        """
-        cache_key = (username.lower(), int(max_games), since_ts, until_ts, time_class or "")
-        now = time.monotonic()
-        cached = self._recent_games_cache.get(cache_key)
-        if cached and (now - cached[0]) <= self._RECENT_GAMES_TTL_SEC:
-            return list(cached[1])
+        """Collect newest standard games first, stopping as soon as the requested limit is met."""
+        if time_class == "classical":  # Chess.com has no separate classical pool.
+            return []
+        effective_cap = min(max(max_games, 1), 5000)
+        cache_key = (username.lower(), time_class, since_ts, until_ts)
 
-        lock = self._recent_games_locks.setdefault(cache_key, asyncio.Lock())
-        async with lock:
-            now = time.monotonic()
-            cached = self._recent_games_cache.get(cache_key)
-            if cached and (now - cached[0]) <= self._RECENT_GAMES_TTL_SEC:
-                return list(cached[1])
-
-            archives = await self._get_archives(username)  # 최신순
-            HARD_CAP = 5000
-            effective_cap = min(max(max_games, 1), HARD_CAP)
-
-            # ── 1. 관련 아카이브 URL 필터링 ──────────────────────────────────
+        async def load() -> list[GameSummary]:
+            archives = await self._get_archives(username)
             # until_ts가 있으면 해당 월보다 최신 아카이브는 스킵
             # since_ts가 있으면 해당 월보다 오래된 아카이브는 제외 (break)
             relevant: List[str] = []
@@ -231,13 +208,13 @@ class ChessDotComService:
                     yr, mo = int(m.group(1)), int(m.group(2))
                     # until_ts: 이 아카이브 시작(1일 0시)이 until_ts보다 나중이면 스킵
                     if until_ts is not None:
-                        month_start = int(datetime(yr, mo, 1, 0, 0, 0).timestamp())
+                        month_start = int(datetime(yr, mo, 1, tzinfo=timezone.utc).timestamp())
                         if month_start > until_ts:
                             continue
                     # since_ts: 이 아카이브 끝(말일 23:59:59)이 since_ts보다 이전이면 중단
                     if since_ts is not None:
                         last_day = calendar.monthrange(yr, mo)[1]
-                        month_end = int(datetime(yr, mo, last_day, 23, 59, 59).timestamp())
+                        month_end = int(datetime(yr, mo, last_day, 23, 59, 59, tzinfo=timezone.utc).timestamp())
                         if month_end < since_ts:
                             break
                 relevant.append(archive_url)
@@ -254,12 +231,8 @@ class ChessDotComService:
                 for archive_url in relevant:
                     if len(games) >= effective_cap:
                         break
-                    try:
-                        resp = await client.get(archive_url, headers=self.HEADERS)
-                        resp.raise_for_status()
-                        monthly = resp.json().get("games", [])
-                    except Exception:
-                        continue
+                    resp = await self._requests.get(client, archive_url, headers=self.HEADERS)
+                    monthly = resp.json().get("games", [])
 
                     monthly_sorted = sorted(monthly, key=lambda g: g.get("end_time", 0), reverse=True)
                     for raw in monthly_sorted:
@@ -270,35 +243,32 @@ class ChessDotComService:
                             continue
                         if until_ts is not None and end_time > until_ts:
                             continue
-                        if time_class and raw.get("time_class", "") != time_class:
+                        if raw.get("rules", "chess") != "chess":
                             continue
-                        games.append(self._parse_game(raw, username, time_class))
-
-            self._recent_games_cache[cache_key] = (time.monotonic(), list(games))
+                        speed = raw.get("time_class")
+                        if time_class == "all":
+                            if speed not in {"rapid", "blitz", "bullet"}:
+                                continue
+                        elif time_class and speed != time_class:
+                            continue
+                        games.append(self._parse_game(raw, username))
             return games
 
-    def _parse_game(self, raw: dict, username: str, time_class: Optional[str] = None) -> GameSummary:
+        return await self._history.get(cache_key, effective_cap, load, refresh=refresh)
+
+    def _parse_game(self, raw: dict, username: str) -> GameSummary:
         white = raw.get("white", {})
         black = raw.get("black", {})
         white_name = white.get("username", "").lower()
 
-        # 결과 파악: 내가 백이면 white.result, 흑이면 black.result
-        if white_name == username.lower():
-            result_str = white.get("result", "")
-        else:
-            result_str = black.get("result", "")
-
-        result = self._map_result(result_str)
+        side = "white" if white_name == username.lower() else "black"
+        result = self._map_result(raw[side].get("result", ""))
 
         # ECO 코드: PGN 헤더에서 추출
         pgn = raw.get("pgn", "") or ""
         eco_match = _RE_ECO.search(pgn)
         eco_code = eco_match.group(1) if eco_match else None
 
-        # 오프닝 이름 결정 (우선순위)
-        # 1순위: Lichess 표준 DB (ECO 코드 기반, 정확한 정식 명칭)
-        # 2순위: Chess.com eco URL 슬러그 (더 세분화된 변형명)
-        # 3순위: ECO 코드 자체
         eco_url = raw.get("eco", "") or ""
 
         # 오프닝 이름 결정 (우선순위)
@@ -325,7 +295,7 @@ class ChessDotComService:
             white=white.get("username", ""),
             black=black.get("username", ""),
             result=result,
-            time_class=time_class or raw.get("time_class", ""),
+            time_class=raw.get("time_class", ""),
             opening_eco=eco_code,
             opening_name=opening_name,
             pgn=pgn if pgn else None,
@@ -333,6 +303,9 @@ class ChessDotComService:
             url=raw.get("url"),
             rating_white=white.get("rating"),
             rating_black=black.get("rating"),
+            rated=raw.get("rated"),
+            final_fen=raw.get("fen"),
+            accuracy=(raw.get("accuracies") or {}).get(side),
             cp_evals=_parse_cp_evals(pgn),
         )
 

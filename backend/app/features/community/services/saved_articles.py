@@ -1,0 +1,108 @@
+import secrets
+from uuid import UUID
+
+from fastapi import HTTPException
+from sqlalchemy import delete, func, or_, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models.forum import Post, SavedArticle, User
+from app.features.community.domain.board_annotations import validate_board_annotations_payload
+from app.features.community.domain.chess import thumbnail_fen_for_post, validate_fen_optional, validate_pgn_optional
+from app.models.forum_schemas import ArticleDraft, SavedArticleOut
+
+
+async def list_saved(db: AsyncSession, me: User) -> list[SavedArticleOut]:
+    # Bookmarks reference a live post, never a copy that bypasses deletion or moderation.
+    stmt = (
+        select(
+            SavedArticle.id, SavedArticle.updated_at, Post.public_id,
+            func.coalesce(Post.paper, SavedArticle.draft["paper"]),
+            *(func.coalesce(getattr(Post, field), SavedArticle.draft[field].as_string())
+              for field in ("title", "fen_initial", "pgn_text", "thumbnail_image_url")),
+        )
+        .outerjoin(Post, SavedArticle.post_id == Post.id)
+        .where(
+            SavedArticle.user_id == me.id,
+            or_(SavedArticle.post_id.is_(None), Post.is_hidden.is_(False) & Post.deleted_at.is_(None)),
+        )
+        .order_by(SavedArticle.updated_at.desc())
+    )
+    return [
+        SavedArticleOut(
+            id=item_id, updated_at=updated, kind="bookmark" if slug else "draft", post_public_id=slug,
+            title=title, fen_initial=fen, pgn_text=pgn, thumbnail_image_url=image, paper=paper,
+            thumbnail_fen=thumbnail_fen_for_post(pgn, fen, (paper or {}).get("ply")),
+        )
+        for item_id, updated, slug, paper, title, fen, pgn, image in await db.execute(stmt)
+    ]
+
+
+async def bookmark(db: AsyncSession, me: User, post_id: UUID) -> dict:
+    post = await db.get(Post, post_id)
+    if post is None or post.is_hidden or post.deleted_at is not None or post.board_category is not None:
+        raise HTTPException(status_code=404, detail="Article not found")
+    stmt = insert(SavedArticle).values(user_id=me.id, post_id=post_id).on_conflict_do_update(
+        constraint="uq_saved_article_bookmark", set_={"updated_at": func.now()},
+    ).returning(SavedArticle.id)
+    saved_id = await db.scalar(stmt)
+    await db.commit()
+    return {"id": saved_id}
+
+
+async def owned_draft(db: AsyncSession, me: User, draft_id: UUID, *, lock: bool = False) -> SavedArticle:
+    stmt = select(SavedArticle).where(
+        SavedArticle.id == draft_id, SavedArticle.user_id == me.id, SavedArticle.post_id.is_(None),
+    )
+    item = await db.scalar(stmt.with_for_update() if lock else stmt)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Draft not found")
+    return item
+
+
+async def save_draft(db: AsyncSession, me: User, draft_id: UUID | None, body: ArticleDraft) -> dict:
+    try:
+        validate_pgn_optional(body.pgn_text)
+        validate_fen_optional(body.fen_initial)
+        body.board_annotations = validate_board_annotations_payload(body.board_annotations)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    content = body.model_dump()
+    if draft_id is None:
+        item = SavedArticle(user_id=me.id)
+        db.add(item)
+    else:
+        item = await owned_draft(db, me, draft_id, lock=True)
+        # An edit stays private unless the author explicitly shares this revision.
+        if item.draft != content:
+            item.share_token = None
+    item.draft = content
+    await db.flush()
+    result = {"id": item.id, "share_token": item.share_token}
+    await db.commit()
+    return result
+
+
+async def share_draft(db: AsyncSession, me: User, draft_id: UUID, enabled: bool) -> dict:
+    item = await owned_draft(db, me, draft_id, lock=True)
+    token = (item.share_token or secrets.token_urlsafe(32)) if enabled else None
+    item.share_token = token
+    await db.commit()
+    return {"share_token": token}
+
+
+async def shared_draft(db: AsyncSession, token: str) -> dict:
+    row = (await db.execute(
+        select(SavedArticle.draft, User.display_name).join(User, User.id == SavedArticle.user_id)
+        .where(SavedArticle.share_token == token, SavedArticle.post_id.is_(None))
+    )).one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Draft not found")
+    return {"draft": row.draft, "author": row.display_name}
+
+
+async def remove(db: AsyncSession, me: User, item_id: UUID) -> None:
+    stmt = delete(SavedArticle).where(SavedArticle.id == item_id, SavedArticle.user_id == me.id)
+    if await db.scalar(stmt.returning(SavedArticle.id)) is None:
+        raise HTTPException(status_code=404, detail="Saved article not found")
+    await db.commit()

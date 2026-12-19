@@ -1,11 +1,15 @@
 from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi import HTTPException, Request, UploadFile, status
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import undefer
 
 from app.db.models.forum import AccountDeletionSurvey, Comment, Post, SavedAnalyzedGame, User
+from app.features.community.domain.chess import thumbnail_fen_for_post
+from app.features.profile.services import review_service
 from app.models.forum_schemas import (
     AccountWithdrawRequest,
     MeResponse,
@@ -15,6 +19,7 @@ from app.models.forum_schemas import (
     MyPostListResponse,
     ProfileUpdateRequest,
     SavedAnalyzedGameCreateRequest,
+    SavedAnalyzedGameDetail,
     SavedAnalyzedGameItem,
     SavedAnalyzedGameListResponse,
     SignupEmailCodeVerify,
@@ -22,6 +27,8 @@ from app.models.forum_schemas import (
     UploadResponse,
     UserPublicProfileResponse,
 )
+from app.models.profile_reviews import BrilliantCardList, ProfileCustomization
+from app.models.schemas import Platform
 from app.shared.display_name import normalize_display_name
 from app.shared.image_storage import upload_image_bytes
 from app.shared.image_validation import (
@@ -38,11 +45,12 @@ from app.shared.signup_helpers import (
     normalize_email,
 )
 
-_PREVIEW_LEN = 280
+_BUILTIN_AVATARS = frozenset({
+    "/chess/knight.png", "/chess/pieces/wN.svg", "/chess/pieces/bQ.svg", "/chess/pieces/wR.svg",
+})
 _MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 _ALLOWED_MIME = frozenset({"image/jpeg", "image/png", "image/gif", "image/webp"})
 _DISPLAY_NAME_CHANGE_COOLDOWN = timedelta(days=7)
-_ANALYZED_GAME_RETENTION = timedelta(days=365)
 _WITHDRAW_RECENT_AUTH_WINDOW = timedelta(minutes=5)
 
 
@@ -76,6 +84,8 @@ async def _is_display_name_taken(db: AsyncSession, *, my_user_id, display_name: 
 
 def _validate_avatar_url_value(url: str) -> str:
     u = url.strip()
+    if u in _BUILTIN_AVATARS:
+        return u
     if len(u) > 2048:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Avatar URL too long")
     if not u.startswith(("https://", "http://")):
@@ -94,7 +104,7 @@ def _normalize_dashboard_href(value: str | None) -> str | None:
         return None
     if len(href) > 1024:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="dashboard_href too long")
-    if not href.startswith("/dashboard"):
+    if href != "/dashboard" and not href.startswith("/dashboard?"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="dashboard_href must start with /dashboard",
@@ -135,15 +145,11 @@ def _to_saved_analyzed_game_item(row: SavedAnalyzedGame) -> SavedAnalyzedGameIte
         depth=row.depth,
         dashboard_href=row.dashboard_href,
         analyzed_at=row.analyzed_at,
+        platform=row.platform or None,
+        played_at=row.played_at,
+        has_pgn=row.summary is not None,
+        **(row.summary or {}),
     )
-
-
-async def _purge_expired_saved_games(db: AsyncSession) -> int:
-    now = datetime.now(timezone.utc)
-    result = await db.execute(
-        delete(SavedAnalyzedGame).where(SavedAnalyzedGame.expires_at <= now)
-    )
-    return int(result.rowcount or 0)
 
 
 async def _me_response(db: AsyncSession, me: User) -> MeResponse:
@@ -162,6 +168,12 @@ async def _me_response(db: AsyncSession, me: User) -> MeResponse:
         role=me.role,
         signup_completed=me.signup_completed,
         profile_public=me.profile_public,
+        country_code=me.country_code,
+        chesscom_username=me.chesscom_username,
+        lichess_username=me.lichess_username,
+        collection_public=me.collection_public,
+        collection_count=await review_service.collection_count(db, me.id),
+        customization=me.customization,
         display_name_changed_at=me.display_name_changed_at,
         display_name_change_available_at=_display_name_change_available_at(me),
         email_conflict=email_conflict,
@@ -329,9 +341,18 @@ async def update_my_profile_handler(
             me.display_name_changed_at = now
             changed = True
 
-    if "profile_public" in data and data["profile_public"] is not None:
-        if data["profile_public"] != me.profile_public:
-            me.profile_public = data["profile_public"]
+    if payload.customization is not None:
+        selection = ProfileCustomization.model_validate({**me.customization, **data["customization"]})
+        if selection.required_cards and await review_service.collection_count(db, me.id) < selection.required_cards:
+            raise HTTPException(status_code=403, detail="Profile item is not unlocked")
+        data["customization"] = selection.model_dump()
+
+    required_fields = ("profile_public", "collection_public", "customization")
+    for key in (*required_fields, "country_code", "chesscom_username", "lichess_username"):
+        if key not in data or (data[key] is None and key in required_fields):
+            continue
+        if data[key] != getattr(me, key):
+            setattr(me, key, data[key])
             changed = True
 
     if not changed:
@@ -387,16 +408,21 @@ async def save_analyzed_game_handler(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="label is required")
 
     now = datetime.now(timezone.utc)
-    expires_at = now + _ANALYZED_GAME_RETENTION
+    expires_at = now + review_service.HISTORY_RETENTION
     dashboard_href = _normalize_dashboard_href(payload.dashboard_href)
+    params = parse_qs(urlsplit(dashboard_href or "").query)
+    platform = params.get("platform", [""])[0]
+    if platform not in (Platform.chessdotcom.value, Platform.lichess.value):
+        platform = ""
 
-    await _purge_expired_saved_games(db)
+    await review_service.purge_expired_games(db)
 
     existing = (
         (
             await db.execute(
                 select(SavedAnalyzedGame).where(
                     SavedAnalyzedGame.user_id == me.id,
+                    SavedAnalyzedGame.platform == platform,
                     SavedAnalyzedGame.game_id == game_id,
                     SavedAnalyzedGame.depth == payload.depth,
                 )
@@ -409,6 +435,7 @@ async def save_analyzed_game_handler(
     if existing is None:
         row = SavedAnalyzedGame(
             user_id=me.id,
+            platform=platform,
             game_id=game_id,
             label=label,
             depth=payload.depth,
@@ -417,6 +444,9 @@ async def save_analyzed_game_handler(
             expires_at=expires_at,
         )
         db.add(row)
+    elif existing.summary is not None:
+        # Compatibility bookmarks cannot modify or extend an engine-backed review.
+        return _to_saved_analyzed_game_item(existing)
     else:
         existing.label = label
         existing.dashboard_href = dashboard_href
@@ -446,7 +476,7 @@ async def get_my_analyzed_games_handler(
     q: str | None,
     depth: int | None,
 ) -> SavedAnalyzedGameListResponse:
-    purged = await _purge_expired_saved_games(db)
+    purged = await review_service.purge_expired_games(db)
     if purged > 0:
         await db.commit()
 
@@ -497,6 +527,29 @@ async def get_my_analyzed_games_handler(
     )
 
 
+async def get_my_analyzed_game_handler(
+    *, db: AsyncSession, me: User, saved_game_id: str,
+) -> SavedAnalyzedGameDetail:
+    parsed_id = try_parse_uuid(saved_game_id)
+    row = None
+    if parsed_id is not None:
+        row = await db.scalar(
+            select(SavedAnalyzedGame).options(undefer(SavedAnalyzedGame.pgn)).where(
+                SavedAnalyzedGame.id == parsed_id,
+                SavedAnalyzedGame.user_id == me.id,
+                SavedAnalyzedGame.expires_at > datetime.now(timezone.utc),
+            )
+        )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Saved game not found")
+    summary = row.summary or {}
+    return SavedAnalyzedGameDetail(
+        **_to_saved_analyzed_game_item(row).model_dump(), pgn=row.pgn,
+        review_proof=summary.get("review_proof"), opponent_accuracy=summary.get("opponent_accuracy"),
+        highlight_ply=summary.get("highlight_ply"),
+    )
+
+
 async def delete_my_analyzed_game_handler(
     *,
     request: Request,
@@ -517,14 +570,31 @@ async def delete_my_analyzed_game_handler(
     await db.commit()
 
 
+def _post_item(post: Post) -> MyPostListItem:
+    item = MyPostListItem.model_validate(post)
+    item.thumbnail_fen = thumbnail_fen_for_post(item.pgn_text, item.fen_initial, item.paper.ply if item.paper else None)
+    return item
+
+
 async def get_my_posts_handler(
     *,
     db: AsyncSession,
     me: User,
     page: int,
     page_size: int,
+    forum_only: bool = False,
+    q: str | None = None,
 ) -> MyPostListResponse:
-    where_posts = (Post.author_id == me.id, Post.deleted_at.is_(None))
+    where_posts = [Post.author_id == me.id, Post.deleted_at.is_(None)]
+    if forum_only:
+        where_posts.extend([Post.board_category.is_(None), Post.is_hidden.is_(False)])
+    search = (q or "").strip()
+    if search:
+        where_posts.append(or_(
+            Post.title.icontains(search, autoescape=True),
+            Post.paper["opening"].as_string().icontains(search, autoescape=True),
+            Post.pgn_text.icontains(search, autoescape=True),
+        ))
     offset = (page - 1) * page_size
     stmt = (
         select(
@@ -532,28 +602,18 @@ async def get_my_posts_handler(
             func.count(Post.id).over().label("_total"),
         )
         .where(*where_posts)
-        .order_by(Post.created_at.desc())
+        .order_by(Post.created_at.desc(), Post.id.desc())
         .offset(offset)
         .limit(page_size)
     )
     result = await db.execute(stmt)
     rows_with_total = result.all()
     total = rows_with_total[0][1] if rows_with_total else 0
-    rows = [r[0] for r in rows_with_total]
+    if not rows_with_total and offset:
+        total = await db.scalar(select(func.count()).select_from(Post).where(*where_posts))
     return MyPostListResponse(
         total=int(total),
-        items=[
-            MyPostListItem(
-                id=p.id,
-                public_id=p.public_id,
-                title=p.title,
-                body_preview=p.body if len(p.body) <= _PREVIEW_LEN else p.body[:_PREVIEW_LEN] + "…",
-                created_at=p.created_at,
-                updated_at=p.updated_at,
-                board_category=p.board_category,
-            )
-            for p in rows
-        ],
+        items=[_post_item(row[0]) for row in rows_with_total],
     )
 
 
@@ -603,6 +663,23 @@ async def get_my_comments_handler(
     )
 
 
+async def _profile_user(db: AsyncSession, user_id: str) -> User:
+    uid = try_parse_uuid(user_id)
+    user = await db.get(User, uid) if uid else await db.scalar(select(User).where(User.public_id == user_id))
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    return user
+
+
+async def get_public_cards_handler(
+    *, db: AsyncSession, user_id: str, page: int, page_size: int,
+) -> BrilliantCardList:
+    user = await _profile_user(db, user_id)
+    if not (user.profile_public and user.collection_public):
+        raise HTTPException(status_code=404, detail="Collection not found")
+    return await review_service.list_cards(db, user.id, page, page_size)
+
+
 async def get_user_public_profile_handler(
     *,
     request: Request,
@@ -615,13 +692,7 @@ async def get_user_public_profile_handler(
     comments_page_size: int,
 ) -> UserPublicProfileResponse:
     _ = request
-    uid = try_parse_uuid(user_id)
-    if uid is not None:
-        user = await db.get(User, uid)
-    else:
-        user = (await db.execute(select(User).where(User.public_id == user_id))).scalar_one_or_none()
-    if user is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    user = await _profile_user(db, user_id)
 
     is_owner = me is not None and me.id == user.id
     activity_visible = bool(user.profile_public or is_owner)
@@ -682,6 +753,7 @@ async def get_user_public_profile_handler(
             .limit(comments_page_size)
         )
     ).all()
+    show_collection = user.profile_public and getattr(user, "collection_public", False)
     return UserPublicProfileResponse(
         id=user.id,
         public_id=user.public_id,
@@ -689,20 +761,12 @@ async def get_user_public_profile_handler(
         avatar_url=user.avatar_url,
         profile_public=user.profile_public,
         activity_visible=True,
+        customization=getattr(user, "customization", {}),
+        collection_public=show_collection,
+        collection_count=await review_service.collection_count(db, user.id) if show_collection else None,
         posts_total=int(posts_total),
         comments_total=int(comments_total),
-        posts=[
-            MyPostListItem(
-                id=p.id,
-                public_id=p.public_id,
-                title=p.title,
-                body_preview=p.body if len(p.body) <= _PREVIEW_LEN else p.body[:_PREVIEW_LEN] + "…",
-                created_at=p.created_at,
-                updated_at=p.updated_at,
-                board_category=p.board_category,
-            )
-            for p in posts
-        ],
+        posts=[_post_item(p) for p in posts],
         comments=[
             MyCommentListItem(
                 id=c.id,

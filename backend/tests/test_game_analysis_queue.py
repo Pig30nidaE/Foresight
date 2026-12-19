@@ -81,6 +81,9 @@ def test_cache_identity_includes_pgn_depth_and_policy(monkeypatch):
     key = game_analysis._cache_key("g1", PGN, 12)
     monkeypatch.setattr(game_analysis.settings, "STOCKFISH_REVIEW_MAX_NODES", 10_000)
     assert key != game_analysis._cache_key("g1", PGN, 12)
+    key = game_analysis._cache_key("g1", PGN, 12)
+    monkeypatch.setattr(game_analysis, "REVIEW_POLICY_VERSION", "previous-policy")
+    assert key != game_analysis._cache_key("g1", PGN, 12)
 
 
 def test_review_rejects_unsupported_depth():
@@ -113,7 +116,7 @@ async def test_free_two_pass_review_and_final_only_cache_replay():
     assert preview["depth"] == 8 and final["depth"] == 12
     assert final["engine"] == preview["engine"]
     assert final["wdl_model"] == "stockfish-native"
-    assert final["policy_version"] == "review-v17"
+    assert final["policy_version"] == game_analysis.REVIEW_POLICY_VERSION
     assert final["nodes_budget"] >= preview["nodes_budget"]
     assert final["opening"]["eco"] == "A00" and final["opening"]["name"] == "Uncommon Opening"
     for phase_moves in (events[3:7], events[9:13]):
@@ -136,8 +139,12 @@ async def test_free_two_pass_review_and_final_only_cache_replay():
         assert chess.Board(mating["fen_after"]).is_checkmate()
     cached = await _events(request, DummyUser("u2"))
     assert cached == events[:2] + events[8:]
-    for player in (final["white"], final["black"]):
-        assert sum(player["tier_counts"].values()) + player["unclassified_moves"] == player["total_moves"]
+    grades = {"brilliant", "great", "best", "excellent", "good", "inaccuracy",
+              "mistake", "miss", "blunder", "book", "forced"}
+    for summary in (preview, final):
+        for player in (summary["white"], summary["black"]):
+            assert player["tier_counts"].keys() == player["tier_percentages"].keys() == grades
+            assert sum(player["tier_counts"].values()) + player["unclassified_moves"] == player["total_moves"]
 
 
 @pytest.mark.skipif(not (shutil.which(STOCKFISH_PATH) or os.path.isfile(STOCKFISH_PATH)), reason="Stockfish is not installed")

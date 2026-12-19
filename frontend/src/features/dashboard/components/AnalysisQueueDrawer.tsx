@@ -1,135 +1,74 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { useAnalysisQueue } from "../contexts/AnalysisQueueContext";
-import type { QueueItemStatus } from "../contexts/AnalysisQueueContext";
-import { useTranslation } from "@/shared/lib/i18n";
-import { PixelXGlyph, PixelChartGlyph, PixelCheckGlyph, PixelWarnGlyph } from "@/shared/components/ui/PixelGlyphs";
+import { ChartNoAxesCombined, Check, CircleAlert, Clock3, Hourglass, X } from "lucide-react";
+import { useAnalysisQueue, type QueueItemStatus } from "../contexts/AnalysisQueueContext";
+import { useTranslation, type I18nKey } from "@/shared/lib/i18n";
 import { buildGameAnalysisHrefFromDashboard } from "@/shared/lib/gameAnalysisHref";
 
-function statusIcon(status: QueueItemStatus) {
-  switch (status) {
-    case "queued":
-      return <span className="inline-block w-2 h-2 rounded-full bg-amber-500 animate-pulse" />;
-    case "analyzing":
-      return <span className="inline-block w-2 h-2 rounded-full bg-blue-500 animate-pulse" />;
-    case "complete":
-      return <PixelCheckGlyph size={12} className="text-chess-win" />;
-    case "error":
-      return <PixelWarnGlyph size={12} className="text-chess-loss" />;
-  }
-}
-
-function statusLabel(status: QueueItemStatus, t: (k: string) => string) {
-  switch (status) {
-    case "queued":
-      return t("queue.waiting");
-    case "analyzing":
-      return t("queue.analyzing");
-    case "complete":
-      return t("queue.complete");
-    case "error":
-      return t("queue.error");
-  }
-}
+const icons = { queued: Clock3, analyzing: Hourglass, complete: Check, error: CircleAlert };
+const labels: Record<QueueItemStatus, I18nKey> = {
+  queued: "queue.waiting", analyzing: "queue.analyzing", complete: "queue.complete", error: "queue.error",
+};
 
 export default function AnalysisQueueDrawer() {
   const { t } = useTranslation();
   const router = useRouter();
   const { items, remove, clearCompleted } = useAnalysisQueue();
   const [open, setOpen] = useState(false);
+  const launcher = useRef<HTMLButtonElement>(null);
+  const id = useId();
+  if (!items.length) return null;
+  let active = 0;
+  let completed = false;
+  for (const item of items) {
+    if (item.status === "queued" || item.status === "analyzing") active++;
+    if (item.status === "complete") completed = true;
+  }
 
-  const activeCount = items.filter((i) => i.status === "queued" || i.status === "analyzing").length;
-  const completedCount = items.filter((i) => i.status === "complete").length;
-  const totalCount = items.length;
+  function close() {
+    setOpen(false);
+    launcher.current?.focus();
+  }
 
-  if (totalCount === 0) return null;
-
-  return (
-    <div className="fixed bottom-4 right-4 z-50 flex flex-col items-end gap-2">
-      {open && (
-        <div className="pixel-frame bg-chess-bg/95 dark:bg-chess-elevated/95 backdrop-blur-sm w-72 sm:w-80 max-h-80 overflow-hidden flex flex-col shadow-xl border-2 border-chess-border">
-          <div className="flex items-center justify-between px-3 py-2 border-b border-chess-border/50 bg-chess-surface/50 dark:bg-chess-bg/60">
-            <h4 className="font-pixel text-xs font-bold text-chess-primary flex items-center gap-1.5">
-              <PixelChartGlyph size={14} />
-              {t("queue.title")}
-              <span className="text-chess-muted font-normal">({totalCount})</span>
-            </h4>
-            <div className="flex items-center gap-1">
-              {completedCount > 0 && (
-                <button
-                  type="button"
-                  onClick={clearCompleted}
-                  className="font-pixel text-[10px] text-chess-muted hover:text-chess-primary px-1.5 py-0.5"
-                >
-                  {t("queue.clearDone")}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                className="text-chess-muted hover:text-chess-primary p-0.5"
-              >
-                <PixelXGlyph size={12} />
-              </button>
-            </div>
-          </div>
-
-          <div className="overflow-y-auto flex-1 divide-y divide-chess-border/30">
-            {items.map((item) => (
-              <div key={item.id} className="flex items-center gap-2 px-3 py-2">
-                <button type="button" onClick={() => {
-                  router.push(buildGameAnalysisHrefFromDashboard(item.dashboardHref, item.gameId, item.depth));
-                  setOpen(false);
-                }} className="flex flex-1 min-w-0 items-center gap-2 text-left hover:text-chess-accent">
-                  <span className="shrink-0">{statusIcon(item.status)}</span>
-                  <div className="flex-1 min-w-0">
-                  <p className="text-xs text-chess-primary truncate">{item.label}</p>
-                  <p className="text-[10px] text-chess-muted">
-                    {item.status === "analyzing" && item.phase ? t(item.phase === "preview" ? "review.previewProgress" : "review.refineProgress") : statusLabel(item.status, t as (k: string) => string)}
-                    {item.status === "analyzing" && item.totalMoves > 0 && (
-                      <span className="ml-1">
-                        ({item.progress}/{item.totalMoves})
-                      </span>
-                    )}
-                  </p>
-                  {item.status === "analyzing" && item.totalMoves > 0 && (
-                    <div className="mt-1 h-1 w-full bg-chess-border/30 overflow-hidden">
-                      <div
-                        className="h-full bg-blue-500 transition-all duration-300"
-                        style={{ width: `${Math.round((item.progress / item.totalMoves) * 100)}%` }}
-                      />
-                    </div>
-                  )}
-                </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => remove(item.id)}
-                  className="shrink-0 text-chess-muted hover:text-chess-loss transition-colors p-0.5"
-                  title={t("queue.remove")}
-                >
-                  <PixelXGlyph size={10} />
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="relative pixel-btn bg-chess-surface/90 dark:bg-chess-elevated/80 border-2 border-chess-border p-2.5 shadow-lg hover:shadow-xl transition-shadow"
-      >
-        <PixelChartGlyph size={20} className="text-chess-primary" />
-        {activeCount > 0 && (
-          <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] flex items-center justify-center rounded-full bg-blue-600 text-white text-[10px] font-bold px-1 animate-pulse">
-            {activeCount}
-          </span>
-        )}
-      </button>
-    </div>
-  );
+  return <aside className="fixed right-4 bottom-4 z-50 flex flex-col-reverse items-end gap-2 text-chess-primary"
+    aria-label={t("queue.title")} onKeyDown={(event) => { if (open && event.key === "Escape") close(); }}>
+    <button ref={launcher} type="button" onClick={() => setOpen(!open)} aria-expanded={open}
+      aria-controls={open ? id : undefined} title={t("queue.title")} aria-label={`${t("queue.title")} (${active}/${items.length})`}
+      className="relative grid size-11 place-items-center rounded border border-chess-border bg-chess-surface text-chess-accent shadow-sm">
+      <ChartNoAxesCombined size={20} />
+      {active > 0 && <span className="absolute -right-1.5 -top-1.5 min-w-5 rounded-full bg-chess-accent px-1 text-center text-xs font-bold leading-5 text-chess-bg">{active}</span>}
+    </button>
+    {open && <div id={id} className="flex max-h-[min(420px,70dvh)] w-[min(350px,calc(100vw-32px))] flex-col rounded border border-chess-border bg-chess-surface shadow-lg">
+      <header className="flex items-center gap-2 border-b border-chess-border px-3 py-1.5">
+        <h2 className="mr-auto text-sm font-bold">{t("queue.title")} ({items.length})</h2>
+        {completed && <button type="button" onClick={clearCompleted} className="min-h-9 text-xs text-chess-muted hover:text-chess-accent">{t("queue.clearDone")}</button>}
+        <button type="button" onClick={close} aria-label={t("ga.close")} className="grid size-9 place-items-center"><X size={16} /></button>
+      </header>
+      <ul className="divide-y divide-chess-border overflow-y-auto overscroll-contain">
+        {items.map((item) => {
+          const Icon = icons[item.status];
+          const count = item.status === "analyzing" && item.totalMoves > 0;
+          const label = item.status === "analyzing" && item.phase
+            ? t(item.phase === "preview" ? "review.previewProgress" : "review.refineProgress") : t(labels[item.status]);
+          return <li key={item.id} className="flex items-center gap-2 px-3 py-1.5">
+            <button type="button" className="flex min-w-0 flex-1 items-center gap-3 py-1.5 text-left hover:text-chess-accent" onClick={() => {
+              router.push(buildGameAnalysisHrefFromDashboard(item.dashboardHref, item.gameId, item.depth));
+              setOpen(false);
+            }}>
+              <Icon size={16} className={item.status === "error" ? "shrink-0 text-chess-loss" : "shrink-0 text-chess-analysis"} />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm">{item.label}</span>
+                <span className="block text-xs text-chess-muted">{label}{count && ` (${item.progress}/${item.totalMoves})`}</span>
+                {count && <progress aria-label={label} className="block h-1 w-full accent-chess-accent" value={item.progress} max={item.totalMoves} />}
+              </span>
+            </button>
+            <button type="button" onClick={() => remove(item.id)} aria-label={`${t("queue.remove")} · ${item.label}`}
+              className="grid size-9 shrink-0 place-items-center text-chess-muted hover:text-chess-loss"><X size={14} /></button>
+          </li>;
+        })}
+      </ul>
+    </div>}
+  </aside>;
 }

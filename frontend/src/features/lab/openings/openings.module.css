@@ -1,0 +1,42 @@
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  padding-block: 24px 23px;
+  font: 500 16px/24px var(--font-display);
+}
+.search, .card { padding: 16px 20px; border-radius: 16px; }
+.card { background: var(--color-chess-surface); box-shadow: inset 0 0 0 1px var(--color-chess-border); }
+.search { height: 340px; background: var(--color-chess-elevated); }
+.search h1 { font: 700 20px/44px var(--font-chess); letter-spacing: -.5px; }
+.search form, .results a, .summary, .row { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+.search form { height: 56px; border-bottom: 1px solid var(--color-chess-muted); }
+.search form:focus-within { border-color: var(--color-chess-accent); }
+.search form button { display: grid; place-items: center; width: 36px; height: 40px; }
+.search input { width: 0; flex: 1; font: 400 15px/23px var(--font-chess); }
+.search input::placeholder { color: var(--color-chess-muted); }
+.results { height: 208px; overflow-y: auto; padding-right: 15px; scrollbar-width: thin; scrollbar-color: var(--color-chess-muted) var(--color-chess-border); }
+.results a, .results button, .results p { min-height: 52px; padding-block: 9px; border-bottom: 1px solid var(--color-chess-border); }
+.results a:focus-visible, .results button:focus-visible { outline-offset: -2px; }
+.results b { font-size: 14px; font-weight: 500; color: var(--color-chess-analysis); flex: none; }
+.results small { display: block; color: var(--color-chess-muted); font-size: 13px; line-height: 19px; }
+.results p, .results button { color: var(--color-chess-muted); font: 500 14px/22px var(--font-chess); }
+.summary { gap: 16px; min-height: 100px; border-bottom: 1px solid var(--color-chess-border); }
+.summary a { flex: 1; padding-block: 10px; }
+.summary h2 { font-size: 21px; line-height: 28px; font-weight: 700; letter-spacing: -.55px; }
+.summary p { margin-top: 5px; color: var(--color-chess-muted); font-size: 14px; line-height: 20px; }
+.diagram { width: 80px; flex: none; position: relative; }
+.diagram button { position: absolute; width: 12.5%; height: 12.5%; }
+.diagram button:hover { box-shadow: inset 0 0 0 2px var(--color-chess-accent); }
+.diagram button.reset { inset: 0; width: 100%; height: 100%; }
+.row { min-height: 52px; color: var(--color-chess-muted); font-size: 15px; text-align: right; }
+.row strong { color: var(--color-chess-analysis); font-size: 16px; flex: none; }
+.results a:hover, .row:hover, .summary a:hover, .results button:hover { color: var(--color-chess-accent); text-decoration: underline; text-underline-offset: 3px; }
+@media (max-width: 1110px) {
+  .grid { gap: 16px; }
+  .search, .card { padding-inline: 16px; }
+  .diagram { width: 68px; }
+  .summary { gap: 12px; }
+}
+@media (max-width: 1000px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 675px) { .grid { grid-template-columns: minmax(0, 1fr); padding-block: 16px; } }

@@ -1,0 +1,11 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="&#240;&#159;&#147;&#154;">
+<path id="Pixel   /   analysis" d="M4 1.33333H21.3333V4H20V6.66667H21.3333V8H18.6667V9.33333H20V13.3333H18.6667V14.6667H22.6667V17.3333H21.3333V20H22.6667V21.3333H5.33333V20H4V16H5.33333V14.6667H1.33333V12H2.66667V9.33333H1.33333V8H4V6.66667H2.66667V2.66667H4V1.33333Z" fill-rule="evenodd" clip-rule="evenodd" fill="#254235"/>
+<path id="Pixel   /   brand" d="M4 1.33333H21.3333V4H20V2.66667H4V1.33333ZM4 2.66667V6.66667H2.66667V2.66667H4ZM20 4V6.66667H21.3333V8H4V6.66667H18.6667V4H20Z" fill-rule="evenodd" clip-rule="evenodd" fill="#6D2417"/>
+<path id="Pixel   /   umber" d="M5.33333 14.6667H22.6667V17.3333H21.3333V16H5.33333V14.6667ZM5.33333 16V20H4V16H5.33333ZM21.3333 17.3333V20H22.6667V21.3333H5.33333V20H20V17.3333H21.3333Z" fill-rule="evenodd" clip-rule="evenodd" fill="#7A582F"/>
+<path id="Pixel   /   lagoon" d="M17.3333 9.33333H18.6667V13.3333H2.66667V12H17.3333V9.33333Z" fill-rule="evenodd" clip-rule="evenodd" fill="#50B5A4"/>
+<path id="Pixel   /   vermilion" d="M4 2.66667H20V4H5.33333V6.66667H4V2.66667Z" fill-rule="evenodd" clip-rule="evenodd" fill="#D45845"/>
+<path id="Pixel   /   marigold" d="M5.33333 16H21.3333V17.3333H6.66667V20H5.33333V16Z" fill-rule="evenodd" clip-rule="evenodd" fill="#F1B443"/>
+<path id="Pixel   /   canvas" d="M5.33333 4H18.6667V6.66667H5.33333V4ZM4 9.33333H17.3333V12H4V9.33333ZM6.66667 17.3333H20V20H6.66667V17.3333Z" fill-rule="evenodd" clip-rule="evenodd" fill="#FDF9F1"/>
+</g>
+</svg>

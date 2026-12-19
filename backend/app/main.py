@@ -1,4 +1,3 @@
-import asyncio
 import errno
 import logging
 from contextlib import asynccontextmanager
@@ -18,6 +17,7 @@ from app.shared.services.lichess import LichessRateLimitedError
 from app.shared.services.incomplete_signup_cleanup import start_incomplete_signup_cleanup_task, stop_incomplete_signup_cleanup_task
 from app.api.routes import player, games, analysis, stats, engine, opening_tier, forum, game_analysis, profile
 from app.features.arena.api import router as arena_router
+from app.features.arena.opening_jobs import opening_jobs
 from app.shared.services import opening_db
 
 # Configure logging
@@ -30,45 +30,17 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """서버 시작 시 필요한 초기화 및 백그라운드 태스크를 시작합니다."""
+    """Load local positions; Explorer collection requires an operator request or schedule."""
     count = await opening_db.load_opening_db()
-    logger.info(f"[Startup] Opening DB 준비 완료 — {count}개 ECO 코드")
-
-    # Opening Tier cache: 디스크 캐시 로드는 가볍게, 정기 프리페치는 매월 1일 UTC 00:00에 수행합니다.
-    from app.features.opening_tier.services.opening_tier_service import OpeningTierService
-
-    opening_tier_svc = OpeningTierService()
-    _app.state.opening_tier_service = opening_tier_svc
-    cache_ok = await opening_tier_svc.load_cache_from_disk_if_valid()
-    if not cache_ok:
-        _app.state.opening_tier_refresh_task = asyncio.create_task(
-            opening_tier_svc.refresh_cache_for_all()
-        )
-    opening_tier_svc.start_midnight_cache_refresher()
-    
-    # 미완료 가입자 자동 정리 스케줄러 시작
+    logger.info("[Startup] Opening DB 준비 완료 — %d개 ECO 코드", count)
     _app.state.incomplete_signup_cleanup_task = await start_incomplete_signup_cleanup_task()
-    
     game_analysis.start_review_engines()
     try:
-        yield
+        async with opening_jobs.lifespan():
+            yield
     finally:
         game_analysis.stop_review_engines()
-    
-    # shutdown: 스케줄러 task 정리
-    try:
-        opening_tier_svc.stop_midnight_cache_refresher()
-    except Exception:
-        pass
-    task = getattr(_app.state, "opening_tier_refresh_task", None)
-    if task is not None:
-        task.cancel()
-    
-    # 미완료 가입자 정리 태스크 중지
-    cleanup_task = getattr(_app.state, "incomplete_signup_cleanup_task", None)
-    if cleanup_task is not None:
-        stop_incomplete_signup_cleanup_task(cleanup_task)
-
+        stop_incomplete_signup_cleanup_task(_app.state.incomplete_signup_cleanup_task)
 
 
 app = FastAPI(

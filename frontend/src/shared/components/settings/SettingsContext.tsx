@@ -98,6 +98,11 @@ interface SettingsContextProps extends Settings {
 
 const SettingsContext = createContext<SettingsContextProps | undefined>(undefined);
 
+// Route errors can also render outside the signed-in site providers.
+export function usePageLanguage() {
+  return useContext(SettingsContext)?.language ?? DEFAULT_SETTINGS.language;
+}
+
 export function useSettings() {
   const ctx = useContext(SettingsContext);
   if (!ctx) throw new Error("useSettings must be used within SettingsProvider");
@@ -106,37 +111,19 @@ export function useSettings() {
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
   const { status, data: session } = useSession();
+  const storageKey = status === "loading" ? null : resolveSettingsStorageKey(session?.user?.email ?? session?.user?.name ?? null);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
-  const [storageKey, setStorageKey] = useState<string>(GUEST_SETTINGS_KEY);
-  const [hydrated, setHydrated] = useState(false);
+  if (storageKey && storageKey !== loadedKey) {
+    setLoadedKey(storageKey);
+    setSettings(readPersistedSettings(storageKey) ?? { ...DEFAULT_SETTINGS, language: inferLanguageFromNavigator() });
+  }
   const { language, theme, stockfishDepth } = settings;
 
   const setLanguage = (lang: Language) => setSettings((prev) => ({ ...prev, language: lang }));
   const setTheme = (next: Theme) => setSettings((prev) => ({ ...prev, theme: next }));
   const setStockfishDepth = (depth: number) =>
     setSettings((prev) => ({ ...prev, stockfishDepth: depth }));
-
-  // 로그인 사용자별(또는 guest) 설정 로드
-  useEffect(() => {
-    if (status === "loading") return;
-    const identity =
-      session?.user?.email ??
-      session?.user?.name ??
-      null;
-    const key = resolveSettingsStorageKey(identity);
-    setStorageKey(key);
-
-    const stored = readPersistedSettings(key);
-    if (stored) {
-      setSettings(stored);
-    } else {
-      setSettings({
-        ...DEFAULT_SETTINGS,
-        language: inferLanguageFromNavigator(),
-      });
-    }
-    setHydrated(true);
-  }, [status, session?.user?.email, session?.user?.name]);
 
   // 테마는 paint 전에 반영해 깜빡임 최소화
   useLayoutEffect(() => {
@@ -148,9 +135,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, [language]);
 
   useEffect(() => {
-    if (!hydrated) return;
-    writePersistedSettings(storageKey, settings);
-  }, [hydrated, settings, storageKey]);
+    if (storageKey) writePersistedSettings(storageKey, settings);
+  }, [settings, storageKey]);
 
   return (
     <SettingsContext.Provider

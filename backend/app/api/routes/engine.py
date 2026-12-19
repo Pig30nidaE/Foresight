@@ -12,15 +12,22 @@ GET /engine/move-quality/{platform}/{username}
       games × moves × time_per_move 에 비례한다.
       (기본값: 5게임 × 약 35수 × 0.1초 ≈ 18초)
 """
-from __future__ import annotations
-
 import asyncio
 import logging
+import threading
 from functools import partial
 
-from fastapi import APIRouter, HTTPException, Query
+import anyio
+import chess.engine
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 
+from app.api.deps import get_current_user
+from app.api.routes import game_analysis, studies
+from app.core.limiter import limiter
+from app.ml.position_analysis import analyse_position, position_board
 from app.models.schemas import Platform
+from app.shared.services.opening_search import search_openings
 from app.shared.services.chessdotcom import ChessDotComService
 from app.shared.services.lichess import LichessRateLimitedError, LichessService
 from app.ml.move_classifier import analyze_games_sync
@@ -28,8 +35,67 @@ from app.ml.move_classifier import analyze_games_sync
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+router.include_router(studies.router)
 chessdotcom_svc = ChessDotComService()
 lichess_svc = LichessService()
+
+
+@router.get("/openings")
+@limiter.limit("120/minute")
+def opening_search(request: Request, q: str = Query("", max_length=200),
+                   offset: int = Query(0, ge=0, le=100000), limit: int = Query(40, ge=1, le=100)):
+    try:
+        return search_openings(q, offset, limit)
+    except (OSError, ValueError) as exc:
+        logger.exception("Local opening book unavailable")
+        raise HTTPException(503, "Opening book unavailable") from exc
+
+
+class PositionRequest(BaseModel):
+    fen: str = Field(min_length=15, max_length=120)
+
+
+@router.post("/position")
+@limiter.limit("90/minute")
+async def position_analysis(request: Request, payload: PositionRequest, me=Depends(get_current_user)):
+    """Share the review process pool and user/global capacity, never a running search."""
+    try:
+        board = position_board(payload.fen)
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid FEN") from exc
+
+    cancel = threading.Event()
+    started = False
+    requester = game_analysis._resolve_requester_key(request, me)
+
+    async def run():
+        nonlocal started
+        async with game_analysis._analysis_execution_slot(requester):
+            started = True
+            return await asyncio.to_thread(analyse_position, board, cancel, game_analysis._review_engines)
+
+    task = asyncio.create_task(run())
+    try:
+        # Stop abandoned work while queued as well as during a UCI search.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 8
+        while loop.time() < deadline:
+            done, _pending = await asyncio.wait((task,), timeout=0.08)
+            if done:
+                return task.result()
+            if await request.is_disconnected():
+                raise HTTPException(499, "Client disconnected")
+        raise HTTPException(503, "Engine busy", headers={"Retry-After": "2"})
+    except (OSError, chess.engine.EngineError, TimeoutError) as exc:
+        logger.exception("Position analysis failed")
+        raise HTTPException(503, "Engine unavailable") from exc
+    finally:
+        cancel.set()
+        if not task.done():
+            if not started:
+                task.cancel()
+            with anyio.CancelScope(shield=True):
+                await asyncio.shield(asyncio.gather(task, return_exceptions=True))
 
 
 @router.get("/move-quality/{platform}/{username}")

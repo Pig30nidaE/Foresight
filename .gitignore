@@ -68,7 +68,7 @@ htmlcov/
 *.env.docker
 
 # Cache / Generated
-backend/app/shared/services/_eco_cache.json
+backend/data/opening_tier_cache/
 .cache/
 backend/data/forum_uploads/*
 !backend/data/forum_uploads/.gitkeep

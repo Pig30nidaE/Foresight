@@ -1,0 +1,33 @@
+.workspace { grid-template-columns: minmax(0,600px) minmax(340px,400px); }
+.panel { display: flex; flex-direction: column; gap: 24px; min-height: 600px; padding: 23px; }
+.problem { display: flex; flex-direction: column; gap: 20px; min-height: 182px; }
+.problem p + p { margin-top: 8px; font-weight: 500; }
+.notation { padding-top: 8px; flex: 1; }
+.notationHeader { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 42px; border-bottom: 1px solid var(--color-chess-muted); }
+.notationHeader h2 { font-size: 17px; line-height: 26px; font-weight: 700; margin-right: auto; }
+.notationHeader span, .notationHeader button { font-size: 13px; color: var(--color-chess-muted); font-weight: 500; }
+.notationHeader button { color: var(--color-chess-accent); }
+.scoresheet { max-height: 212px; overflow-y: auto; }
+.scoresheet > div { display: grid; align-items: center; grid-template-columns: 56px 1fr 1fr; min-height: 44px; font: 500 17px/26px var(--font-display); }
+.scoresheet > div > span:first-child { color: var(--color-chess-muted); font-size: 15px; }
+.scoresheet > div > :last-child { color: var(--color-chess-analysis); }
+.scoresheet button { text-align: left; min-height: 40px; }
+.scoresheet button[aria-current], .scoresheet button:hover { color: var(--color-chess-accent); font-weight: 700; text-decoration: underline; text-underline-offset: 5px; }
+.related { display: flex; gap: 10px; align-items: center; min-height: 32px; font-size: 15px; font-weight: 500; color: var(--color-chess-accent); }
+.controls { border-top: 1px solid var(--color-chess-border); min-height: 64px; padding-top: 16px; display: flex; align-items: center; gap: 12px; }
+.controls > * { width: auto; min-width: 44px; }
+.controls > :disabled { opacity: .5; }
+.clock { margin: 16px auto 0; max-width: 1056px; border-radius: 12px; background: var(--color-chess-elevated); display: flex; align-items: center; gap: 20px; padding: 10px 16px; }
+.clock strong { margin-right: auto; }
+.clock b { font: 700 22px/30px var(--font-display); color: var(--color-chess-accent); font-variant-numeric: tabular-nums; }
+.summary { text-align: center; display: grid; justify-items: center; align-content: center; gap: 24px; min-height: 460px; }
+.summary h1 { font-size: 28px; font-weight: 700; }
+@media (max-width: 1130px) { .panel { min-height: clamp(435px, 49vw, 600px); gap: 16px; } }
+@media (max-width: 850px) {
+  .workspace { grid-template-columns: 1fr; }
+  .panel, .problem { min-height: auto; gap: 10px; }
+  .panel { padding: 14px 16px; }
+  .notation { padding-top: 0; }
+  .clock { max-width: 600px; }
+}
+@media (max-width: 500px) { .clock { gap: 8px; font-size: 13px; padding-inline: 10px; } .clock b { font-size: 18px; } }

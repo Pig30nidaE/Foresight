@@ -15,6 +15,7 @@ import {
 } from "@/features/community/lib/forumChess";
 import { highlightsToSquareStyles, type BoardAnnotations } from "@/features/community/lib/forumBoardAnnotations";
 import { useTranslation } from "@/shared/lib/i18n";
+import { chessBoardTheme } from "@/shared/lib/chessBoardTheme";
 
 const SPARE_WHITES = ["wP", "wN", "wB", "wR", "wQ", "wK"] as const;
 const SPARE_BLACKS = ["bP", "bN", "bB", "bR", "bQ", "bK"] as const;
@@ -188,9 +189,10 @@ export default function ForumPositionEditor({
         <div onContextMenu={(e) => e.preventDefault()}>
           <ChessboardProvider
             options={{
+              ...chessBoardTheme,
               id: `forum-editor-${boardId}`,
               position,
-              allowDragging: !disabled && annotationTool === "none" && !recordMoves,
+              allowDragging: !disabled && annotationTool === "none",
               allowDragOffBoard: spareEnabled,
               showAnimations: false,
               animationDurationInMs: 0,
@@ -201,8 +203,6 @@ export default function ForumPositionEditor({
               boardStyle: {
                 width: "100%",
                 aspectRatio: "1",
-                borderRadius: "8px",
-                boxShadow: "0 1px 0 rgba(0,0,0,0.06)",
               },
               onPieceDrop: ({ piece, sourceSquare, targetSquare }) => {
                 if (disabled || annotationTool !== "none") return false;
@@ -237,7 +237,7 @@ export default function ForumPositionEditor({
               },
             }}
           >
-            <div className="relative aspect-square w-full overflow-hidden rounded-lg ring-1 ring-chess-border/50">
+            <div className="relative aspect-square w-full overflow-hidden ring-4 ring-chess-muted">
               <Chessboard key={`${position}-${boardSyncKey}`} options={{}} />
               {Object.keys(ann.emojis).length > 0 || onAnnotationSquare ? (
                 <ForumBoardAnnotationLayer

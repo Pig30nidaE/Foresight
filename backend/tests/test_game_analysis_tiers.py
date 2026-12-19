@@ -1,13 +1,15 @@
+import io
 import shutil
 from dataclasses import replace
 
 import chess
 import chess.engine
+import chess.pgn
 import pytest
 
 from app.ml.game_analyzer import (
     MoveGrade, MoveTier, PlayerAnalysisResult, STOCKFISH_PATH, _analyze_move, _assess_scores, _compute_accuracy,
-    _attribute_insight, _decision_grade, _determine_tier,
+    _credit_discovery, _decision_grade, _determine_tier, _grade_reply,
 )
 from app.ml.review_engine import ReviewEngine
 
@@ -211,7 +213,7 @@ def test_decisive_near_tie_cannot_hide_a_better_global_move():
     )]
     engine = EngineResponses(discovery, paired)
     move = final_review(engine, "d2d4", preview)
-    assert move.tier == MoveGrade.PRECISE and move.cp_loss == 60 and move.refined
+    assert move.tier == MoveGrade.EXCELLENT and move.cp_loss == 60 and move.refined
     assert move.top_moves[0].uci == "g1f3" and move.played.depth == 16
     assert all(search[4] == 1_200_000 for search in engine.roots)
 
@@ -231,7 +233,7 @@ def test_shortened_alternative_discovery_cannot_finalize_a_saturated_near_tie():
     ]
     engine = EngineResponses(discovery, paired, rediscovered, checked)
     move = final_review(engine, "d2d4", preview)
-    assert move.tier == MoveGrade.PRECISE and move.cp_loss == 60
+    assert move.tier == MoveGrade.EXCELLENT and move.cp_loss == 60
     assert move.top_moves[0].uci == "g1f3" and move.played.depth == 20
     assert len(set(engine.tokens)) == 4
 
@@ -293,7 +295,7 @@ def test_saturated_narrow_best_requires_preview_rank_and_current_root_corroborat
         assert reviewed.tier == MoveGrade.BEST and reviewed.played.depth == 13
         assert reviewed.played.score.score() == 600 and reviewed.top_moves[0] == reviewed.played
     else:
-        assert reviewed.tier == MoveGrade.PRECISE and reviewed.cp_loss == 60
+        assert reviewed.tier == MoveGrade.EXCELLENT and reviewed.cp_loss == 60
         assert reviewed.top_moves[0].uci == "b1c3" and reviewed.played.depth == 18
 
 
@@ -308,7 +310,7 @@ def test_saturated_cp_tie_requires_full_unrestricted_discovery():
     ]
     engine = EngineResponses(discovery, pair)
     reviewed = final_review(engine, "e2e4", preview)
-    assert reviewed.tier == MoveGrade.PRECISE and reviewed.cp_loss == 60
+    assert reviewed.tier == MoveGrade.EXCELLENT and reviewed.cp_loss == 60
     assert reviewed.top_moves[0].uci == "g1f3" and reviewed.played.depth == 21
     assert all(search[4] == 1_200_000 for search in engine.roots)
 
@@ -332,7 +334,7 @@ def test_consistent_clear_mistake_can_finish_in_one_pair():
         info("d2d4", chess.engine.Cp(-250), depth=d, rank=2, wdl=loss),
     )]
     move = final_review(EngineResponses(paired), "d2d4", preview)
-    assert move.tier == MoveGrade.COLLAPSE and move.expected_score_loss == 1.0
+    assert move.tier == MoveGrade.BLUNDER and move.expected_score_loss == 1.0
 
 
 @pytest.mark.parametrize("with_reply", [True, False])
@@ -403,7 +405,7 @@ def test_narrow_t4_is_not_finalized_before_the_severe_tactical_iteration():
     draw = chess.engine.Wdl(0, 1000, 0)
     edge = chess.engine.Wdl(160, 840, 0)
     preview = preview_for("d2d4", 80, 50, edge, draw)
-    assert preview.tier == MoveGrade.SLIP
+    assert preview.tier == MoveGrade.INACCURACY
     discovery = [info("e2e4", chess.engine.Cp(220), depth=22, wdl=chess.engine.Wdl(1000, 0, 0))]
     early = [line for d in (12, 13, 14) for line in (
         info("e2e4", chess.engine.Cp(80), depth=d, wdl=edge),
@@ -423,7 +425,7 @@ def test_good_move_outside_preview_discovers_a_stronger_alternative():
     edge = chess.engine.Wdl(160, 840, 0)
     win = chess.engine.Wdl(1000, 0, 0)
     preview = preview_outside_candidates("a2a3", 80, 50, edge, draw)
-    assert preview.tier == MoveGrade.SLIP and preview.played.rank == 0
+    assert preview.tier == MoveGrade.INACCURACY and preview.played.rank == 0
     discovery = [info("c2c4", chess.engine.Cp(220), depth=20, wdl=win)]
     pair = [line for d in (16, 17, 18) for line in (
         info("c2c4", chess.engine.Cp(220), depth=d, wdl=win),
@@ -436,15 +438,15 @@ def test_good_move_outside_preview_discovers_a_stronger_alternative():
 
 
 @pytest.mark.parametrize(("discovery_depth", "global_cp", "global_wdl", "tier", "depth"), [
-    (22, 710, chess.engine.Wdl(1000, 0, 0), MoveGrade.PRECISE, 13),
-    (22, 780, chess.engine.Wdl(1000, 0, 0), MoveGrade.COLLAPSE, 18),
-    (22, 710, chess.engine.Wdl(900, 100, 0), MoveGrade.COLLAPSE, 18),
-    (16, 710, chess.engine.Wdl(1000, 0, 0), MoveGrade.COLLAPSE, 18),
+    (22, 710, chess.engine.Wdl(1000, 0, 0), MoveGrade.EXCELLENT, 13),
+    (22, 780, chess.engine.Wdl(1000, 0, 0), MoveGrade.BLUNDER, 18),
+    (22, 710, chess.engine.Wdl(900, 100, 0), MoveGrade.BLUNDER, 18),
+    (16, 710, chess.engine.Wdl(1000, 0, 0), MoveGrade.BLUNDER, 18),
 ])
 def test_interior_pair_requires_independent_score_and_depth_agreement(discovery_depth, global_cp, global_wdl, tier, depth):
     win, lost = chess.engine.Wdl(1000, 0, 0), chess.engine.Wdl(0, 0, 1000)
     preview = preview_outside_candidates("a2a3", 600, 440, win, win)
-    assert preview.tier == MoveGrade.SLIP and preview.played.rank == 0
+    assert preview.tier == MoveGrade.INACCURACY and preview.played.rank == 0
     discovery = [info("c2c4", chess.engine.Cp(global_cp), depth=discovery_depth, wdl=global_wdl)]
     early = [line for d in (11, 12, 13) for line in (
         info("c2c4", chess.engine.Cp(710), depth=d, wdl=win),
@@ -458,7 +460,7 @@ def test_interior_pair_requires_independent_score_and_depth_agreement(discovery_
     assert reviewed.tier == tier and reviewed.refined
     assert reviewed.top_moves[0].uci == "c2c4"
     assert reviewed.played.depth == reviewed.top_moves[0].depth == depth
-    assert reviewed.expected_score_loss == (0 if tier == MoveGrade.PRECISE else 1.0)
+    assert reviewed.expected_score_loss == (0 if tier == MoveGrade.EXCELLENT else 1.0)
 
 
 def test_independent_discovery_confirms_stable_interior_grade_change():
@@ -474,7 +476,7 @@ def test_independent_discovery_confirms_stable_interior_grade_change():
         info("d2d4", chess.engine.Cp(530), depth=d, rank=2, wdl=win),
     )]
     reviewed = final_review(EngineResponses(shallow, discovery, pair), "d2d4", preview)
-    assert reviewed.tier == MoveGrade.SLIP and reviewed.cp_loss == 170 and reviewed.refined
+    assert reviewed.tier == MoveGrade.INACCURACY and reviewed.cp_loss == 170 and reviewed.refined
     assert reviewed.top_moves[0].uci == "c2c4"
     assert reviewed.played.depth == reviewed.top_moves[0].depth == 15
 
@@ -482,7 +484,7 @@ def test_independent_discovery_confirms_stable_interior_grade_change():
 def test_precision_shortened_alternative_must_rediscover_a_near_tie():
     win = chess.engine.Wdl(1000, 0, 0)
     preview = preview_outside_candidates("a2a3", 600, 575, win, win)
-    assert preview.tier == MoveGrade.PRECISE and preview.played.rank == 0
+    assert preview.tier == MoveGrade.EXCELLENT and preview.played.rank == 0
     discovery = [info("e2e4", chess.engine.Cp(600), depth=d, wdl=win) for d in range(13, 17)]
     near_tie = [line for d in (17, 18) for line in (
         info("e2e4", chess.engine.Cp(600), depth=d, wdl=win),
@@ -494,7 +496,7 @@ def test_precision_shortened_alternative_must_rediscover_a_near_tie():
         info("a2a3", chess.engine.Cp(640), depth=20, rank=2, wdl=win),
     ]
     reviewed = final_review(EngineResponses(discovery, near_tie, rediscovered, checked), "a2a3", preview)
-    assert reviewed.tier == MoveGrade.PRECISE and reviewed.cp_loss == 60
+    assert reviewed.tier == MoveGrade.EXCELLENT and reviewed.cp_loss == 60
     assert reviewed.top_moves[0].uci == "c2c4" and reviewed.played.depth == 20
 
 
@@ -513,7 +515,7 @@ def test_independent_t3_confirms_the_discovered_alternative_or_keeps_searching(s
     )]
     reviewed = final_review(EngineResponses(discovery, early + deeper), "a2a3", preview)
     assert reviewed.top_moves[0].uci == "c2c4"
-    assert reviewed.tier == (MoveGrade.PRECISE if stable else MoveGrade.SLIP)
+    assert reviewed.tier == (MoveGrade.EXCELLENT if stable else MoveGrade.GOOD)
     assert reviewed.played.depth == (14 if stable else 18)
     assert reviewed.cp_loss == (60 if stable else 150)
 
@@ -590,7 +592,7 @@ def test_immortal_game_tactical_horizon_does_not_make_e5_a_blunder():
                                  chess.engine.Limit(depth=12, nodes=100_000), False, object(),
                                  refinement_max_nodes=2_000_000, preview=preview,
                                  preview_neighbors=(None, following))
-    assert reviewed.tier not in (None, MoveGrade.MISTAKE, MoveGrade.COLLAPSE)
+    assert reviewed.tier not in (None, MoveGrade.MISTAKE, MoveGrade.BLUNDER)
     assert reviewed.expected_score_loss <= 0.05
     assert reviewed.played.depth == reviewed.top_moves[0].depth
 
@@ -663,38 +665,41 @@ def test_only_legal_move_and_book_are_excluded_from_accuracy():
     assert forced.tier == MoveGrade.FORCED
     assert not forced.is_only_best
     assert _compute_accuracy([forced]) is None
-    book = replace(forced, tier=MoveGrade.THEORY)
+    book = _analyze_move(EngineResponses([info("e2e4", chess.engine.Cp(30)),
+                                          info("d2d4", chess.engine.Cp(20), rank=2)]),
+                         chess.Board(), chess.Move.from_uci("e2e4"), 0, chess.engine.Limit(depth=12), True)
+    assert book.tier == MoveGrade.BOOK
     assert _compute_accuracy([forced, book]) is None
     strong = replace(forced, tier=MoveGrade.BEST)
     weak = replace(forced, tier=MoveGrade.MISTAKE, expected_score_loss=0.0, quality_loss=0.25)
     assert _compute_accuracy([strong, book]) == 100
     assert 0 < _compute_accuracy([strong, weak, book]) < 100
-    assert _compute_accuracy([replace(weak, tier=MoveGrade.COLLAPSE, quality_loss=1.0)]) == 0
+    assert _compute_accuracy([replace(weak, tier=MoveGrade.BLUNDER, quality_loss=1.0)]) == 0
 
 
 @pytest.mark.parametrize(("best_cp", "played_cp", "raw", "grade"), [
     (30, 10, .01, MoveGrade.BEST),
-    (31, 10, .01, MoveGrade.PRECISE),
-    (60, 30, .025, MoveGrade.PRECISE),
-    (60, 30, .0255, MoveGrade.SOLID),
-    (60, 30, .05, MoveGrade.SOLID),
-    (60, 30, .0505, MoveGrade.SLIP),
-    (60, 30, .12, MoveGrade.SLIP),
-    (60, 30, .1205, MoveGrade.SLIP),
-    (60, 30, .3495, MoveGrade.SLIP),
-    (60, 30, .35, MoveGrade.SLIP),
-    (79, 0, .01, MoveGrade.PRECISE),
-    (80, 0, .01, MoveGrade.SLIP),
-    (149, 0, .02, MoveGrade.SLIP),
+    (31, 10, .01, MoveGrade.EXCELLENT),
+    (60, 30, .025, MoveGrade.EXCELLENT),
+    (60, 30, .0255, MoveGrade.GOOD),
+    (60, 30, .05, MoveGrade.GOOD),
+    (60, 30, .0505, MoveGrade.INACCURACY),
+    (60, 30, .12, MoveGrade.INACCURACY),
+    (60, 30, .1205, MoveGrade.INACCURACY),
+    (60, 30, .3495, MoveGrade.INACCURACY),
+    (60, 30, .35, MoveGrade.INACCURACY),
+    (79, 0, .01, MoveGrade.EXCELLENT),
+    (80, 0, .01, MoveGrade.INACCURACY),
+    (149, 0, .02, MoveGrade.INACCURACY),
     (150, 0, .02, MoveGrade.MISTAKE),
     (90, -70, .04, MoveGrade.MISTAKE),
     (149, -150, .25, MoveGrade.MISTAKE),
     (150, -150, .25, MoveGrade.MISTAKE),
-    (600, 450, 0, MoveGrade.SLIP),
-    (-340, -444, 0, MoveGrade.SLIP),
-    (139, 87, .278, MoveGrade.SLIP),
-    (-73, -108, .21, MoveGrade.SLIP),
-    (-500, -660, 0, MoveGrade.SLIP),
+    (600, 450, 0, MoveGrade.INACCURACY),
+    (-340, -444, 0, MoveGrade.INACCURACY),
+    (139, 87, .278, MoveGrade.INACCURACY),
+    (-73, -108, .21, MoveGrade.INACCURACY),
+    (-500, -660, 0, MoveGrade.INACCURACY),
 ])
 def test_public_grade_boundaries(best_cp, played_cp, raw, grade):
     best, played = chess.engine.Cp(best_cp), chess.engine.Cp(played_cp)
@@ -703,15 +708,15 @@ def test_public_grade_boundaries(best_cp, played_cp, raw, grade):
 
 
 @pytest.mark.parametrize(("best_cp", "played_cp", "best_ep", "played_ep", "grade"), [
-    (150, -150, .90, .10, MoveGrade.COLLAPSE),
+    (150, -150, .90, .10, MoveGrade.BLUNDER),
     (149, -150, .90, .10, MoveGrade.MISTAKE),
     (150, -150, .8995, .10, MoveGrade.MISTAKE),
-    (200, -100, .95, .20, MoveGrade.COLLAPSE),
+    (200, -100, .95, .20, MoveGrade.BLUNDER),
     (200, -100, .95, .2005, MoveGrade.MISTAKE),
     (200, -100, .9495, .20, MoveGrade.MISTAKE),
     (124, -176, .95, .10, MoveGrade.MISTAKE),
     (201, -99, .95, .10, MoveGrade.MISTAKE),
-    (100, -450, .45, .05, MoveGrade.COLLAPSE),
+    (100, -450, .45, .05, MoveGrade.BLUNDER),
     (99, -450, .45, .05, MoveGrade.MISTAKE),
     (101, -449, .45, .05, MoveGrade.MISTAKE),
     (100, -450, .4495, .05, MoveGrade.MISTAKE),
@@ -720,7 +725,7 @@ def test_public_grade_boundaries(best_cp, played_cp, raw, grade):
     (500, -10, 1, .01, MoveGrade.MISTAKE),  # WDL alone does not corroborate a catastrophic CP swing
     (-100, -800, .10, 0, MoveGrade.MISTAKE),  # deterioration in an already lost position
 ])
-def test_collapse_requires_catastrophic_outcome_and_score_evidence(best_cp, played_cp, best_ep, played_ep, grade):
+def test_blunder_requires_catastrophic_outcome_and_score_evidence(best_cp, played_cp, best_ep, played_ep, grade):
     best, played = chess.engine.Cp(best_cp), chess.engine.Cp(played_cp)
     quality = _assess_scores(best, played, best_ep, played_ep)
     assert _decision_grade(best, played, best_ep, quality) == grade
@@ -728,16 +733,16 @@ def test_collapse_requires_catastrophic_outcome_and_score_evidence(best_cp, play
 
 @pytest.mark.parametrize(("best", "played", "best_ep", "played_ep", "grade"), [
     (chess.engine.Cp(-90), chess.engine.Mate(-2), .25, 0, MoveGrade.MISTAKE),
-    (chess.engine.Cp(-71), chess.engine.Mate(-1), .3765, 0, MoveGrade.COLLAPSE),
-    (chess.engine.Cp(-90), chess.engine.Mate(-3), .35, 0, MoveGrade.COLLAPSE),
+    (chess.engine.Cp(-71), chess.engine.Mate(-1), .3765, 0, MoveGrade.BLUNDER),
+    (chess.engine.Cp(-90), chess.engine.Mate(-3), .35, 0, MoveGrade.BLUNDER),
     (chess.engine.Cp(-90), chess.engine.Mate(-4), .35, 0, MoveGrade.MISTAKE),
-    (chess.engine.Cp(200), chess.engine.Mate(-8), .95, 0, MoveGrade.COLLAPSE),
-    (chess.engine.Mate(3), chess.engine.Cp(-250), 1, .05, MoveGrade.COLLAPSE),
+    (chess.engine.Cp(200), chess.engine.Mate(-8), .95, 0, MoveGrade.BLUNDER),
+    (chess.engine.Mate(3), chess.engine.Cp(-250), 1, .05, MoveGrade.BLUNDER),
     (chess.engine.Mate(3), chess.engine.Cp(0), 1, .5, MoveGrade.MISTAKE),
-    (chess.engine.Mate(3), chess.engine.Mate(-12), 1, 0, MoveGrade.COLLAPSE),
+    (chess.engine.Mate(3), chess.engine.Mate(-12), 1, 0, MoveGrade.BLUNDER),
     (chess.engine.Cp(-500), chess.engine.Mate(-2), .0, 0, MoveGrade.MISTAKE),
-    (chess.engine.Mate(-8), chess.engine.Mate(-2), 0, 0, MoveGrade.PRECISE),
-    (chess.engine.Mate(2), chess.engine.Mate(4), 1, 1, MoveGrade.PRECISE),
+    (chess.engine.Mate(-8), chess.engine.Mate(-2), 0, 0, MoveGrade.EXCELLENT),
+    (chess.engine.Mate(2), chess.engine.Mate(4), 1, 1, MoveGrade.EXCELLENT),
 ])
 def test_public_grade_distinguishes_new_losing_mate(best, played, best_ep, played_ep, grade):
     quality = _assess_scores(best, played, best_ep, played_ep)
@@ -745,14 +750,12 @@ def test_public_grade_distinguishes_new_losing_mate(best, played, best_ep, playe
 
 
 @pytest.mark.parametrize(("alternative_cp", "alternative_wdl", "grade"), [
-    (80, chess.engine.Wdl(100, 900, 0), MoveGrade.INSIGHT),
+    (80, chess.engine.Wdl(100, 900, 0), MoveGrade.BRILLIANT),
     (250, chess.engine.Wdl(1000, 0, 0), MoveGrade.BEST),
     (400, chess.engine.Wdl(1000, 0, 0), MoveGrade.BEST),
 ])
-def test_insight_recognizes_sacrifice_even_when_material_is_recovered_later(alternative_cp, alternative_wdl, grade):
-    board = chess.Board()
-    for san in "e4 e5 Nf3 Nc6 Bc4 Nf6 Ng5 d5 exd5 Nxd5".split():
-        board.push_san(san)
+def test_brilliant_requires_a_sound_sacrifice_not_just_material_offered(alternative_cp, alternative_wdl, grade):
+    board = _fried_liver()
     line = board.copy()
     pv = [line.push_san(san) for san in "Nxf7 Kxf7 Qf3+ Ke6 Qxd5+".split()]
     actual = info(pv[0].uci(), chess.engine.Cp(500), wdl=chess.engine.Wdl(1000, 0, 0), pv=pv)
@@ -760,12 +763,13 @@ def test_insight_recognizes_sacrifice_even_when_material_is_recovered_later(alte
     move = _analyze_move(EngineResponses([actual, alternative]), board, pv[0], 10,
                          chess.engine.Limit(depth=12), False)
     assert move.tier == grade and move.sacrifice_value == 2
+    assert move.to_dict()["annotation"] == ("!!" if grade == MoveGrade.BRILLIANT else None)
     assert move.quality_loss == 0 and _compute_accuracy([move]) == 100
     assert PlayerAnalysisResult("White", "white", [move]).tier_counts[grade.value] == 1
 
 
 @pytest.mark.parametrize("line_sans", ["Nxd5 Nxd5 Qxd5+", "Nxd5 Kg7 Qd2"])
-def test_immediate_recapture_is_not_insight(line_sans):
+def test_immediate_recapture_is_not_brilliant(line_sans):
     board = chess.Board("6k1/8/5n2/3p4/8/2N5/8/3Q2K1 w - - 0 1")
     line = board.copy()
     pv = [line.push_san(san) for san in line_sans.split()]
@@ -783,7 +787,7 @@ def test_immediate_recapture_is_not_insight(line_sans):
     ("Nf3 Nf6 c4 g6 Nc3 Bg7 d4 O-O Bf4 d5 Qb3 dxc4 Qxc4 c6 e4 Nbd7 Rd1 Nb6 "
      "Qc5 Bg4 Bg5 Na4 Qa3 Nxc3 bxc3 Nxe4 Bxe7 Qb6 Bc4 Nxc3 Bc5 Rfe8+ Kf1", "Be6", 2),
 ])
-def test_classic_queen_sacrifice_is_insight(opening, san, minimum_sacrifice):
+def test_classic_queen_sacrifice_is_brilliant(opening, san, minimum_sacrifice):
     board = chess.Board()
     for step in opening.split():
         board.push_san(step)
@@ -795,20 +799,21 @@ def test_classic_queen_sacrifice_is_insight(opening, san, minimum_sacrifice):
         reviewed = _analyze_move(engine, board, actual, board.ply(),
                                  chess.engine.Limit(depth=12, nodes=100_000), False, object(),
                                  refinement_max_nodes=2_000_000, preview=preview)
-    assert reviewed.tier == MoveGrade.INSIGHT and reviewed.sacrifice_value >= minimum_sacrifice
+    assert reviewed.tier == MoveGrade.BRILLIANT and reviewed.sacrifice_value >= minimum_sacrifice
+    assert reviewed.to_dict()["annotation"] == "!!"
     assert reviewed.quality_loss == 0 and _compute_accuracy([reviewed]) == 100
     assert reviewed.played.depth == reviewed.top_moves[1].depth
 
 
 @pytest.mark.parametrize(("best_cp", "second_cp", "best_wdl", "second_wdl", "grade"), [
-    (203, -236, chess.engine.Wdl(1000, 0, 0), chess.engine.Wdl(0, 0, 1000), MoveGrade.INSIGHT),
-    (100, -150, chess.engine.Wdl(0, 1000, 0), chess.engine.Wdl(0, 0, 1000), MoveGrade.INSIGHT),
+    (203, -236, chess.engine.Wdl(1000, 0, 0), chess.engine.Wdl(0, 0, 1000), MoveGrade.GREAT),
+    (100, -150, chess.engine.Wdl(0, 1000, 0), chess.engine.Wdl(0, 0, 1000), MoveGrade.GREAT),
     (100, -149, chess.engine.Wdl(0, 1000, 0), chess.engine.Wdl(0, 0, 1000), MoveGrade.BEST),
-    (203, -236, chess.engine.Wdl(1000, 0, 0), chess.engine.Wdl(100, 900, 0), MoveGrade.INSIGHT),
+    (203, -236, chess.engine.Wdl(1000, 0, 0), chess.engine.Wdl(100, 900, 0), MoveGrade.GREAT),
     (203, -236, chess.engine.Wdl(1000, 0, 0), chess.engine.Wdl(101, 899, 0), MoveGrade.BEST),
     (500, 200, chess.engine.Wdl(1000, 0, 0), chess.engine.Wdl(1000, 0, 0), MoveGrade.BEST),
 ])
-def test_quiet_insight_requires_a_decisive_unique_choice(best_cp, second_cp, best_wdl, second_wdl, grade):
+def test_quiet_great_move_requires_a_decisive_unique_choice(best_cp, second_cp, best_wdl, second_wdl, grade):
     board = chess.Board("2b1r1k1/5p1p/pQ4p1/1p6/5q2/2N5/PPP4P/1K4R1 w - - 2 26")
     line = board.copy()
     pv = [line.push_san(san) for san in "Nd5 Qe5 Nf6+ Kg7 Nxe8+".split()]
@@ -817,10 +822,11 @@ def test_quiet_insight_requires_a_decisive_unique_choice(best_cp, second_cp, bes
     move = _analyze_move(EngineResponses([actual, alternative]), board, pv[0], 0,
                          chess.engine.Limit(depth=12), False)
     assert move.tier == grade and move.sacrifice_value == 0
+    assert move.to_dict()["annotation"] == ("!" if grade == MoveGrade.GREAT else None)
     assert move.quality_loss == 0
 
 
-def test_obvious_recapture_is_not_insight_even_with_a_large_alternative_gap():
+def test_obvious_recapture_is_not_great_even_with_a_large_alternative_gap():
     board = chess.Board("6k1/8/5n2/3p4/8/2N5/8/3Q2K1 w - - 0 1")
     line = board.copy()
     pv = [line.push_san(san) for san in "Nxd5 Nxd5 Qxd5+ Kg7 Qe5+".split()]
@@ -832,7 +838,7 @@ def test_obvious_recapture_is_not_insight_even_with_a_large_alternative_gap():
 
 
 @pytest.mark.skipif(shutil.which(STOCKFISH_PATH) is None, reason="Stockfish is not installed")
-def test_real_quiet_tactical_find_is_insight():
+def test_real_quiet_tactical_find_is_great():
     board = chess.Board("2b1r1k1/5p1p/pQ4p1/1p6/5q2/2N5/PPP4P/1K4R1 w - - 2 26")
     actual = board.parse_san("Nd5")
     with ReviewEngine.popen_uci(STOCKFISH_PATH) as engine:
@@ -842,7 +848,7 @@ def test_real_quiet_tactical_find_is_insight():
         reviewed = _analyze_move(engine, board, actual, 50,
                                  chess.engine.Limit(depth=12, nodes=100_000), False, object(),
                                  refinement_max_nodes=2_000_000, preview=preview)
-    assert reviewed.tier == MoveGrade.INSIGHT
+    assert reviewed.tier == MoveGrade.GREAT
     assert reviewed.sacrifice_value == 0 and reviewed.quality_loss == 0
     assert reviewed.played.depth == reviewed.top_moves[1].depth
 
@@ -853,8 +859,52 @@ def _line_from_sans(board, sans, cp, wdl, rank=1):
     return info(pv[0].uci(), chess.engine.Cp(cp), wdl=wdl, rank=rank, color=board.turn, pv=pv)
 
 
+@pytest.mark.parametrize(("new_chance", "reply", "grade", "annotation"), [
+    (True, "Qh5+", MoveGrade.GREAT, "!"),
+    (True, "d4", MoveGrade.MISS, "?"),
+    (True, "a3", MoveGrade.BLUNDER, "??"),
+    (False, "Qh5+", MoveGrade.BEST, None),
+    (False, "d4", MoveGrade.MISTAKE, "?"),
+])
+def test_punishing_or_missing_a_new_win_depends_on_the_opponents_move(new_chance, reply, grade, annotation):
+    board = chess.Board()
+    for san in "e4 e5 Nf3 f6 Nxe5".split():
+        board.push_san(san)
+    won, draw, lost = chess.engine.Wdl(1000, 0, 0), chess.engine.Wdl(0, 1000, 0), chess.engine.Wdl(0, 0, 1000)
+    line = "Qh5+ g6 Qxe5+ Qe7 Qxh8"
+    limit = chess.engine.Limit(depth=12)
+    defense = _line_from_sans(board, "Qe7", 0 if new_chance else -300, draw if new_chance else lost)
+    error = _line_from_sans(board, f"fxe5 {line}", -300, lost, 2)
+    previous = _analyze_move(EngineResponses([defense, error]), board, board.parse_san("fxe5"), 5, limit, False)
+
+    best = _line_from_sans(board, line, 300, won)
+    alternative = (_line_from_sans(board, "a3", -300, lost, 2) if reply == "a3" else
+                   _line_from_sans(board, "d4", 0, draw, 2))
+    move = _analyze_move(EngineResponses([best, alternative]), board.copy(), board.parse_san(reply), 6, limit, False)
+    graded = _grade_reply(move, previous, board)
+    assert graded.tier == grade and graded.to_dict()["annotation"] == annotation
+    assert graded.sacrifice_value == 0
+    assert _compute_accuracy([graded]) == _compute_accuracy([move])
+    assert graded.expected_score_loss == move.expected_score_loss
+
+
+def test_missing_a_new_defense_requires_agreement_between_both_roots():
+    board = chess.Board()
+    won, draw, lost = chess.engine.Wdl(1000, 0, 0), chess.engine.Wdl(0, 1000, 0), chess.engine.Wdl(0, 0, 1000)
+    limit = chess.engine.Limit(depth=12)
+    engine = EngineResponses([_line_from_sans(board, "d4", 250, won), _line_from_sans(board, "e4", 0, draw, 2)])
+    previous = _analyze_move(engine, board, board.parse_san("e4"), 0, limit, False)
+    engine = EngineResponses([_line_from_sans(board, "e5", 0, draw), _line_from_sans(board, "a6", -200, lost, 2)])
+    move = _analyze_move(engine, board.copy(), board.parse_san("a6"), 1, limit, False)
+    assert _grade_reply(move, previous, board).tier == MoveGrade.MISS
+    # The opponent still had a clear advantage according to the first search.
+    disputed = replace(previous, played=replace(previous.played, wdl=chess.engine.Wdl(600, 400, 0)))
+    assert _grade_reply(move, disputed, board).tier == MoveGrade.MISTAKE
+    assert _grade_reply(move, replace(previous, tier=MoveGrade.BOOK), board).tier == MoveGrade.MISTAKE
+
+
 @pytest.mark.parametrize("include_punishment", [True, False])
-def test_collapse_requiring_concrete_tactical_punishment(include_punishment):
+def test_blunder_requiring_concrete_tactical_punishment(include_punishment):
     board = chess.Board()
     for san in "d4 d5 c4 dxc4 e3 e5 Bxc4 exd4 exd4 Nf6 Nf3 Bb4+ Nc3".split():
         board.push_san(san)
@@ -863,20 +913,20 @@ def test_collapse_requiring_concrete_tactical_punishment(include_punishment):
     best = _line_from_sans(board, "O-O", -61, chess.engine.Wdl(0, 840, 160))
     move = _analyze_move(EngineResponses([best, actual]), board, board.parse_san("Bg4"), 13,
                          chess.engine.Limit(depth=12), False)
-    assert move.tier == (MoveGrade.COLLAPSE if include_punishment else MoveGrade.MISTAKE)
+    assert move.tier == (MoveGrade.BLUNDER if include_punishment else MoveGrade.MISTAKE)
     assert move.cp_loss == 157 and move.quality_loss == .417
 
 
-def test_insight_accepts_pawn_compensation_for_an_exchange_sacrifice():
+def test_brilliant_accepts_pawn_compensation_for_an_exchange_sacrifice():
     board = chess.Board("2r4k/1prn1ppP/p7/7P/q2PQ3/P1B5/1PP5/2KR3R b - - 0 24")
     actual = _line_from_sans(board, "Rxc3 bxc3 Qxa3+ Kd2 Qxc3+", 112, chess.engine.Wdl(680, 320, 0))
     second = _line_from_sans(board, "f5", -109, chess.engine.Wdl(0, 360, 640), rank=2)
     move = _analyze_move(EngineResponses([actual, second]), board, board.parse_san("Rxc3"), 47,
                          chess.engine.Limit(depth=12), False)
-    assert move.tier == MoveGrade.INSIGHT and move.sacrifice_value == 2
+    assert move.tier == MoveGrade.BRILLIANT and move.sacrifice_value == 2
 
 
-def test_insight_accepts_sound_minor_piece_offer_with_meaningful_runner_up():
+def test_brilliant_accepts_sound_minor_piece_offer_with_meaningful_runner_up():
     board = chess.Board()
     for san in "d4 d5 c4 dxc4 e3 e5 Bxc4 exd4 exd4 Nf6 Nf3 Bb4+ Nc3 Bg4".split():
         board.push_san(san)
@@ -884,11 +934,11 @@ def test_insight_accepts_sound_minor_piece_offer_with_meaningful_runner_up():
     second = _line_from_sans(board, "O-O", 90, chess.engine.Wdl(392, 608, 0), rank=2)
     move = _analyze_move(EngineResponses([actual, second]), board, board.parse_san("Bxf7+"), 14,
                          chess.engine.Limit(depth=12), False)
-    assert move.tier == MoveGrade.INSIGHT and move.sacrifice_value >= 2
+    assert move.tier == MoveGrade.BRILLIANT and move.sacrifice_value >= 2
 
 
 @pytest.mark.parametrize("rank", [1, 2])
-def test_insight_credits_discovery_not_predicted_material_recovery(rank):
+def test_credit_discovery_not_predicted_material_recovery(rank):
     board = chess.Board("4r2Q/1p2kp2/p3q3/8/3P4/7R/2P5/3R1K2 w - - 3 35")
     won = chess.engine.Wdl(1000, 0, 0)
     actual = _line_from_sans(board, "Qxe8+ Kxe8 Re1 Kd7 Rxe6 Kxe6", 585 if rank == 1 else 572, won, rank)
@@ -896,27 +946,227 @@ def test_insight_credits_discovery_not_predicted_material_recovery(rank):
     first = _analyze_move(EngineResponses(sorted([actual, alternative], key=lambda line: line["multipv"])),
                           board, board.parse_san("Qxe8+"), 0,
                           chess.engine.Limit(depth=12), False)
-    assert first.tier == MoveGrade.INSIGHT and first.sacrifice_value == 4
+    assert first.tier == MoveGrade.BRILLIANT and first.sacrifice_value == 4
     reply = board.push_san("Kxe8")
     actual = _line_from_sans(board, "Re1 Kd7 Rxe6 Kxe6 Ke2", 566, won)
     second = _line_from_sans(board, "Rdd3", -15, chess.engine.Wdl(0, 1000, 0), rank=2)
     followup = _analyze_move(EngineResponses([actual, second]), board, board.parse_san("Re1"), 2,
                              chess.engine.Limit(depth=12), False)
-    assert followup.tier == MoveGrade.INSIGHT and followup.sacrifice_value == 0
+    assert followup.tier == MoveGrade.GREAT and followup.sacrifice_value == 0
     played = [chess.Move.from_uci(first.uci), reply, chess.Move.from_uci(followup.uci)]
     recent = {}
-    assert _attribute_insight(first, recent, played).tier == MoveGrade.INSIGHT
-    credited = _attribute_insight(followup, recent, played)
+    root = chess.Board(followup.fen_before)
+    assert _credit_discovery(first, recent, played, chess.Board(first.fen_before)).tier == MoveGrade.BRILLIANT
+    credited = _credit_discovery(followup, recent, played, root)
     assert credited.tier == MoveGrade.BEST and _compute_accuracy([first, credited]) == 100
-    assert _attribute_insight(replace(followup, halfmove=8), recent, played).tier == MoveGrade.INSIGHT
+    assert _credit_discovery(replace(followup, halfmove=8), recent, played, root).tier == MoveGrade.GREAT
+
+
+@pytest.mark.parametrize(("best_cp", "played_cp", "grade"), [
+    (950, 850, MoveGrade.GOOD),
+    (800, 650, MoveGrade.GOOD),
+    (-850, -950, MoveGrade.GOOD),
+    (1300, 900, MoveGrade.INACCURACY),
+    (400, 300, MoveGrade.INACCURACY),
+])
+def test_saturated_cp_loss_distinguishes_overwhelming_and_competitive_wins(best_cp, played_cp, grade):
+    best, played = chess.engine.Cp(best_cp), chess.engine.Cp(played_cp)
+    ep = float(best_cp > 0)
+    q = _assess_scores(best, played, ep, ep)
+    assert _decision_grade(best, played, ep, q) == grade
+    assert q.expected_loss == 0 and q.cp_loss == best_cp - played_cp
+
+
+def _fried_liver():
+    board = chess.Board()
+    for san in "e4 e5 Nf3 Nc6 Bc4 Nf6 Ng5 d5 exd5 Nxd5".split():
+        board.push_san(san)
+    return board
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_equal_alternative_does_not_rule_out_a_sound_sacrifice(accepted):
+    board = _fried_liver()
+    draw = chess.engine.Wdl(0, 1000, 0)
+    actual = _line_from_sans(board, "Nxf7 Kxf7 Qf3+" if accepted else "Nxf7 Qd7 Nxh8", 0, draw, 2)
+    best = _line_from_sans(board, "d4", 10, draw)
+    move = _analyze_move(EngineResponses([best, actual]), board, board.parse_san("Nxf7"), 10,
+                         chess.engine.Limit(depth=12), False)
+    assert move.to_dict()["annotation"] == "!!" and move.sacrifice_value == 2
+    assert not move.is_only_best and move.cp_loss == 10 and move.played.rank == 2
+
+
+@pytest.mark.parametrize("conclusion", ["confirmed", "outscored", "missing", "shallow"])
+def test_restricted_sacrifice_requires_latest_global_iteration(conclusion):
+    board = _fried_liver()
+    draw = chess.engine.Wdl(0, 1000, 0)
+    actual = _line_from_sans(board, "Nxf7 Kxf7 Qf3+", 0, draw, 2)
+    best = _line_from_sans(board, "d4", 10, draw)
+    move = board.parse_san("Nxf7")
+    preview = _analyze_move(EngineResponses([best, actual]), board.copy(), move, 10,
+                            chess.engine.Limit(depth=12), False)
+    pair = [dict(line, depth=18) for line in (best, actual)]
+    global_search = [dict(line, depth=10) for line in (best, actual)]
+    if conclusion != "shallow":
+        second = actual if conclusion != "missing" else _line_from_sans(board, "O-O", 0, draw, 2)
+        top = best if conclusion != "outscored" else _line_from_sans(board, "d4", 65, draw)
+        global_search += [dict(line, depth=19) for line in (top, second)]
+    engine = EngineResponses([dict(best, depth=20)], pair, global_search)
+    reviewed = _analyze_move(engine, board, move, 10, chess.engine.Limit(depth=12, nodes=100_000), False,
+                             refinement_max_nodes=2_000_000, preview=preview)
+    assert engine.roots[-1][1] is None and engine.roots[-1][3] == 2
+    assert (reviewed.to_dict()["annotation"] == "!!") == (conclusion == "confirmed")
+    if conclusion == "outscored":
+        assert reviewed.tier == MoveGrade.EXCELLENT and reviewed.cp_loss == 65
+    if conclusion == "confirmed":
+        assert reviewed.played.depth == reviewed.top_moves[0].depth == 19
+
+
+def test_deflection_recovers_material_on_another_square():
+    # Chess.com game 122947746214: the queen must stop defending f6 to take on c7.
+    board = chess.Board()
+    for san in ("e4 e5 Nc3 Nc6 Bc4 Bc5 Qg4 g6 Qf3 Nf6 h3 a6 Nge2 b5 Bb3 a5 "
+                "a3 a4 Ba2 d6 Nxb5 Ba6").split():
+        board.push_san(san)
+    draw = chess.engine.Wdl(0, 1000, 0)
+    actual = _line_from_sans(board, "Nxc7+ Qxc7 Qxf6", 20, draw)
+    second = _line_from_sans(board, "Nec3", 10, draw, 2)
+    move = _analyze_move(EngineResponses([actual, second]), board, board.parse_san("Nxc7+"), 22,
+                         chess.engine.Limit(depth=12), False)
+    assert move.to_dict()["annotation"] == "!!" and move.sacrifice_value == 2
+
+
+@pytest.mark.parametrize(("fen", "played", "best_cp", "second", "second_cp", "grade", "annotation"), [
+    # The apparent sacrifice opens an immediate queen capture, even if declined.
+    ("r4rk1/1p4p1/pP1p3p/P1pPp1n1/2P1Pq2/2R2P1b/4BQ1P/4RN1K b - - 5 34",
+     "Nxe4 Qe3 Nxc3", 488, "Qxe4", 231, MoveGrade.GREAT, "!"),
+    ("7k/ppp1p3/6p1/4b3/2Qn3q/7P/PP3PP1/R2R2K1 b - - 0 23",
+     "Nf3+ gxf3 Qxc4", 451, "Qf4", -320, MoveGrade.GREAT, "!"),
+    # No safe alternative: check and fork, queen/rook fork, trapped bishop.
+    ("B4rk1/p4ppp/3P4/1R6/7q/7P/P4bP1/3QR1K1 w - - 0 23",
+     "Kh1 Bxe1 Bd5", 44, "Kf1", 22, MoveGrade.BEST, None),
+    ("8/p2kb3/3N4/4P3/4N2p/1Pq5/P1P2rP1/3R3K b - - 0 35",
+     "Qxc2 Nxf2 Kc6", 107, "Rf1+", 80, MoveGrade.BEST, None),
+    ("6rq/pp1nk3/2p1p3/2Pn1p1B/1P1P2p1/P7/5PPP/R1BQ1RK1 w - - 0 18",
+     "Bxg4 Rxg4 Qd3", 311, "Re1 Qxh5", 285, MoveGrade.BEST, None),
+    # A smaller deflection and a voluntary indirect offer remain Brilliant.
+    ("rnb1kb1r/1p3ppp/4p3/2PpN3/1P2nP1q/4P1P1/P6P/RNBQKB1R b KQkq - 0 10",
+     "Nxg3 hxg3 Qxh1", 101, "Qh6", -185, MoveGrade.BRILLIANT, "!!"),
+    ("2kr2nr/pbpnq1b1/1p2p2p/2P3p1/1P1P1p2/2N1BN2/P3BPPP/1R1Q1RK1 w - - 0 15",
+     "Qa4 fxe3 Nb5", 316, "Bxf4 gxf4", 305, MoveGrade.BRILLIANT, "!!"),
+])
+def test_voluntary_sacrifice_vs_winning_material_or_cutting_losses(
+    fen, played, best_cp, second, second_cp, grade, annotation,
+):
+    board = chess.Board(fen)
+    best = _line_from_sans(board, played, best_cp, chess.engine.Cp(best_cp).wdl())
+    other = _line_from_sans(board, second, second_cp, chess.engine.Cp(second_cp).wdl(), 2)
+    move = _analyze_move(EngineResponses([best, other]), board, board.parse_san(played.split()[0]), board.ply(),
+                         chess.engine.Limit(depth=12), False)
+    assert move.tier == grade and move.to_dict()["annotation"] == annotation
+    assert bool(move.sacrifice_value) == (annotation == "!!")
+
+
+def test_delayed_acceptance_of_the_original_offer():
+    # Lichess 0B04i: after the zwischenzug the apparent Qxe7 recovery loses the queen.
+    board = chess.Board("r2q1rk1/3nbppp/4p3/pN1nR3/P2N4/5Q2/1P1B1PPP/4R1K1 w - - 5 20")
+    actual = _line_from_sans(board, "Rxd5 Ra6 Qe2 exd5 Qxe7 Qxe7", 350, chess.engine.Wdl(1000, 0, 0))
+    second = _line_from_sans(board, "Qh5", 15, chess.engine.Wdl(0, 1000, 0), 2)
+    move = _analyze_move(EngineResponses([actual, second]), board, board.parse_san("Rxd5"), 0,
+                         chess.engine.Limit(depth=12), False)
+    assert move.sacrifice_value == 2 and move.to_dict()["annotation"] == "!!"
+
+
+@pytest.mark.parametrize("fen", [
+    "4k3/4n3/8/3p4/8/2N5/8/4R1K1 w - - 0 1",  # ...Nxd5 is pinned
+    "6k1/8/5n2/3p4/8/2N5/8/3Q2K1 w - - 0 1",  # ...Nxd5 Qxd5+
+])
+def test_illegal_or_even_exchange_is_not_a_declined_piece_offer(fen):
+    board = chess.Board(fen)
+    actual = _line_from_sans(board, "Nxd5 Kf8", 180, chess.engine.Wdl(1000, 0, 0))
+    second = _line_from_sans(board, "Ne4", -180, chess.engine.Wdl(0, 0, 1000), 2)
+    move = _analyze_move(EngineResponses([actual, second]), board, board.parse_san("Nxd5"), 0,
+                         chess.engine.Limit(depth=12), False)
+    assert move.tier == MoveGrade.BEST and move.sacrifice_value == 0
+
+
+def test_exchange_sacrifice_with_a_pawn_and_a_mating_recapture():
+    board = chess.Board("3rrb1Q/1pq1k1p1/p1p1pn2/2P1Np2/3PpP2/1P2P2P/PB5K/3R2R1 w - - 4 28")
+    actual = _line_from_sans(board, "Rxg7+ Bxg7 Qxg7#", 0, chess.engine.Wdl(1000, 0, 0))
+    actual["score"] = chess.engine.PovScore(chess.engine.Mate(2), board.turn)
+    second = _line_from_sans(board, "Qh4", -120, chess.engine.Wdl(0, 100, 900), 2)
+    move = _analyze_move(EngineResponses([actual, second]), board, board.parse_san("Rxg7+"), 54,
+                         chess.engine.Limit(depth=12), False)
+    assert move.sacrifice_value == 2 and move.to_dict()["annotation"] == "!!"
+
+
+def test_equal_length_mating_lines_can_include_a_queen_sacrifice():
+    board = chess.Board("r1bqkb1r/pp1np2p/2p1p1p1/3pN2Q/3P4/2PB4/P1P2PPP/R1B1K2R w KQkq - 0 11")
+    won = chess.engine.Wdl(1000, 0, 0)
+    best = _line_from_sans(board, "Bxg6+ hxg6 Qxg6#", 0, won)
+    actual = _line_from_sans(board, "Qxg6+ hxg6 Bxg6#", 0, won, 2)
+    best["score"] = actual["score"] = chess.engine.PovScore(chess.engine.Mate(2), board.turn)
+    move = _analyze_move(EngineResponses([best, actual]), board, board.parse_san("Qxg6+"), 20,
+                         chess.engine.Limit(depth=12), False)
+    assert move.sacrifice_value == 8 and move.to_dict()["annotation"] == "!!"
+
+
+@pytest.mark.parametrize("new_threat", [True, False])
+def test_an_indirect_offer_is_not_repeated_after_an_unrelated_decline(new_threat):
+    board = chess.Board("5qk1/pp6/8/2b5/8/2N5/P7/3Q2K1 b - - 0 1" if new_threat else
+                        "5qk1/pp6/8/8/1b6/2N5/P7/3Q2K1 b - - 0 1")
+    board.push_san("Bb4" if new_threat else "a6")
+    draw = chess.engine.Wdl(0, 1000, 0)
+    actual = _line_from_sans(board, "Qe2 Bxc3 Qe6+", 0, draw)
+    second = _line_from_sans(board, "Qf3", -5, draw, 2)
+    move = _analyze_move(EngineResponses([actual, second]), board, board.parse_san("Qe2"), 1,
+                         chess.engine.Limit(depth=12), False)
+    assert move.to_dict()["annotation"] == ("!!" if new_threat else None)
+    assert move.sacrifice_value == (3 if new_threat else 0)
+
+
+@pytest.mark.skipif(shutil.which(STOCKFISH_PATH) is None, reason="Stockfish is not installed")
+def test_caro_kann_three_sacrifices_and_counterattacks():
+    # Chess.com 174496741834. Only moves, never the source NAGs, reach Stockfish.
+    game = chess.pgn.read_game(io.StringIO("""
+1. e4 c6 2. Nf3 d5 3. e5 e6 4. d4 c5 5. c3 Nc6 6. Bb5 a6 7. Bxc6+ bxc6 8. Bg5 $6
+Be7 $2 9. h4 $6 f6 $6 10. exf6 $2 Nxf6 $6 11. Nbd2 cxd4 12. cxd4 h6 13. Bf4 Qb6 14. Nb3
+Bb4+ 15. Bd2 Ne4 16. Bxb4 Qxb4+ 17. Nfd2 O-O 18. f3 $2 Ng3 $1 19. Rg1 e5 $6 20. Kf2
+Nf5 21. dxe5 $2 Nxh4 $2 22. Rc1 $9 Bf5 $9 23. Rxc6 Rae8 24. a3 $2 Qb5 25. Rc5 Qd7 $6
+26. Qe2 $2 d4 $4 27. Qc4+ Be6 $1 28. Qxd4 Qa7 $4 29. Ra5 $9 Qf7 $9 30. Nc5 $9 Rd8 $1
+31. Qe3 $2 Rxd2+ $3 32. Qxd2 Nxf3 $3 33. gxf3 Qxf3+ 34. Ke1 Bc4 $1 35. b3 $2 Qf1+ $3
+36. Rxf1 Rxf1# 0-1
+"""))
+    assert not game.errors and game.end().board().is_checkmate()
+    moves = list(game.mainline_moves())
+    expected = {i: "!!" if chess.pgn.NAG_BRILLIANT_MOVE in node.nags else "!"
+                for i, node in enumerate(game.mainline())
+                if node.nags & {chess.pgn.NAG_GOOD_MOVE, chess.pgn.NAG_BRILLIANT_MOVE}}
+    board = game.board()
+    recent = {}
+    found = {}
+    with ReviewEngine.popen_uci(STOCKFISH_PATH) as engine:
+        engine.configure({"Threads": 1, "Hash": 128, "UCI_ShowWDL": True})
+        for i, move in enumerate(moves):
+            # Include the routine checks and recaptures in the combination as controls.
+            if i in expected or (board.turn == chess.BLACK and board.fullmove_number >= 30):
+                preview = _analyze_move(engine, board.copy(), move, i, chess.engine.Limit(depth=8, nodes=20_000),
+                                        False, object())
+                result = _analyze_move(engine, board.copy(), move, i, chess.engine.Limit(depth=12, nodes=100_000),
+                                       False, object(), refinement_max_nodes=2_000_000, preview=preview)
+                result = _credit_discovery(result, recent, moves, board)
+                if result.tier in (MoveGrade.BRILLIANT, MoveGrade.GREAT):
+                    found[i] = result.to_dict()["annotation"]
+            board.push(move)
+    assert found == expected
 
 
 def test_public_grade_changes_do_not_change_accuracy():
     draw = chess.engine.Wdl(0, 1000, 0)
     mistake = preview_for("d2d4", 160, 0, draw, draw)
-    former_collapse = preview_for("d2d4", 200, -150, draw, draw)
+    large_cp_gap = preview_for("d2d4", 200, -150, draw, draw)
     assert mistake.tier == MoveGrade.MISTAKE and mistake.quality_loss == .0733
-    assert former_collapse.tier == MoveGrade.MISTAKE and former_collapse.quality_loss == .2
-    summary = PlayerAnalysisResult("White", "white", [mistake, former_collapse])
-    assert summary.tier_counts["mistake"] == 2 and summary.tier_counts["collapse"] == 0
+    assert large_cp_gap.tier == MoveGrade.MISTAKE and large_cp_gap.quality_loss == .2
+    summary = PlayerAnalysisResult("White", "white", [mistake, large_cp_gap])
+    assert summary.tier_counts["mistake"] == 2 and summary.tier_counts["blunder"] == 0
     assert summary.accuracy == 57.1

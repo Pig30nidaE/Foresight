@@ -1,0 +1,107 @@
+"""Owner-scoped history, long-lived awards and the linked-player report."""
+import asyncio
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlencode
+from uuid import UUID
+
+from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models.forum import BrilliantCard, SavedAnalyzedGame, User
+from app.db.session import AsyncSessionLocal
+from app.features.profile.services.review_metrics import REPORT_DAYS, analysis_report, review_metrics
+from app.features.profile.services.review_proof import ReviewSource
+from app.models.profile_reviews import AnalysisReport, BrilliantCardList
+from app.models.schemas import Platform
+
+HISTORY_RETENTION = timedelta(days=365)
+
+
+async def purge_expired_games(db: AsyncSession) -> int:
+    result = await db.execute(delete(SavedAnalyzedGame).where(SavedAnalyzedGame.expires_at <= datetime.now(timezone.utc)))
+    return int(result.rowcount or 0)
+
+
+async def persist_review(
+    *, user_id: UUID, platform: Platform, source: ReviewSource, proof: str,
+    pgn: str, final: dict, moves: list[dict],
+) -> None:
+    # The SSE request can outlive the auth dependency. Read the current link and
+    # serialize with account removal or unlinking only at the end of the review.
+    async with AsyncSessionLocal.begin() as db:
+        account = (await db.execute(
+            select(User.chesscom_username, User.lichess_username).where(User.id == user_id).with_for_update()
+        )).one_or_none()
+        if account is None:
+            return
+        username = account.chesscom_username if platform == Platform.chessdotcom else account.lichess_username
+        summary, report, cards = await asyncio.to_thread(review_metrics, source, username, pgn, final, moves)
+        summary["review_proof"] = proof
+        game_id = final["game_id"]
+        now = datetime.now(timezone.utc)
+        dashboard = urlencode({
+            "platform": platform.value, "username": summary["player"], "timeClass": source.time_class,
+            "focusGameId": game_id,
+        })
+        label = f"{source.white} vs {source.black}"
+        if source.played_at:
+            label = f"{source.played_at.date()} · {label}"
+        await purge_expired_games(db)
+        data = {
+            "label": label, "dashboard_href": f"/dashboard?{dashboard}", "played_at": source.played_at,
+            "analyzed_at": now, "expires_at": now + HISTORY_RETENTION,
+            "summary": summary, "report": report, "pgn": pgn,
+        }
+        history = insert(SavedAnalyzedGame).values(
+            user_id=user_id, platform=platform.value, game_id=game_id, depth=final["depth"], **data,
+        )
+        await db.execute(history.on_conflict_do_update(
+            constraint="uq_saved_analyzed_games_user_platform_game_depth",
+            set_={key: history.excluded[key] for key in data},
+        ))
+        if cards:
+            # The unique key intentionally omits depth, player perspective and review id.
+            await db.execute(insert(BrilliantCard).values([
+                {"user_id": user_id, "platform": platform.value, "game_id": game_id, **card}
+                for card in cards
+            ]).on_conflict_do_nothing(constraint="uq_brilliant_cards_move"))
+
+
+async def collection_count(db: AsyncSession, user_id: UUID) -> int:
+    return await db.scalar(select(func.count()).select_from(BrilliantCard).where(BrilliantCard.user_id == user_id))
+
+
+async def list_cards(db: AsyncSession, user_id: UUID, page: int, page_size: int) -> BrilliantCardList:
+    total = await collection_count(db, user_id)
+    offset = (page - 1) * page_size
+    if offset >= total:
+        return BrilliantCardList(items=[], total=total)
+    rows = await db.scalars(
+        select(BrilliantCard).where(BrilliantCard.user_id == user_id)
+        .order_by(BrilliantCard.collected_at.desc(), BrilliantCard.ply.desc(), BrilliantCard.id.desc())
+        .offset(offset).limit(page_size)
+    )
+    return BrilliantCardList(items=rows.all(), total=total)
+
+
+async def get_report(db: AsyncSession, me: User, platform: Platform | None) -> AnalysisReport:
+    game = SavedAnalyzedGame
+    links = []
+    for provider, name in ((Platform.chessdotcom, me.chesscom_username), (Platform.lichess, me.lichess_username)):
+        if name and platform in (None, provider):
+            links.append(and_(game.platform == provider.value, func.lower(game.summary["player"].astext) == name.lower()))
+    if not links:
+        return analysis_report([], platform)
+    now = datetime.now(timezone.utc)
+    # Across depths, prefer the deepest completed analysis, not the most recent rerun.
+    unique_games = (
+        select(game.id, game.platform, game.game_id, game.played_at, game.summary, game.report)
+        .where(game.user_id == me.id, game.report.is_not(None), game.expires_at > now,
+               game.played_at.between(now - timedelta(days=REPORT_DAYS), now), or_(*links))
+        .distinct(game.platform, game.game_id)
+        .order_by(game.platform, game.game_id, game.depth.desc())
+        .subquery()
+    )
+    rows = await db.execute(select(unique_games).order_by(unique_games.c.played_at.desc(), unique_games.c.id.desc()))
+    return analysis_report(rows, platform)

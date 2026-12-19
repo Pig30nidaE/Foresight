@@ -1,4 +1,5 @@
 from typing import Annotated
+from uuid import UUID
 import logging
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
@@ -13,12 +14,16 @@ from app.api.deps import (
 )
 from app.features.profile.services import profile_service
 from app.features.community.services import forum_service
-from app.features.community.services import forum_read_service
+from app.features.community.services import forum_read_service, saved_articles
 from app.core.limiter import limiter
 from app.db.models.forum import User
 from app.db.session import get_async_session
 from app.models.forum_schemas import (
     AccountWithdrawRequest,
+    ArticleDraft,
+    PaperKind,
+    PaperTopic,
+    SavedArticleOut,
     BoardPostCreate,
     CommentCreate,
     CommentUpdate,
@@ -187,6 +192,79 @@ async def get_user_public_profile(
     )
 
 
+@router.get("/saved", response_model=list[SavedArticleOut])
+async def list_saved_articles(
+    db: AsyncSession = Depends(get_async_session),
+    me: User = Depends(get_current_user_completed),
+):
+    return await saved_articles.list_saved(db, me)
+
+
+@router.post("/saved/bookmarks/{post_id}")
+@limiter.limit("30/minute")
+async def bookmark_article(
+    request: Request,
+    post_id: UUID,
+    db: AsyncSession = Depends(get_async_session),
+    me: User = Depends(get_current_user_completed),
+):
+    return await saved_articles.bookmark(db, me, post_id)
+
+
+@router.get("/saved/drafts/{draft_id}")
+async def get_article_draft(
+    draft_id: UUID,
+    db: AsyncSession = Depends(get_async_session),
+    me: User = Depends(get_current_user_completed),
+):
+    item = await saved_articles.owned_draft(db, me, draft_id)
+    return {"draft": item.draft, "share_token": item.share_token}
+
+
+@router.post("/saved/drafts")
+@limiter.limit("30/minute")
+async def save_article_draft(
+    request: Request,
+    body: ArticleDraft,
+    draft_id: UUID | None = None,
+    db: AsyncSession = Depends(get_async_session),
+    me: User = Depends(get_current_user_completed),
+):
+    return await saved_articles.save_draft(db, me, draft_id, body)
+
+
+@router.put("/saved/drafts/{draft_id}/share")
+@limiter.limit("30/minute")
+async def share_article_draft(
+    request: Request,
+    draft_id: UUID,
+    enabled: bool,
+    db: AsyncSession = Depends(get_async_session),
+    me: User = Depends(get_current_user_completed),
+):
+    return await saved_articles.share_draft(db, me, draft_id, enabled)
+
+
+@router.get("/shared/{token}")
+@limiter.limit("60/minute")
+async def get_shared_draft(
+    request: Request,
+    token: str,
+    db: AsyncSession = Depends(get_async_session),
+):
+    return await saved_articles.shared_draft(db, token)
+
+
+@router.delete("/saved/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_saved_article(
+    item_id: UUID,
+    db: AsyncSession = Depends(get_async_session),
+    me: User = Depends(get_current_user_completed),
+):
+    await saved_articles.remove(db, me, item_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.get("/posts", response_model=PostListResponse)
 @limiter.limit("120/minute")
 async def list_posts(
@@ -198,10 +276,18 @@ async def list_posts(
     sort: str = Query("new"),
     page: int = Query(1, ge=1, le=500),
     q: str | None = Query(None, min_length=1, max_length=100),
+    kind: PaperKind | None = None,
+    topic: PaperTopic | None = None,
+    positions: bool = False,
+    counts: bool = False,
 ):
     _ = request
     return await forum_read_service.list_forum_posts(
         db=db,
+        kind=kind,
+        topic=topic,
+        positions=positions,
+        counts=counts,
         me=me,
         limit=limit,
         cursor=cursor,
@@ -217,7 +303,7 @@ async def list_board_posts(
     request: Request,
     kind: str | None = Query(
         None,
-        description="Optional: notice, free, or patch. Omit to list all board kinds.",
+        description="Optional: notice, free, question or patch. Omit to list all board kinds.",
     ),
     db: AsyncSession = Depends(get_async_session),
     me: User | None = Depends(get_optional_current_user),
@@ -226,15 +312,17 @@ async def list_board_posts(
     sort: str = Query("new"),
     page: int = Query(1, ge=1, le=500),
     q: str | None = Query(None, min_length=1, max_length=100),
+    positions: bool = False,
 ):
     _ = request
-    if kind is not None and kind not in ("notice", "free", "patch"):
+    if kind is not None and kind not in ("notice", "free", "patch", "question"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="kind must be notice, free, patch, or omitted",
+            detail="kind must be notice, free, patch, question or omitted",
         )
     return await forum_read_service.list_board_posts(
         db=db,
+        positions=positions,
         me=me,
         kind=kind,
         limit=limit,
@@ -282,7 +370,7 @@ async def create_board_post(
     me: User | None = Depends(get_optional_current_user),
 ):
     _ = request
-    return await forum_service.create_board_post(db=db, me=me, body=body)
+    return await forum_service.create_post(db=db, me=me, body=body)
 
 
 @router.patch("/posts/{post_id}")

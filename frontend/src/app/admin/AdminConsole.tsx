@@ -8,12 +8,15 @@ import type { Provider } from "@/features/arena/data/types";
 import { DateTime, ExternalLink, MatchStatus, Notice, Pair, ReadState, RefreshButton, SectionHeading, matchHref, matchReason, useMatches, useModels, useProviders, useSchedules, type MatchFilter, type ModelFilter } from "./console-shared";
 import { Models, Providers } from "./Models";
 import { Matches, Rules, Schedules } from "./Operations";
+import { BookOpen } from "lucide-react";
+import { OpeningCollection } from "./OpeningCollection";
 import styles from "./admin.module.css";
 
 const nav = [
   { id: "overview", label: "개요", icon: LayoutDashboard },
   { id: "matches", label: "대국", icon: Swords },
   { id: "schedules", label: "일정", icon: CalendarDays },
+  { id: "openings", label: "오프닝", icon: BookOpen },
   { id: "models", label: "모델", icon: Cpu },
   { id: "providers", label: "제공자", icon: Network },
   { id: "rules", label: "규칙", icon: FileText },
@@ -151,6 +154,7 @@ export default function AdminConsole({ arenaBase, newMatchHref }: { arenaBase: s
         {view.id === "overview" && <Overview arenaBase={arenaBase} navigate={navigate} />}
         {view.id === "matches" && <Matches key={view.matchFilter ?? "all"} arenaBase={arenaBase} newMatchHref={newMatchHref} initialStatus={view.matchFilter} />}
         {view.id === "schedules" && <Schedules arenaBase={arenaBase} />}
+        {view.id === "openings" && <OpeningCollection />}
         {view.id === "models" && <Models key={`${view.modelFilter}:${view.provider}:${view.register}`} initialFilter={view.modelFilter} initialProvider={view.provider} startRegistration={view.register} />}
         {view.id === "providers" && <Providers key={view.missingOnly ? "missing" : "all"} missingOnly={view.missingOnly} addModel={provider => navigate({ id: "models", provider, register: true })} showModels={provider => navigate({ id: "models", provider })} />}
         {view.id === "rules" && <Rules />}

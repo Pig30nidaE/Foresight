@@ -2,8 +2,9 @@
 
 import { createContext, useCallback, useContext, useEffect, useRef, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useSession } from "next-auth/react";
-import type { Session } from "next-auth";
+import { sessionUserKey } from "@/shared/lib/sessionUserKey";
 import { saveMyAnalyzedGame } from "@/features/user-profile/api";
 import { streamGameAnalysis } from "@/shared/lib/api";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
@@ -19,6 +20,7 @@ export interface QueueItem {
   depth: number;
   label: string;
   dashboardHref?: string;
+  reviewProof?: string | null;
   status: QueueItemStatus;
   phase: ReviewPhase | null;
   progress: number;
@@ -28,22 +30,15 @@ export interface QueueItem {
 }
 
 type CompletedReview = Pick<QueueItem, "id" | "platform" | "gameId" | "pgn" | "depth" | "label" | "dashboardHref" | "result">;
-const CACHE_PREFIX = "foresight.review.v17";
+const CACHE_PREFIX = "foresight.review.v21";
 const CACHE_LIMIT = 8;
+const REVIEW_QUERIES: Record<string, true> = {
+  "my-profile": true, "analyzed-games": true, "reviewed-games": true, "saved-game": true,
+  "analysis-report": true, "brilliant-cards": true, "visitor-profile": true, "lab-drills": true,
+};
 
 function reviewId(platform: Platform, gameId: string, depth: number): string {
   return JSON.stringify([platform, gameId, depth]);
-}
-
-type SessionWithProvider = Session & { provider?: string; providerAccountId?: string };
-
-export function computeAnalysisQueueUserKey(session: Session | null): string | null {
-  if (!session?.user) return null;
-  const s = session as SessionWithProvider;
-  if (s.provider && s.providerAccountId) return `${s.provider}:${s.providerAccountId}`;
-  if (session.user.id) return `id:${session.user.id}`;
-  if (session.user.email) return `email:${session.user.email}`;
-  return null;
 }
 
 type ResultEvent = Extract<AnalysisSSEEvent, { type: "preview_complete" | "complete" }>;
@@ -80,7 +75,7 @@ class AnalysisQueueStore {
   private listeners = new Set<() => void>();
   private active: { id: string; controller: AbortController } | null = null;
 
-  constructor(private readonly storageKey: string) {
+  constructor(private readonly storageKey: string, private readonly client: QueryClient) {
     if (typeof window === "undefined") return;
     try {
       const raw = window.localStorage.getItem(storageKey);
@@ -138,18 +133,22 @@ class AnalysisQueueStore {
     await saveMyAnalyzedGame(token, { game_id: item.gameId, label: item.label, depth: item.depth, dashboard_href: item.dashboardHref ?? null });
   }
 
+  private refreshProfile() {
+    void this.client.invalidateQueries({ predicate: ({ queryKey }) => Object.hasOwn(REVIEW_QUERIES, String(queryKey[0])) });
+  }
+
   private update(id: string, patch: Partial<QueueItem>) {
     this.items = this.items.map((item) => item.id === id ? { ...item, ...patch } : item);
     this.emit();
   }
 
-  enqueue(platform: Platform, gameId: string, pgn: string, depth: number, label: string, dashboardHref?: string) {
+  enqueue(platform: Platform, gameId: string, pgn: string, depth: number, label: string, dashboardHref?: string, reviewProof?: string | null) {
     const id = reviewId(platform, gameId, depth);
     const existing = this.getItem(platform, gameId, depth, pgn);
     if (existing && existing.status !== "error") return;
     if (this.active?.id === id) this.active.controller.abort();
     this.items = [...this.items.filter((item) => item.id !== id), {
-      id, platform, gameId, pgn, depth, label, dashboardHref,
+      id, platform, gameId, pgn, depth, label, dashboardHref, reviewProof,
       status: "queued", phase: null, progress: 0, totalMoves: 0, result: null, error: null,
     }];
     this.emit();
@@ -170,6 +169,7 @@ class AnalysisQueueStore {
   abortAllAndClear() {
     this.active?.controller.abort();
     this.items = [];
+    this.completed.clear();
     this.emit();
   }
 
@@ -184,7 +184,9 @@ class AnalysisQueueStore {
     let phase: ReviewPhase | null = null;
     let phaseDepth = 0;
     try {
-      for await (const event of streamGameAnalysis(next.pgn, next.gameId, next.depth, controller.signal)) {
+      for await (const event of streamGameAnalysis(
+        next.pgn, next.gameId, next.depth, controller.signal, next.platform, next.reviewProof,
+      )) {
         if (controller.signal.aborted) return;
         switch (event.type) {
           case "queued":
@@ -219,7 +221,11 @@ class AnalysisQueueStore {
             const completed: QueueItem = { ...next, result, phase, status: "complete", progress: total, totalMoves: total, error: null };
             this.cacheCompleted(completed);
             this.update(next.id, completed);
-            void this.saveHistory(completed).catch(() => { /* The local result remains available. */ });
+            // Provider-backed reviews are already persisted atomically before `complete`.
+            if (next.reviewProof) this.refreshProfile();
+            else void this.saveHistory(completed).then(() => this.refreshProfile()).catch(() => {
+              // An offline history write must not discard a completed local review.
+            });
             return;
           }
           case "error":
@@ -237,18 +243,32 @@ class AnalysisQueueStore {
 }
 
 const stores = new Map<string, AnalysisQueueStore>();
-function getOrCreateStore(userKey: string): AnalysisQueueStore {
+function getOrCreateStore(userKey: string, client: QueryClient): AnalysisQueueStore {
   let store = stores.get(userKey);
   if (!store) {
-    store = new AnalysisQueueStore(`${CACHE_PREFIX}.${encodeURIComponent(userKey)}`);
+    store = new AnalysisQueueStore(`${CACHE_PREFIX}.${encodeURIComponent(userKey)}`, client);
     stores.set(userKey, store);
   }
   return store;
 }
 
-export function disposeAnalysisQueueForUserKey(userKey: string) {
+export function disposeAnalysisQueueForUserKey(userKey: string, options?: { forget: boolean }) {
   stores.get(userKey)?.abortAllAndClear();
   stores.delete(userKey);
+  if (!options?.forget || typeof window === "undefined") return;
+  // Remove only this account's local data on withdrawal.
+  try {
+    const owner = encodeURIComponent(userKey);
+    const storage = window.localStorage;
+    storage.removeItem(`foresight.saved-players.${owner}`);
+    storage.removeItem(`foresight.lab.v1.${owner}`);
+    for (let index = storage.length - 1; index >= 0; index--) {
+      const key = storage.key(index);
+      if (key && /^foresight\.review\.v\d+\.(.+)$/.exec(key)?.[1] === owner) storage.removeItem(key);
+    }
+  } catch {
+    // Storage may be disabled. Don't interrupt the sign-out after withdrawal.
+  }
 }
 
 const EMPTY_ITEMS: QueueItem[] = [];
@@ -257,7 +277,7 @@ const getEmptyItems = () => EMPTY_ITEMS;
 
 interface AnalysisQueueContextValue {
   items: QueueItem[];
-  enqueue: (platform: Platform, gameId: string, pgn: string, depth: number, label: string, dashboardHref?: string) => void;
+  enqueue: AnalysisQueueStore["enqueue"];
   remove: (id: string) => void;
   clearCompleted: () => void;
   getItem: (platform: Platform, gameId: string, depth: number, pgn?: string | null) => QueueItem | undefined;
@@ -266,13 +286,14 @@ const AnalysisQueueContext = createContext<AnalysisQueueContextValue | null>(nul
 
 export function AnalysisQueueProvider({ children }: { children: ReactNode }) {
   const { data: session, status } = useSession();
-  const userKey = status === "authenticated" ? computeAnalysisQueueUserKey(session) : null;
+  const userKey = status === "authenticated" ? sessionUserKey(session) : null;
   const previous = useRef<string | null>(null);
   useEffect(() => {
     if (previous.current && previous.current !== userKey) disposeAnalysisQueueForUserKey(previous.current);
     previous.current = userKey;
   }, [userKey]);
-  const store = userKey ? getOrCreateStore(userKey) : null;
+  const client = useQueryClient();
+  const store = userKey ? getOrCreateStore(userKey, client) : null;
   const items = useSyncExternalStore(store ? store.subscribe : subscribeNothing, store ? store.getSnapshot : getEmptyItems, getEmptyItems);
   const enqueue = useCallback<AnalysisQueueContextValue["enqueue"]>((...args) => store?.enqueue(...args), [store]);
   const remove = useCallback((id: string) => store?.remove(id), [store]);

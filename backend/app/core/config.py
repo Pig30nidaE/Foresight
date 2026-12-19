@@ -44,8 +44,6 @@ class Settings(BaseSettings):
     LICHESS_BASE_URL: str = "https://lichess.org/api"
     # Lichess 권장: 식별 가능한 User-Agent (https://lichess.org/api#section/Introduction/Rate-limiting)
     LICHESS_USER_AGENT: str = ""
-    # 429 Too Many Requests 시 재시도 횟수 (간격은 Retry-After 또는 지수 백오프)
-    LICHESS_MAX_RETRIES: int = 6
     CHESSDOTCOM_BASE_URL: str = "https://api.chess.com/pub"
 
     # Forum / PostgreSQL
@@ -64,6 +62,15 @@ class Settings(BaseSettings):
     LOCAL_UPLOADS_DIR: str = ""
     LOCAL_UPLOADS_PUBLIC_BASE_URL: str = ""
     OPENING_TIER_CACHE_DIR: str = ""
+
+    @property
+    def opening_tier_cache_dir(self) -> Path:
+        """Shared by the on-demand tiers, operator jobs and published Arena ranks."""
+        if self.OPENING_TIER_CACHE_DIR.strip():
+            return Path(self.OPENING_TIER_CACHE_DIR).expanduser()
+        if self.APP_DATA_DIR.strip():
+            return Path(self.APP_DATA_DIR).expanduser() / "opening_tier_cache"
+        return Path(__file__).resolve().parents[2] / "data" / "opening_tier_cache"
 
     # Forum protected account policy (security-sensitive; configure via env in production)
     FORUM_PROTECTED_ADMIN_EMAIL: str = "admin@foresight.app"

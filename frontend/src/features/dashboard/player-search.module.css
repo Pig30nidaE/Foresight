@@ -1,0 +1,34 @@
+.root { position: relative; width: 100%; max-width: 672px; margin-inline: auto; }
+.search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  background: var(--color-chess-surface);
+  border: 1px solid var(--color-chess-primary);
+  border-radius: 99px;
+  box-shadow: 0 1px 2px #0001;
+}
+.search:focus-within { box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-chess-accent) 22%, transparent); }
+.platform { position: relative; display: flex; align-items: center; }
+.platform::after { content: ''; height: 20px; width: 1px; background: var(--color-chess-border); }
+.platform select { appearance: none; font: 600 13px/20px var(--font-display); padding: 10px 39px 10px 16px; background: none; }
+.platform svg { pointer-events: none; position: absolute; right: 16px; color: var(--color-chess-muted); }
+.search input { width: 0; flex: 1; padding: 6px 10px; font-size: 16px; }
+.search input:focus-visible { outline: 0; }
+.search input::placeholder { color: var(--color-chess-muted); }
+.search button { width: 40px; height: 40px; display: grid; place-items: center; background: var(--color-chess-accent); border: 1px solid var(--color-chess-primary); color: var(--color-chess-bg); border-radius: 50%; }
+.search button:hover { background: var(--color-chess-primary); }
+.time { margin-top: 18px; display: flex; align-items: center; gap: 12px; font-size: 14px; justify-content: center; }
+.time select { border: 1px solid var(--color-chess-border); border-radius: 5px; padding: 6px 12px; background: var(--color-chess-surface); }
+.saved { position: absolute; z-index: 3; top: 66px; inset-inline: 16px; padding: 8px; border: 1px solid var(--color-chess-border); border-radius: 12px; max-height: min(200px, 32vh); overflow-y: auto; background: var(--color-chess-surface); box-shadow: 0 8px 24px #34211512; }
+.saved a { display: flex; gap: 10px; align-items: center; font-weight: 500; text-align: start; padding: 9px 12px; border-radius: 6px; }
+.saved a:hover { background: var(--color-chess-elevated); }
+.saved small { margin-inline-start: auto; color: var(--color-chess-muted); }
+@media (max-width: 520px) {
+  .platform select { font-size: 12px; padding: 10px 23px 10px 5px; }
+  .platform svg { right: 6px; width: 12px; }
+  .search { gap: 4px; padding: 6px; }
+  .search input { padding-inline: 5px; }
+  .search input::placeholder { font-size: 13px; }
+}

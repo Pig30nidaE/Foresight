@@ -1,0 +1,35 @@
+.filters { display: flex; min-height: 52px; align-items: center; justify-content: space-between; gap: 18px; border-bottom: 1px solid var(--color-chess-primary); margin-bottom: 16px; }
+.search { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 248px; max-width: 100%; border-bottom: 1px solid var(--color-chess-muted); }
+.search input { flex: 1; min-width: 0; padding-block: 10px; }
+.search input::placeholder { color: var(--color-chess-muted); }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+.card { display: grid; position: relative; grid-template-columns: 36.64% minmax(0, 1fr); align-items: center; padding: 19px; gap: 24px; border-radius: 12px; border: 1px solid var(--color-chess-border); background: var(--color-chess-surface); }
+.card:focus-within, .card:hover { border-color: var(--color-chess-accent); }
+.cover { display: grid; place-items: center; width: 100%; aspect-ratio: 1; background: var(--color-chess-elevated); color: var(--color-chess-muted); overflow: hidden; }
+.info { display: flex; flex-direction: column; align-self: stretch; justify-content: space-between; gap: 12px; min-width: 0; color: var(--color-chess-muted); font: 500 14px/1.5 var(--font-display); }
+.info :is(header,footer) { display: flex; min-height: 28px; align-items: center; justify-content: space-between; gap: 8px; }
+.info h3 { font-size: 21px; font-weight: 700; line-height: 1.5; color: var(--color-chess-primary); letter-spacing: -.015em; }
+.info h3 :is(a,button) { text-align: left; display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.info h3 :is(a,button)::after { content: ""; position: absolute; inset: 0; border-radius: 12px; }
+.info h3 + p { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 8px; }
+.info footer { position: relative; pointer-events: none; }
+.info footer :is(button,a) { pointer-events: auto; }
+.card[data-kind=draft] header b { color: var(--color-chess-accent); }
+.card[data-kind=public] header b { color: var(--color-chess-analysis); }
+.card[data-kind=bookmark] header b { color: var(--color-chess-note); }
+@media (max-width: 1050px) {
+  .grid { gap: 16px; }
+  .card { gap: 14px; padding: 14px; }
+  .info h3 { font-size: 18px; }
+}
+@media (max-width: 840px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 760px) {
+  .filters { flex-direction: column-reverse; gap: 6px; align-items: start; }
+  .search { width: 100%; border-color: var(--color-chess-border); }
+}
+@media (max-width: 480px) {
+  .info { font-size: 12px; gap: 5px; }
+  .info h3 { font-size: 16px; }
+  .info h3 + p { font-size: 13px; margin-top: 2px; }
+  .card { padding: 12px; gap: 12px; }
+}

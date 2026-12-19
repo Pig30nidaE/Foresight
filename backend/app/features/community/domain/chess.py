@@ -19,8 +19,8 @@ def validate_fen_optional(fen: str | None) -> None:
     chess.Board(fen)
 
 
-def thumbnail_fen_for_post(pgn_text: str | None, fen_initial: str | None) -> str | None:
-    """Final position from PGN if valid; else normalized FEN from fen_initial; else None."""
+def thumbnail_fen_for_post(pgn_text: str | None, fen_initial: str | None, ply: int | None = None) -> str | None:
+    """Use the author's selected position, defaulting to the end of the game."""
     if pgn_text and pgn_text.strip():
         try:
             stream = StringIO(pgn_text.strip())
@@ -28,7 +28,9 @@ def thumbnail_fen_for_post(pgn_text: str | None, fen_initial: str | None) -> str
             if game is None:
                 return None
             board = game.board()
-            for move in game.mainline_moves():
+            for index, move in enumerate(game.mainline_moves()):
+                if index == ply:
+                    break
                 board.push(move)
             return board.fen()
         except Exception:

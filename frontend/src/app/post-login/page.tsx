@@ -1,61 +1,51 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
-
-import api from "@/shared/lib/api";
-import { getBackendJwt } from "@/shared/lib/backendJwt";
+import { AuthPanel } from "@/shared/components/signup/AuthPanel";
+import { getSignupAccount } from "@/shared/components/signup/signupAccount";
+import styles from "@/shared/components/signup/auth.module.css";
 import { useTranslation } from "@/shared/lib/i18n";
+
+type Message = "postLogin.checking" | "postLogin.needConsent" | "postLogin.failed";
 
 export default function PostLoginPage() {
   const router = useRouter();
   const { status } = useSession();
   const { t } = useTranslation();
-  const [message, setMessage] = useState(t("postLogin.checking"));
+  const [message, setMessage] = useState<Message>("postLogin.checking");
 
   useEffect(() => {
-    const run = async () => {
-      if (status === "loading") return;
-      if (status === "unauthenticated") {
+    if (status === "unauthenticated") router.replace("/");
+    if (status !== "authenticated") return;
+    let active = true;
+    void getSignupAccount().then((account) => {
+      if (!active) return;
+      if (!account || account.signup_completed) {
         router.replace("/");
-        return;
-      }
-      try {
-        const token = await getBackendJwt();
-        if (!token) {
-          router.replace("/");
-          return;
-        }
-        const me = await api.get("/me", {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (me.data?.signup_completed) {
-          router.replace("/");
-          return;
-        }
-        setMessage(t("postLogin.needConsent"));
+      } else if (account.email_conflict) {
+        router.replace("/signup/consent?code=email_conflict");
+      } else {
+        setMessage("postLogin.needConsent");
         router.replace("/signup/consent");
-      } catch (error: unknown) {
-        const detail = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
-        const code = typeof detail === "object" && detail !== null ? (detail as { code?: string }).code : null;
-        const masked = typeof detail === "object" && detail !== null ? (detail as { masked_email?: string | null }).masked_email : null;
-        if (code === "EMAIL_CONFLICT") {
-          const qs = new URLSearchParams({ code: "email_conflict" });
-          if (masked) qs.set("email", masked);
-          router.replace(`/signup/consent?${qs.toString()}`);
-          return;
-        }
-        setMessage(t("postLogin.failed"));
       }
-    };
-    void run();
-  }, [router, status, t]);
+    }, () => {
+      if (active) setMessage("postLogin.failed");
+    });
+    return () => { active = false; };
+  }, [router, status]);
 
+  const failed = message === "postLogin.failed";
   return (
-    <section className="mx-auto w-full max-w-lg rounded-xl border border-chess-border bg-chess-surface/70 p-6">
-      <h1 className="text-xl font-bold text-chess-primary">{t("postLogin.title")}</h1>
-      <p className="mt-3 text-sm text-chess-muted">{message}</p>
-    </section>
+    <AuthPanel title={t("postLogin.title")}>
+      <p className={failed ? styles.error : styles.description} role={failed ? "alert" : "status"}>{t(message)}</p>
+      {failed && (
+        <div className={styles.actions}>
+          <Link className={styles.secondary} href="/">{t("auth.error.backHome")}</Link>
+        </div>
+      )}
+    </AuthPanel>
   );
 }

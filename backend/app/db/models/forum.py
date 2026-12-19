@@ -30,6 +30,11 @@ class User(Base):
     signup_completed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     terms_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     profile_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    country_code: Mapped[str | None] = mapped_column(String(2))
+    chesscom_username: Mapped[str | None] = mapped_column(String(25))
+    lichess_username: Mapped[str | None] = mapped_column(String(30))
+    collection_public: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    customization: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -69,8 +74,10 @@ class Post(Base):
     hidden_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     thumbnail_image_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
-    # None = 포럼 글; "notice" = 공지; "patch" = 패치노트; "free" = 자유글
+    # A null category denotes a Forum manuscript.
     board_category: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
+    paper: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    accepted_comment_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
 
     author: Mapped[User | None] = relationship(back_populates="posts")
     comments: Mapped[list["Comment"]] = relationship(
@@ -78,6 +85,23 @@ class Post(Base):
     )
     likes: Mapped[list["PostLike"]] = relationship(
         back_populates="post", cascade="all, delete-orphan"
+    )
+
+
+class SavedArticle(Base):
+    __tablename__ = "saved_articles"
+    __table_args__ = (
+        UniqueConstraint("user_id", "post_id", name="uq_saved_article_bookmark"),
+        Index("ix_saved_articles_user_time", "user_id", "updated_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    post_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("posts.id", ondelete="CASCADE"))
+    draft: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    share_token: Mapped[str | None] = mapped_column(String(48), unique=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
 
@@ -173,10 +197,8 @@ class SavedAnalyzedGame(Base):
     __tablename__ = "saved_analyzed_games"
     __table_args__ = (
         UniqueConstraint(
-            "user_id",
-            "game_id",
-            "depth",
-            name="uq_saved_analyzed_games_user_game_depth",
+            "user_id", "platform", "game_id", "depth",
+            name="uq_saved_analyzed_games_user_platform_game_depth",
         ),
         Index("ix_saved_analyzed_games_user_analyzed_at", "user_id", "analyzed_at"),
         Index("ix_saved_analyzed_games_expires_at", "expires_at"),
@@ -194,5 +216,33 @@ class SavedAnalyzedGame(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # Entries from the original bookmark API may have no provider or review.
+    platform: Mapped[str] = mapped_column(String(12), default="", server_default="")
+    played_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    summary: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    report: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), deferred=True)
+    pgn: Mapped[str | None] = mapped_column(Text, deferred=True)
 
     user: Mapped["User"] = relationship(back_populates="saved_analyzed_games")
+
+
+class BrilliantCard(Base):
+    __tablename__ = "brilliant_cards"
+    __table_args__ = (
+        UniqueConstraint("user_id", "platform", "game_id", "ply", name="uq_brilliant_cards_move"),
+        Index("ix_brilliant_cards_user_collected", "user_id", "collected_at", "ply"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"))
+    platform: Mapped[str] = mapped_column(String(12))
+    game_id: Mapped[str] = mapped_column(String(120))
+    ply: Mapped[int] = mapped_column(Integer)
+    move_number: Mapped[int] = mapped_column(Integer)
+    color: Mapped[str] = mapped_column(String(5))
+    san: Mapped[str] = mapped_column(String(16))
+    uci: Mapped[str] = mapped_column(String(5))
+    fen_before: Mapped[str] = mapped_column(Text)
+    fen_after: Mapped[str] = mapped_column(Text)
+    opening: Mapped[str | None] = mapped_column(Text)
+    collected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

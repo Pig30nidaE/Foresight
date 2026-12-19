@@ -1,0 +1,273 @@
+"""Provider provenance, final-pass awards and private My Page behavior."""
+from datetime import datetime, timedelta, timezone
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from uuid import uuid4
+
+import chess
+from fastapi import Depends, FastAPI, Request
+from httpx import ASGITransport, AsyncClient
+import pytest
+from pydantic import ValidationError
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.api.deps import get_current_user, get_token_payload
+from app.api.routes import game_analysis, profile
+from app.core.config import settings
+from app.core.limiter import limiter
+from app.db.base import Base
+from app.db.models.forum import (
+    AccountDeletionSurvey, BrilliantCard, Comment, Post, PostLike, SavedAnalyzedGame, User,
+)
+from app.db.session import get_async_session
+from app.features.profile.services import review_service
+from app.features.profile.services.review_metrics import analysis_report, review_metrics
+from app.features.profile.services.review_proof import sign_review_game, verify_review_game
+from app.models.forum_schemas import ProfileUpdateRequest
+from app.models.schemas import GameSummary, Platform
+
+PGN = '''[White "Alice"]
+[Black "Bob"]
+[TimeControl "180+2"]
+[Result "0-1"]
+
+1. f3 {[%clk 0:00:30]} e5 {[%clk 0:00:10]} 2. g4 {[%clk 0:00:09.8]} Qh4# 0-1
+'''
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.fixture
+def game(monkeypatch):
+    monkeypatch.setattr(settings, "BRIDGE_JWT_SECRET", "test-only-review-key")
+    return GameSummary(
+        game_id="provider-game", platform=Platform.chessdotcom, white="Alice", black="Bob",
+        result="win", time_class="blitz", pgn=PGN, rating_white=1570, rating_black=1510,
+        opening_name="Fool's Mate", played_at=(datetime.now(timezone.utc) - timedelta(days=1)).isoformat(),
+    )
+
+
+def _moves():
+    board = chess.Board()
+    for index, (san, tier) in enumerate(zip(["f3", "e5", "g4", "Qh4#"], ["best", "brilliant", "blunder", "great"])):
+        before = board.fen()
+        uci = board.push_san(san).uci()
+        yield {
+            "color": "black" if index % 2 else "white", "halfmove": index, "move_number": index // 2 + 1,
+            "fen_before": before, "fen_after": board.fen(), "san": san, "uci": uci, "tier": tier,
+            "top_moves": [{"pv": ["e2e4", "g8f6", "d2d4", "e5d4"]}] if index == 2 else [],
+            "played": {"pv": [uci, "d8h4"] if index == 2 else [uci]},
+        }
+
+
+def _engine(*, game_id, stockfish_depth, on_init, on_phase, on_move, on_preview, **_):
+    def player(name, color, accuracy, counts):
+        return SimpleNamespace(
+            username=name, color=color, accuracy=accuracy, total_moves=2, avg_cp_loss=0,
+            tier_counts=counts, tier_percentages={}, unclassified_moves=0,
+        )
+
+    result = SimpleNamespace(
+        game_id=game_id, depth=8, engine="Stockfish", nodes_budget=1, opening={},
+        white_analysis=player("Alice", "white", 51.1, {"best": 1, "blunder": 1}),
+        black_analysis=player("Bob", "black", 99.5, {"brilliant": 1, "great": 1}),
+    )
+    on_init({"total_moves": 4, "depth": stockfish_depth})
+    on_phase("preview", 8)
+    for move in _moves():
+        on_move({**move, "tier": "brilliant"})
+    on_preview(result)
+    result.depth = stockfish_depth
+    on_phase("refining", stockfish_depth)
+    for move in _moves():
+        on_move(move)
+    return result
+
+
+def test_provider_proof_binds_identity_platform_id_and_exact_game(game):
+    proof = sign_review_game(game, "Bob")
+    digest = hashlib.sha256(PGN.encode()).hexdigest()
+    check = verify_review_game(proof, game.platform, game.game_id, digest)
+    assert check.color_for("aLIce") == "white" and check.perspective == "black"
+    assert not verify_review_game(proof.replace("Alice", "Other"), game.platform, game.game_id, digest)
+    assert not verify_review_game(proof, Platform.lichess, game.game_id, digest)
+    assert not verify_review_game(proof, game.platform, "another-game", digest)
+    assert not verify_review_game(proof, game.platform, game.game_id, hashlib.sha256(b"replacement").hexdigest())
+
+
+@pytest.mark.parametrize("payload", [
+    {"country_code": "XX"}, {"chesscom_username": "a/b"}, {"lichess_username": "-bad"},
+    {"customization": {"badges": ["knight", "knight"]}}, {"customization": {"quill": "forged"}},
+])
+def test_invalid_profile_options_are_rejected(payload):
+    with pytest.raises(ValidationError):
+        ProfileUpdateRequest.model_validate(payload)
+
+
+def test_link_and_real_missed_check_drill(game):
+    proof = sign_review_game(game, "Bob")
+    source = verify_review_game(proof, game.platform, game.game_id, hashlib.sha256(PGN.encode()).hexdigest())
+    final = {"white": {"accuracy": 51.1, "tier_counts": {}}, "black": {"accuracy": 99.5, "tier_counts": {}}}
+    moves = list(_moves())
+    for username in (None, "Alice2"):
+        _, report, cards = review_metrics(source, username, PGN, final, moves)
+        assert report is None and not cards
+    summary, report, cards = review_metrics(source, "ALICE", PGN, final, moves)
+    assert not cards and summary["result"] == "loss" and summary["opponent"] == "Bob"
+    assert report["buckets"] == {"30+": [1, 0], "10-29": [0, 0], "<10": [1, 1]}
+    drill, = report["drills"]
+    assert drill["missed_check"] and drill["ply"] == 3 and drill["san"] == "g4"
+    assert drill["solution"] == ["e2e4", "g8f6", "d2d4"]
+    board = chess.Board(drill["fen"])
+    for uci in drill["solution"]:
+        board.push_uci(uci)
+    _, black_report, cards = review_metrics(source, "Bob", PGN, final, moves)
+    assert black_report["buckets"]["10-29"] == [1, 0] and black_report["buckets"]["<10"] == [0, 0]
+    assert [(card["ply"], card["san"]) for card in cards] == [(2, "e5")]
+
+    def row(platform, rating):
+        return SimpleNamespace(id=uuid4(), game_id=str(rating), played_at=source.played_at, platform=platform,
+                               summary={**summary, "rating": rating}, report=report)
+
+    single = analysis_report([row("chess.com", 1570), row("chess.com", 1552)], None)
+    assert (single.rating, single.rating_change, single.missed_checks) == (1570, 18, 2)
+    mixed = analysis_report([row("chess.com", 1570), row("lichess", 2040)], None)
+    assert mixed.platform is None and mixed.rating is None and mixed.rating_change is None
+
+
+@pytest.fixture(scope="module")
+def isolated_postgres():
+    if not all(shutil.which(name) for name in ("initdb", "pg_ctl")) or getattr(os, "geteuid", lambda: 0)() == 0:
+        pytest.skip("Temporary PostgreSQL requires local server tools and a non-root Unix user")
+    # Unix socket inside a private directory only. Never open the configured app database.
+    with TemporaryDirectory(dir="/tmp") as root:
+        cluster = str(Path(root) / "pg")
+        subprocess.run(["initdb", "-U", "postgres", "-D", cluster, "-A", "trust", "-N", "-E", "UTF8"],
+                       check=True, capture_output=True)
+        ctl = ["pg_ctl", "-D", cluster, "-w", "-t", "5"]
+        subprocess.run([*ctl, "-o", f"-F -h '' -k {root}", "-l", f"{root}/log", "start"], check=True)
+        try:
+            yield f"postgresql+asyncpg://postgres@/postgres?host={root}"
+        finally:
+            subprocess.run([*ctl, "-m", "immediate", "stop"], check=True)
+
+
+@pytest.fixture
+async def client(isolated_postgres, monkeypatch):
+    engine = create_async_engine(isolated_postgres)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(review_service, "AsyncSessionLocal", sessions)
+    monkeypatch.setattr(game_analysis, "analyze_game_streaming", _engine)
+    monkeypatch.setattr(game_analysis, "_analysis_stream_cache", game_analysis.OrderedDict())
+    tables = [model.__table__ for model in (User, BrilliantCard, SavedAnalyzedGame, Post, PostLike, Comment, AccountDeletionSurvey)]
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all, tables=tables)
+    async with sessions.begin() as db:
+        for name in ("first", "second"):
+            db.add(User(public_id=name, provider="google", provider_account_id=name, display_name=name, signup_completed=True))
+
+    async def session():
+        async with sessions() as db:
+            yield db
+
+    async def current_user(request: Request, db=Depends(get_async_session)):
+        return await db.scalar(select(User).where(User.public_id == request.headers["x-account"]))
+
+    app = FastAPI()
+    app.state.limiter = limiter
+    app.include_router(profile.router)
+    app.include_router(game_analysis.router)
+    app.dependency_overrides[get_async_session] = session
+    app.dependency_overrides[get_current_user] = current_user
+    app.dependency_overrides[get_token_payload] = lambda: {"iat": int(datetime.now(timezone.utc).timestamp())}
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            yield client, sessions
+    finally:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.drop_all, tables=tables)
+        await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_final_cache_is_per_requester_and_cards_survive_depth_changes(client, game):
+    http, sessions = client
+    http.headers["x-account"] = "first"
+    profile_update = await http.patch("/me/profile", json={"country_code": "kr", "chesscom_username": " ALICE ", "lichess_username": "Bob"})
+    assert profile_update.json()["chesscom_username"] == "ALICE" and profile_update.json()["country_code"] == "KR"
+    payload = {"game_id": game.game_id, "platform": game.platform.value, "pgn": PGN, "review_proof": sign_review_game(game, "Bob")}
+    forged = await http.post("/game/stream", json={**payload, "game_id": "other"})
+    assert forged.status_code == 422
+    first = await http.post("/game/stream", json={**payload, "player": "Bob", "tier": "brilliant"})
+    assert '"preview_complete"' in first.text and '"complete"' in first.text
+    assert (await http.get("/me/brilliant-cards")).json() == {"total": 0, "items": []}
+    report = (await http.get("/me/analysis-report")).json()
+    assert report["games"] == 1 and report["losses"] == 1 and report["missed_checks"] == 1
+    saved = report["drills"][0]["saved_game_id"]
+    detail = (await http.get(f"/me/analyzed-games/{saved}")).json()
+    assert detail["pgn"] == PGN and detail["accuracy"] == 51.1 and detail["opponent_accuracy"] == 99.5
+    assert detail["highlight_ply"] == 3 and detail["time_control"] == "3+2"
+    await http.patch("/me/profile", json={"chesscom_username": None})
+    assert (await http.get("/me/analysis-report")).json()["games"] == 0
+
+    http.headers["x-account"] = "second"
+    assert (await http.get(f"/me/analyzed-games/{saved}")).status_code == 404
+    assert (await http.delete(f"/me/analyzed-games/{saved}")).status_code == 404
+    await http.patch("/me/profile", json={"chesscom_username": "bob", "lichess_username": "Bob"})
+    cached = await http.post("/game/stream", json=payload)
+    assert '"preview_complete"' not in cached.text and '"complete"' in cached.text
+    assert (await http.get("/me")).json()["collection_count"] == 1
+    await http.post("/game/stream", json={**payload, "stockfish_depth": 18})
+    assert (await http.get("/me/analysis-report")).json()["games"] == 1
+    assert (await http.get("/me")).json()["collection_count"] == 1
+    game.platform = Platform.lichess
+    await http.post("/game/stream", json={**payload, "platform": "lichess", "review_proof": sign_review_game(game, "Alice")})
+    assert (await http.get("/me")).json()["collection_count"] == 2
+    assert (await http.get("/me/analysis-report")).json()["games"] == 2
+    assert (await http.get("/me/analysis-report?platform=lichess")).json()["games"] == 1
+    legacy = await http.post("/me/analyzed-games", json={"game_id": "made-up", "label": "bookmark", "depth": 12,
+                                                          "accuracy": 100, "tier": "brilliant", "pgn": PGN})
+    assert legacy.json()["accuracy"] is None and legacy.json()["has_pgn"] is False
+    assert (await http.patch("/me/profile", json={"customization": {"quill": "phoenix"}})).status_code == 403
+    assert (await http.get("/users/second/brilliant-cards")).status_code == 404
+    await http.patch("/me/profile", json={"profile_public": False, "collection_public": True, "customization": {"quill": "lapis"}})
+    assert (await http.get("/users/second/brilliant-cards")).status_code == 404
+    assert (await http.get("/users/second")).json()["collection_count"] is None
+    await http.patch("/me/profile", json={"profile_public": True})
+    public = (await http.get("/users/second")).json()
+    assert public["collection_count"] == 2 and public["customization"]["quill"] == "lapis"
+    assert not {"chesscom_username", "lichess_username", "email", "report"}.intersection(public)
+    public_cards = (await http.get("/users/second/brilliant-cards?page_size=1")).json()
+    card, = public_cards["items"]
+    assert public_cards["total"] == 2 and card["san"] == "e5" and card["color"] == "black"
+    assert not {"platform", "game_id", "user_id", "player", "opponent", "review_proof"}.intersection(card)
+    assert (await http.post("/me/withdraw", json={"reason_code": "privacy_concern"})).status_code == 204
+    async with sessions() as db:
+        assert await db.scalar(select(func.count()).select_from(BrilliantCard)) == 0
+        assert await db.scalar(select(func.count()).select_from(SavedAnalyzedGame)) == 1
+
+
+@pytest.mark.anyio
+async def test_study_filter_paging_and_author_position(client):
+    http, sessions = client
+    http.headers["x-account"] = "first"
+    async with sessions.begin() as db:
+        user_id = await db.scalar(select(User.id).where(User.public_id == "first"))
+        for category, hidden in [(None, False), (None, True), ("free", False)]:
+            db.add(Post(author_id=user_id, public_id=uuid4().hex[:20], title="Study", body="notes", pgn_text=PGN,
+                        board_category=category, is_hidden=hidden, paper={"opening": "Bishop attack", "ply": 1}))
+    result = (await http.get("/me/posts?forum_only=true&q=bishop")).json()
+    item, = result["items"]
+    board = chess.Board()
+    board.push_san("f3")
+    assert result["total"] == 1 and item["thumbnail_fen"] == board.fen()
+    assert (await http.get("/me/posts?forum_only=true&q=bishop&page=2")).json() == {"items": [], "total": 1}

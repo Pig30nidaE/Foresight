@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { resolveAvatarUrl } from "@/shared/lib/avatarUrl";
 
@@ -21,11 +21,8 @@ export default function AvatarThumb({
   variant = "plain",
 }: Props) {
   const resolvedSrc = resolveAvatarUrl(src);
-  const [imgSrc, setImgSrc] = useState(resolvedSrc);
-
-  useEffect(() => {
-    setImgSrc(resolvedSrc);
-  }, [resolvedSrc]);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const imgSrc = failedSrc === resolvedSrc ? resolveAvatarUrl(null) : resolvedSrc;
 
   const frame =
     variant === "hud"
@@ -40,13 +37,9 @@ export default function AvatarThumb({
       width={size}
       height={size}
       className={`shrink-0 object-cover rounded-[var(--pixel-radius)] ${frame} ${className}`}
-      style={{ width: size, height: size, imageRendering: "pixelated" }}
+      style={{ width: size, height: size }}
       referrerPolicy="no-referrer"
-      onError={() => {
-        // If uploaded avatar URL becomes invalid, fall back to default avatar.
-        const fallback = resolveAvatarUrl(null);
-        if (imgSrc !== fallback) setImgSrc(fallback);
-      }}
+      onError={() => setFailedSrc(resolvedSrc)}
     />
   );
 }

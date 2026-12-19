@@ -8,7 +8,7 @@ from sqlalchemy import func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.db.models.forum import Comment, Post, PostLike, User
+from app.db.models.forum import Comment, Post, PostLike, SavedArticle, User
 from app.models.forum_schemas import AuthorOut, CommentOut, PostDetail, PostListItem, PostListResponse
 from app.features.community.domain.chess import thumbnail_fen_for_post
 from app.shared.public_ids import try_parse_uuid
@@ -118,8 +118,15 @@ async def _list_posts_core(
     sort: str,
     page: int,
     q: str | None,
+    positions: bool,
+    kind: str | None = None,
+    topic: str | None = None,
+    counts: bool = False,
 ) -> PostListResponse:
-    c_count = select(func.count(Comment.id)).where(Comment.post_id == Post.id).scalar_subquery()
+    c_count = select(func.count(Comment.id)).where(
+        Comment.post_id == Post.id, Comment.deleted_at.is_(None), Comment.is_hidden.is_(False),
+        or_(Post.board_category.is_distinct_from("question"), Comment.parent_comment_id.is_(None)),
+    ).scalar_subquery()
     l_count = (
         select(func.count())
         .select_from(PostLike)
@@ -139,11 +146,12 @@ async def _list_posts_core(
     where_clauses = [Post.deleted_at.is_(None), Post.is_hidden.is_(False)]
     if forum_only:
         where_clauses.append(Post.board_category.is_(None))
+    elif board_kind is None:
+        where_clauses.append(Post.board_category.is_not(None))
     else:
-        if board_kind is None:
-            where_clauses.append(Post.board_category.in_(("notice", "free", "patch")))
-        else:
-            where_clauses.append(Post.board_category == board_kind)
+        where_clauses.append(Post.board_category == board_kind)
+    if positions:
+        where_clauses.append(or_(Post.fen_initial.is_not(None), Post.pgn_text.is_not(None)))
 
     q_norm = (q or "").strip()
     if q_norm:
@@ -153,8 +161,31 @@ async def _list_posts_core(
             or_(
                 Post.title.ilike(pattern, escape="\\"),
                 Post.body.ilike(pattern, escape="\\"),
+                User.display_name.ilike(pattern, escape="\\"),
+                Post.paper["opening"].as_string().ilike(pattern, escape="\\"),
+                Post.paper["abstract"].as_string().ilike(pattern, escape="\\"),
             )
         )
+
+    paper_kind = func.coalesce(Post.paper["kind"].as_string(), "research")
+    paper_topic = Post.paper["topic"].as_string()
+    facets = None
+    if counts:
+        # Counts describe all search matches, not just the visible page.
+        aggregate = select(paper_kind, paper_topic, func.count(Post.id)).select_from(Post)
+        if q_norm:
+            aggregate = aggregate.outerjoin(User, Post.author_id == User.id)
+        aggregate = aggregate.where(*where_clauses).group_by(paper_kind, paper_topic)
+        facets = {"all": 0}
+        for group, subject, count in await db.execute(aggregate):
+            facets["all"] += count
+            facets[group] = facets.get(group, 0) + count
+            if subject:
+                facets[subject] = facets.get(subject, 0) + count
+    if kind:
+        where_clauses.append(paper_kind == kind)
+    if topic:
+        where_clauses.append(paper_topic == topic)
 
     sort_key = (sort or "new").lower()
     if sort_key not in ("new", "old", "likes", "comments"):
@@ -215,19 +246,20 @@ async def _list_posts_core(
                 created_at=post.created_at,
                 updated_at=post.updated_at,
                 board_category=post.board_category,
+                paper=post.paper,
                 author=_author_out(post.author),
                 comment_count=int(cc),
                 like_count=int(lc),
                 liked_by_me=bool(lm),
                 has_pgn=bool(pgn_stripped),
                 has_fen=bool(post.fen_initial and post.fen_initial.strip()),
-                thumbnail_fen=thumbnail_fen_for_post(post.pgn_text, post.fen_initial),
+                thumbnail_fen=thumbnail_fen_for_post(post.pgn_text, post.fen_initial, (post.paper or {}).get("ply")),
                 thumbnail_image_url=post.thumbnail_image_url,
                 pgn_text=pgn_stripped,
             )
         )
 
-    return PostListResponse(items=items, next_cursor=next_cursor, next_page=next_page)
+    return PostListResponse(items=items, next_cursor=next_cursor, next_page=next_page, counts=facets)
 
 
 async def list_forum_posts(
@@ -239,11 +271,19 @@ async def list_forum_posts(
     sort: str,
     page: int,
     q: str | None,
+    kind: str | None = None,
+    topic: str | None = None,
+    positions: bool = False,
+    counts: bool = False,
 ) -> PostListResponse:
     return await _list_posts_core(
         db,
         me,
         forum_only=True,
+        kind=kind,
+        topic=topic,
+        counts=counts,
+        positions=positions,
         board_kind=None,
         limit=limit,
         cursor=cursor,
@@ -263,11 +303,13 @@ async def list_board_posts(
     sort: str,
     page: int,
     q: str | None,
+    positions: bool = False,
 ) -> PostListResponse:
     return await _list_posts_core(
         db,
         me,
         forum_only=False,
+        positions=positions,
         board_kind=kind,
         limit=limit,
         cursor=cursor,
@@ -283,7 +325,11 @@ async def get_post_detail(*, db: AsyncSession, me: User | None, post_id: str) ->
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found")
 
     pid = post.id
-    cc = await db.scalar(select(func.count(Comment.id)).where(Comment.post_id == pid))
+    bookmark_id = None
+    if me is not None and post.board_category is None:
+        bookmark_id = await db.scalar(
+            select(SavedArticle.id).where(SavedArticle.post_id == pid, SavedArticle.user_id == me.id)
+        )
     lc = await db.scalar(select(func.count()).select_from(PostLike).where(PostLike.post_id == pid))
     liked = False
     if me is not None:
@@ -314,6 +360,9 @@ async def get_post_detail(*, db: AsyncSession, me: User | None, post_id: str) ->
         public_id=post.public_id,
         title=post.title,
         body=post.body,
+        paper=post.paper,
+        bookmark_id=bookmark_id,
+        accepted_comment_id=next((c.id for c in comments_out if c.id == post.accepted_comment_id), None),
         pgn_text=post.pgn_text,
         fen_initial=post.fen_initial,
         board_annotations=post.board_annotations,
@@ -322,7 +371,8 @@ async def get_post_detail(*, db: AsyncSession, me: User | None, post_id: str) ->
         created_at=post.created_at,
         updated_at=post.updated_at,
         author=_author_out(post.author),
-        comment_count=int(cc or 0),
+        comment_count=(sum(c.parent_comment_id is None for c in comments_out)
+                       if post.board_category == "question" else len(comments_out)),
         like_count=int(lc or 0),
         liked_by_me=liked,
         comments=comments_out,

@@ -11,27 +11,6 @@ export const EMPTY_BOARD_FEN: string = (() => {
   return c.fen();
 })();
 
-/**
- * 서버(python-chess) FEN이 chess.js 엄격 검증에 걸리는 경우가 있어,
- * 썸네일 등 표시용으로만 완화 로드 후 정규 FEN을 반환합니다.
- */
-export function normalizeFenForDisplay(raw: string | null | undefined): string | null {
-  const fen = raw?.trim();
-  if (!fen) return null;
-  try {
-    new Chess(fen);
-    return fen;
-  } catch {
-    try {
-      const c = new Chess();
-      c.load(fen, { skipValidation: true });
-      return c.fen();
-    } catch {
-      return null;
-    }
-  }
-}
-
 export function getFinalFenFromPgn(pgn: string | null | undefined): string | null {
   if (!pgn?.trim()) return null;
   try {
@@ -246,14 +225,7 @@ export function buildPgnFromStartAndUcis(startFen: string, ucis: string[]): stri
   return board.pgn();
 }
 
-/** PGN 헤더에서 `[FEN "..."]` 값만 추출 (이스케이프된 따옴표·역슬래시 단순 복원). */
-export function extractFenFromPgnHeaders(pgn: string): string | null {
-  const m = pgn.match(/\[FEN\s+"((?:[^"\\]|\\.)*)"\]/i);
-  if (!m?.[1]) return null;
-  return m[1].replace(/\\"/g, '"').replace(/\\\\/g, "\\");
-}
-
-export type PgnReplayPosition = { fen: string; san: string };
+export type PgnReplayPosition = { fen: string; san: string; from?: string; to?: string };
 
 /** PGN에서 수가 하나 이상이면 단계별 FEN·SAN 배열, 아니면 null. */
 export function positionsFromPgnText(pgn: string): PgnReplayPosition[] | null {
@@ -264,16 +236,8 @@ export function positionsFromPgnText(pgn: string): PgnReplayPosition[] | null {
     loaded.loadPgn(trimmed, { strict: false });
     const hist = loaded.history({ verbose: true });
     if (hist.length === 0) return null;
-    const fenHeader = extractFenFromPgnHeaders(trimmed);
-    const startFen = fenHeader ?? DEFAULT_START_FEN;
-    const base = loadChessRelaxed(startFen);
-    if (!base) return null;
-    const out: PgnReplayPosition[] = [{ fen: base.fen(), san: "" }];
-    for (const m of hist) {
-      const mv = base.move(m);
-      if (!mv) return null;
-      out.push({ fen: base.fen(), san: mv.san });
-    }
+    const out: PgnReplayPosition[] = [{ fen: hist[0].before, san: "" }];
+    for (const { after, san, from, to } of hist) out.push({ fen: after, san, from, to });
     return out;
   } catch {
     return null;

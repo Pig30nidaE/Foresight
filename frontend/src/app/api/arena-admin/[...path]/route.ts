@@ -12,6 +12,7 @@ function endpointFor(method: string, path: string[]): string | null {
   if (path.length === 1) {
     if (path[0] === "models" && (method === "POST" || method === "GET")) return "models";
     if (path[0] === "providers" && method === "GET") return "providers";
+    if (path[0] === "openings" && ["GET", "PUT", "POST"].includes(method)) return "openings";
     if (path[0] === "matches" && method === "GET") return "matches";
     if (path[0] === "schedules" && (method === "GET" || method === "POST")) return "schedules";
     if (path[0] === "rules" && (method === "PUT" || method === "GET")) return "rules";

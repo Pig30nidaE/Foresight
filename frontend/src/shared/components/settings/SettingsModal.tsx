@@ -1,125 +1,65 @@
-import { useSettings, type Language, type Theme } from "./SettingsContext";
-import { useTranslation } from "../../lib/i18n";
-import { useState, useEffect, useRef } from "react";
+"use client";
 
-const DEPTH_OPTIONS = [12, 18, 24];
+import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "../../lib/i18n";
+import { useSettings, type Language, type Theme } from "./SettingsContext";
 
 export default function SettingsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
-  if (!open) return null;
-  return <SettingsDialogContent onClose={onClose} />;
+  return open ? <SettingsDialog onClose={onClose} /> : null;
 }
 
-function SettingsDialogContent({ onClose }: { onClose: () => void }) {
+const inputClass = "w-full rounded border border-chess-border bg-chess-bg px-3 py-2 font-normal text-chess-primary";
+
+function SettingsDialog({ onClose }: { onClose: () => void }) {
   const { language, setLanguage, theme, setTheme, stockfishDepth, setStockfishDepth } = useSettings();
   const { t } = useTranslation();
-  const [draftLang, setDraftLang] = useState(language);
-  const [draftTheme, setDraftTheme] = useState(theme);
-  const [draftDepth, setDraftDepth] = useState(stockfishDepth);
-  const [savedFlash, setSavedFlash] = useState(false);
-  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [saved, setSaved] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
   useEffect(() => {
+    const node = dialog.current!;
+    node.showModal();
     return () => {
-      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+      window.clearTimeout(timer.current);
+      node.close();
     };
   }, []);
 
-  const onApply = () => {
-    setLanguage(draftLang);
-    setTheme(draftTheme);
-    setStockfishDepth(draftDepth);
-    setSavedFlash(true);
-    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-    closeTimerRef.current = setTimeout(() => {
-      closeTimerRef.current = null;
-      setSavedFlash(false);
-      onClose();
-    }, 1600);
-  };
-
-  const closeAndClearTimer = () => {
-    if (closeTimerRef.current) {
-      clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-    setSavedFlash(false);
-    onClose();
-  };
-
-  return (
-    <div
-      className="fixed inset-0 z-[80] flex items-start justify-end bg-black/25 dark:bg-black/55 backdrop-blur-[2px]"
-      onClick={closeAndClearTimer}
-      role="dialog"
-      aria-modal="true"
-    >
-      <div
-        className="bg-chess-surface dark:bg-chess-elevated border border-chess-border dark:border-chess-border rounded-xl shadow-xl dark:shadow-[0_24px_48px_rgba(0,0,0,0.5)] mt-20 mr-4 sm:mr-8 w-[min(100vw-1.5rem,20rem)] p-6 flex flex-col gap-6 ring-1 ring-black/5 dark:ring-white/5"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h2 className="font-bold text-lg mb-2 text-chess-primary">{t("settings.title")}</h2>
-        {/* 언어 선택 */}
-        <div>
-          <label className="block font-medium mb-1 text-chess-primary">{t("settings.language")}</label>
-          <select
-            className="w-full border border-chess-border rounded-lg px-2 py-2 bg-chess-bg dark:bg-chess-bg text-chess-primary text-sm focus:outline-none focus:ring-2 focus:ring-chess-accent/30"
-            value={draftLang}
-            onChange={(e) => setDraftLang(e.target.value as Language)}
-          >
-            <option value="ko">한국어</option>
-            <option value="en">English</option>
-          </select>
-        </div>
-        {/* 테마 선택 */}
-        <div>
-          <label className="block font-medium mb-1 text-chess-primary">{t("settings.theme")}</label>
-          <select
-            className="w-full border border-chess-border rounded-lg px-2 py-2 bg-chess-bg dark:bg-chess-bg text-chess-primary text-sm focus:outline-none focus:ring-2 focus:ring-chess-accent/30"
-            value={draftTheme}
-            onChange={(e) => setDraftTheme(e.target.value as Theme)}
-          >
-            <option value="light">{t("settings.theme.light")}</option>
-            <option value="dark">{t("settings.theme.dark")}</option>
-          </select>
-        </div>
-        {/* Stockfish Depth 선택 */}
-        <div>
-          <label className="block font-medium mb-1 text-chess-primary">{t("settings.depth")}</label>
-          <select
-            className="w-full border border-chess-border rounded-lg px-2 py-2 bg-chess-bg dark:bg-chess-bg text-chess-primary text-sm focus:outline-none focus:ring-2 focus:ring-chess-accent/30"
-            value={draftDepth}
-            onChange={(e) => setDraftDepth(Number(e.target.value))}
-          >
-            {DEPTH_OPTIONS.map((d) => (
-              <option key={d} value={d}>
-                {d}
-              </option>
-            ))}
-          </select>
-          <div className="text-xs text-chess-muted mt-1">{t("settings.depthHint")}</div>
-        </div>
-        {savedFlash && (
-          <p className="text-sm font-medium text-chess-win" role="status">
-            {t("settings.saved")}
-          </p>
-        )}
-        <div className="flex justify-end gap-2 mt-2">
-          <button
-            type="button"
-            className="px-3 py-2 rounded-lg bg-chess-border/50 dark:bg-chess-bg text-chess-primary hover:bg-chess-border dark:hover:bg-chess-surface border border-chess-border/60"
-            onClick={closeAndClearTimer}
-          >
-            {t("settings.cancel")}
-          </button>
-          <button
-            type="button"
-            className="px-3 py-2 rounded-lg bg-chess-accent text-white hover:bg-chess-accent/90 dark:shadow-[0_0_20px_-4px_rgba(196,165,116,0.45)]"
-            onClick={onApply}
-          >
-            {t("settings.apply")}
-          </button>
-        </div>
+  return <dialog ref={dialog} aria-labelledby="settings-title" onCancel={onClose}
+    onClick={event => { if (event.target === event.currentTarget) onClose(); }}
+    className="mx-auto my-auto w-[min(22rem,100%-2rem)] rounded-lg border border-chess-border bg-chess-surface text-chess-primary shadow-lg backdrop:bg-black/35">
+    <form className="grid gap-5 p-6 text-sm" onSubmit={event => {
+      event.preventDefault();
+      const fields = new FormData(event.currentTarget);
+      setLanguage(fields.get("language") as Language);
+      setTheme(fields.get("theme") as Theme);
+      setStockfishDepth(Number(fields.get("depth")));
+      setSaved(true);
+      window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(onClose, 1600);
+    }}>
+      <h2 id="settings-title" className="text-lg font-bold">{t("settings.title")}</h2>
+      <label className="grid gap-2 font-medium">{t("settings.language")}
+        <select name="language" className={inputClass} defaultValue={language}>
+          <option value="ko">한국어</option><option value="en">English</option>
+        </select>
+      </label>
+      <label className="grid gap-2 font-medium">{t("settings.theme")}
+        <select name="theme" className={inputClass} defaultValue={theme}>
+          <option value="light">{t("settings.theme.light")}</option><option value="dark">{t("settings.theme.dark")}</option>
+        </select>
+      </label>
+      <label className="grid gap-2 font-medium">{t("settings.depth")}
+        <select name="depth" className={inputClass} defaultValue={stockfishDepth}>
+          {[12, 18, 24].map(depth => <option key={depth}>{depth}</option>)}
+        </select>
+        <span className="text-xs font-normal text-chess-muted">{t("settings.depthHint")}</span>
+      </label>
+      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-chess-border pt-4">
+        {saved && <span role="status" className="mr-auto text-chess-win">{t("settings.saved")}</span>}
+        <button type="button" onClick={onClose} className="rounded px-4 py-2">{t("settings.cancel")}</button>
+        <button type="submit" className="rounded bg-chess-accent px-4 py-2 font-semibold text-chess-bg">{t("settings.apply")}</button>
       </div>
-    </div>
-  );
+    </form>
+  </dialog>;
 }

@@ -1,0 +1,82 @@
+.home { padding-top: 24px; word-break: keep-all; overflow-wrap: anywhere; }
+.hero { position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: center; gap: 4px; min-height: 184px; padding: 24px; background: #254235; color: #fdf9f1; border-radius: 16px; }
+.heroBoard { position: absolute; width: 628px; left: 59.7%; top: -200px; transform: rotate(-13deg); }
+.hero h1 { position: relative; display: flex; align-items: center; gap: 12px; height: 42px; font: 700 23px/32px var(--font-display); letter-spacing: -.5px; }
+.hero h1 span { display: grid; place-items: center; width: 40px; aspect-ratio: 1; border-radius: 50%; background: #fdf9f1; }
+.hero p { position: relative; font: 700 clamp(32px,4.6vw,55px)/1.38 var(--font-script); letter-spacing: -.02em; }
+.section { display: flex; align-items: center; justify-content: space-between; min-height: 396px; gap: clamp(24px,4vw,48px); padding: 14px 24px; border-bottom: 1px solid var(--color-chess-border); }
+.section:last-child { border-bottom: 0; }
+.section:nth-of-type(even) { flex-direction: row-reverse; }
+.intro { flex: 1; display: flex; flex-direction: column; font-size: 16px; letter-spacing: -.25px; }
+.intro h2 { display: flex; align-items: center; gap: 18px; min-height: 62px; margin-bottom: 12px; font-size: 36px; font-weight: 700; line-height: 54px; letter-spacing: -1.4px; }
+.intro h2 span { display: grid; place-items: center; width: 42px; height: 42px; background: var(--color-chess-elevated); border-radius: 12px; }
+.intro strong { font-size: 19px; line-height: 30px; letter-spacing: -.45px; }
+.intro p { margin-top: 4px; color: var(--color-chess-muted); line-height: 26px; }
+.intro small { margin-top: 12px; font-size: 14px; font-weight: 500; line-height: 24px; letter-spacing: -.18px; }
+.intro small, .intro:hover h2, .openings a:hover { color: var(--color-chess-accent); }
+.preview, .openings { width: min(56%, 600px); min-width: 0; }
+.preview { display: block; container-type: inline-size; text-align: left; }
+.stage { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: 6.17%; min-height: 53.82cqw; }
+.notes { display: flex; flex-direction: column; justify-content: center; gap: 1.45cqw; min-width: 0; font-size: 2.47cqw; line-height: 1.55; letter-spacing: -.02em; }
+.notes strong { display: block; font-size: 3.55cqw; line-height: 1.35; }
+.notes strong + span { color: var(--color-chess-muted); }
+.rule, .score, .move, .variations span, .chapters span, .player { display: flex; align-items: center; }
+.rule { justify-content: space-between; min-height: 7.1cqw; border-bottom: 1px solid var(--color-chess-border); color: var(--color-chess-analysis); font-family: var(--font-display); }
+.rule b, .player, .chapters span[data-active] { color: var(--color-chess-accent); }
+.move, .variations, .score { font-family: var(--font-display); }
+.move { gap: 5cqw; color: var(--color-chess-muted); }
+.move b { width: 14cqw; font-size: 2.78cqw; color: var(--color-chess-primary); }
+.move b:last-child, .variations span:first-child b { color: var(--color-chess-analysis); }
+.variations { border-radius: 2cqw; background: var(--color-chess-elevated); font-weight: 500; padding: 2.8cqw 2.2cqw; }
+.variations span { min-height: 6.16cqw; }
+.variations b { width: 11cqw; color: var(--color-chess-muted); }
+.score { gap: 2cqw; min-height: 8cqw; }
+.score b:first-child { margin-right: auto; }
+.score b:last-child { min-width: 12cqw; text-align: center; padding: .8cqw 2cqw; color: #fdf9f1; background: #6d2417; border-radius: 1cqw; }
+.chapters { margin-top: .6cqw; }
+.chapters span { gap: 2cqw; min-height: 7.4cqw; border-bottom: 1px solid var(--color-chess-border); font-size: 2.2cqw; }
+.chapters b { margin-right: auto; font-size: 2.47cqw; font-weight: 500; }
+.chapters [data-active] b { font-weight: 700; }
+.player { height: max(44px, 7.4cqw); gap: 3cqw; font: 500 13px/22px var(--font-display); padding-left: 1.2cqw; }
+.player > span:first-of-type { flex: 1; height: 2px; background: var(--color-chess-border); }
+.player > span span { display: block; height: 100%; background: var(--color-chess-accent); }
+.player > span:last-child { width: 6.7cqw; min-width: 30px; text-align: right; color: var(--color-chess-muted); }
+.openings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; font-family: var(--font-display); }
+.openings article { background: var(--color-chess-surface); padding: 14px 15px; border: 1px solid var(--color-chess-border); border-radius: 16px; }
+.openingTitle { display: flex; gap: 12px; align-items: center; min-height: 84px; border-bottom: 1px solid var(--color-chess-border); font-size: 18px; line-height: 26px; }
+.openingTitle > span:first-child { width: 64px; flex: none; }
+.openingTitle small { display: block; margin-top: 5px; font-size: 14px; line-height: 20px; color: var(--color-chess-muted); }
+.openingLine { display: flex; gap: 6px; align-items: center; justify-content: space-between; min-height: 42px; font-size: 15px; font-weight: 500; line-height: 22px; text-align: right; }
+.openingLine b { color: var(--color-chess-analysis); white-space: nowrap; }
+@media (max-width: 1040px) {
+  .section { padding-inline: 8px; min-height: 350px; }
+  .openings { gap: 8px; }
+  .openingTitle { font-size: 16px; line-height: 20px; }
+  .openingTitle > span:first-child { width: 44px; }
+  .openingTitle small, .openingLine { font-size: 13px; }
+  .openings article { padding: 10px; }
+}
+@media (max-width: 800px) {
+  .section, .section:nth-of-type(even) { flex-direction: column; align-items: stretch; padding: 28px 0; min-height: auto; }
+  .preview, .openings { width: min(100%, 600px); margin: auto; }
+  .intro h2 { font-size: 30px; min-height: unset; line-height: 40px; margin-bottom: 8px; }
+  .heroBoard { left: 69%; }
+}
+@media (max-width: 540px) {
+  .home { padding-top: 16px; }
+  .hero { min-height: 150px; padding: 16px; }
+  .hero h1 { font-size: 17px; gap: 8px; }
+  .hero h1 span { width: 32px; }
+  .hero p { max-width: 58%; font-size: clamp(25px,6vw,31px); line-height: 1.18; }
+  .heroBoard { left: 67%; top: -45px; width: 264px; }
+  .intro strong { font-size: 17px; }
+  .intro p { font-size: 15px; }
+  .openings { grid-template-columns: 1fr; gap: 16px; }
+  .openingTitle > span:first-child { width: 56px; }
+  .openingTitle { font-size: 18px; }
+  .openingLine { font-size: 15px; }
+  .openings article { padding-inline: 14px; }
+  .notes { font-size: max(10px,2.47cqw); line-height: 1.35; }
+  .notes strong { font-size: max(13px,3.55cqw); }
+  .rule { min-height: 7.5cqw; }
+}
