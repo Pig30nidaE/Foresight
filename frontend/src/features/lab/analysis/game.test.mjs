@@ -48,6 +48,28 @@ test("an engine line can follow an existing fork, extend it, or fail without cha
   assert.throws(() => play(game, Array(600).fill("Nf3")), /Too many moves/);
 });
 
+test("editing the main line updates an existing PlyCount and the result of a promoted variation", () => {
+  const original = fromPgn('[PlyCount "5"]\n\n1. f3 e5 2. g4 d5 (2... Qh4# {mate}) 3. h3 *', 4);
+  const promoted = removeMove(original);
+  const reopened = fromPgn(exportPgn(promoted).pgn);
+  assert.equal(reopened.headers.PlyCount, "4");
+  assert.equal(reopened.headers.Result, "0-1");
+  assert.equal(reopened.line[4].comment, "mate");
+  assert.equal(original.headers.PlyCount, "5");
+  const shortened = removeMove(reopened);
+  assert.equal(shortened.headers.PlyCount, "3");
+  assert.equal(shortened.headers.Result, "*");
+  assert.equal(play(shortened, ["d5", "h3"]).headers.PlyCount, "5");
+  assert.equal(play(fromFen(), ["e4"]).headers.PlyCount, undefined);
+});
+
+test("a repetition split across separate board edits agrees with the exported result", () => {
+  const game = fromPgn("1. Nf3 Nf6 2. Ng1 Ng8 3. Nf3 Nf6 4. Ng1 *");
+  const repeated = play(game, ["Ng8"]);
+  assert.equal(threefold(repeated), true);
+  assert.equal(fromPgn(exportPgn(repeated).pgn).headers.Result, "1/2-1/2");
+});
+
 test("a continuation after a black underpromotion retains the custom position and sidelines", () => {
   const fen = "4k3/8/8/8/8/8/p7/4K3 b - - 0 34";
   const pgn = `[SetUp "1"]\n[FEN "${fen}"]\n\n34... a1=N (34... a1=Q+) *`;

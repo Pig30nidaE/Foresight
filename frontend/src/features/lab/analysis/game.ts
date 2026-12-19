@@ -218,6 +218,15 @@ export function updateNote(game: Analysis, note: string) {
   return current.comment === comment ? game : { ...game, line: replaceAt(game.line, game.ply, { ...current, comment }) };
 }
 
+function editedHeaders(headers: Analysis["headers"], line: Position[], board: Chess) {
+  const ply = line.length - 1;
+  const result = board.isCheckmate() ? (board.turn() === "b" ? "1-0" : "0-1")
+    : board.isDraw() || threefold({ line, ply, headers }) ? "1/2-1/2" : "*";
+  const updated: Analysis["headers"] = { ...headers, Result: result };
+  if (headers.PlyCount !== undefined) updated.PlyCount = String(ply);
+  return updated;
+}
+
 export function removeMove(game: Analysis): Analysis {
   const { line, ply } = game;
   if (!ply) return game;
@@ -225,7 +234,10 @@ export function removeMove(game: Analysis): Analysis {
   const next = parent.next.filter(node => node !== line[ply]);
   const prefix = replaceAt(line, ply - 1, { ...parent, next }, ply);
   const main = prefix.every((_, i) => line[i].next[0] === line[i + 1]);
-  return { ...game, headers: main ? { ...game.headers, Result: "*" } : game.headers, line: extend(prefix), ply: ply - 1 };
+  // Removing the main move can promote a complete variation, even a mate.
+  const remaining = extend(prefix);
+  const headers = main ? editedHeaders(game.headers, remaining, new Chess(remaining.at(-1)!.fen)) : game.headers;
+  return { ...game, headers, line: remaining, ply: ply - 1 };
 }
 
 export function play(game: Analysis, moves: string[]): Analysis {
@@ -257,10 +269,7 @@ export function play(game: Analysis, moves: string[]): Analysis {
     line[index].next.push(next);
     line.push(next);
   }
-  if (extendsMain) {
-    const result = board.isCheckmate() ? (board.turn() === "b" ? "1-0" : "0-1") : board.isDraw() ? "1/2-1/2" : "*";
-    headers = { ...headers, Result: result };
-  }
+  if (extendsMain) headers = editedHeaders(headers, line, board);
   return { ...game, headers, line, ply: ply + 1 };
 }
 
@@ -269,9 +278,7 @@ export function play(game: Analysis, moves: string[]): Analysis {
 export function appendMainLine(pgn: string, expectedFen: string, continuation: string[]) {
   const original = fromPgn(pgn);
   if (original.line[original.ply].fen !== expectedFen) throw Error("PGN position mismatch");
-  const extended = play(original, continuation);
-  if (extended.headers.PlyCount !== undefined) extended.headers.PlyCount = String(extended.line.length - 1);
-  return exportPgn(extended);
+  return exportPgn(play(original, continuation));
 }
 
 export function moveLabel({ color, number, san }: PlayedMove) {
