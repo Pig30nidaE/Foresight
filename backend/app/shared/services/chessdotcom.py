@@ -34,12 +34,11 @@ _CATEGORY_ENDS = {
 }
 
 
-def _unix_to_iso(ts: object) -> str:
-    """Chess.com end_time (Unix 초 정수) → ISO 8601 문자열."""
+def _unix_to_iso(ts: int) -> str:
     try:
-        return datetime.fromtimestamp(int(ts), tz=timezone.utc).isoformat()
-    except (TypeError, ValueError, OSError):
-        return ""
+        return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+    except (OverflowError, ValueError, OSError) as exc:
+        raise httpx.DecodingError("Invalid Chess.com game timestamp") from exc
 
 
 def _parse_cp_evals(pgn: str) -> Optional[List[Optional[float]]]:
@@ -112,7 +111,7 @@ def _monthly_games(response: httpx.Response) -> list[dict]:
     rows = provider_object(response.content).get("games")
     if not isinstance(rows, list) or not all(
         isinstance(row, dict) and isinstance(row.get("white"), dict) and isinstance(row.get("black"), dict)
-        and (row.get("uuid") or row.get("url")) and isinstance(row.get("end_time"), int)
+        and (row.get("uuid") or row.get("url")) and type(row.get("end_time")) is int
         for row in rows
     ):
         raise httpx.DecodingError("Invalid Chess.com monthly archive")
@@ -174,8 +173,8 @@ class ChessDotComService:
             preferred_time_class=preferred,
         )
 
-    async def _get_archives(self, username: str) -> List[str]:
-        """아카이브 URL 목록 조회 (최신순)"""
+    async def _get_archives(self, username: str) -> dict[tuple[int, int], str]:
+        """Index one validated archive per UTC month, independent of provider order."""
         async with self._client(timeout=15) as client:
             resp = await self._requests.get(
                 client, f"{self.BASE_URL}/player/{quote(username.lower(), safe='')}/games/archives",
@@ -184,8 +183,15 @@ class ChessDotComService:
         archives = provider_object(resp.content).get("archives")
         if not isinstance(archives, list):
             raise httpx.DecodingError("Missing Chess.com archives")
-        archives.reverse()
-        return archives
+        months = {}
+        for url in archives:
+            if not isinstance(url, str) or not url.startswith(f"{self.BASE_URL}/player/"):
+                raise httpx.DecodingError("Unexpected Chess.com archive origin")
+            match = re.search(r"/games/([0-9]{4})/(0[1-9]|1[0-2])\Z", url)
+            if not match or match[1] == "0000":
+                raise httpx.DecodingError("Invalid Chess.com archive month")
+            months[int(match[1]), int(match[2])] = url
+        return months
 
     async def get_player_games(
         self, username: str, year: int, month: int
@@ -209,21 +215,15 @@ class ChessDotComService:
         """Collect newest standard games first, stopping as soon as the requested limit is met."""
         if time_class == "classical":  # Chess.com has no separate classical pool.
             return []
+        if since_ts is not None and until_ts is not None and since_ts > until_ts:
+            return []  # A millisecond window may contain no whole second.
         effective_cap = min(max(max_games, 1), 5000)
         cache_key = (username.lower(), time_class, since_ts, until_ts)
 
         async def load() -> tuple[list[GameSummary], bool]:
             archives = await self._get_archives(username)
-            # until_ts가 있으면 해당 월보다 최신 아카이브는 스킵
-            # since_ts가 있으면 해당 월보다 오래된 아카이브는 제외 (break)
             relevant: List[str] = []
-            for archive_url in archives:
-                if not isinstance(archive_url, str) or not archive_url.startswith(f"{self.BASE_URL}/player/"):
-                    raise httpx.DecodingError("Unexpected Chess.com archive origin")
-                m = re.search(r'/games/([0-9]{4})/(0[1-9]|1[0-2])$', archive_url)
-                if not m or m.group(1) == "0000":
-                    raise httpx.DecodingError("Invalid Chess.com archive month")
-                yr, mo = int(m.group(1)), int(m.group(2))
+            for yr, mo in sorted(archives, reverse=True):
                 if until_ts is not None:
                     month_start = int(datetime(yr, mo, 1, tzinfo=timezone.utc).timestamp())
                     if month_start > until_ts:
@@ -233,11 +233,11 @@ class ChessDotComService:
                     month_end = int(datetime(yr, mo, last_day, 23, 59, 59, tzinfo=timezone.utc).timestamp())
                     if month_end < since_ts:
                         break
-                relevant.append(archive_url)
-
-            # 날짜 필터 없으면 최대 36개월(3년)로 제한 — 전체 기간 요청 시 무한 루프 방지
-            if since_ts is None:
-                relevant = relevant[:36]
+                relevant.append(archives[yr, mo])
+                if since_ts is None and len(relevant) == 36:
+                    break
+            if not relevant:
+                return [], True
 
             # ── 2. 최신 아카이브부터 순차 수집 (cap 도달 시 즉시 중단) ─────────
             # 기존 구현은 relevant 전체를 모두 가져온 뒤 필터/정렬을 적용해

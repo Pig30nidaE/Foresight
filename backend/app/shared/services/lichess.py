@@ -27,7 +27,7 @@ class LichessRateLimitedError(ProviderRateLimitedError):
     """All Lichess API traffic must pause after a 429."""
 
 
-def _build_pgn(raw: dict, w_disp: str, b_disp: str) -> Optional[str]:
+def _build_pgn(raw: dict, w_disp: str, b_disp: str, played_at: str) -> Optional[str]:
     """Reconstruct exports lacking pgnInJson from SAN and centisecond clocks."""
     moves_str = (raw.get("moves") or "").strip()
     if not moves_str:
@@ -41,14 +41,7 @@ def _build_pgn(raw: dict, w_disp: str, b_disp: str) -> Optional[str]:
     else:
         result_str = "1/2-1/2"
 
-    date_str = "????.??.??"
-    ts = raw.get("createdAt")
-    if ts:
-        try:
-            dt = datetime.fromtimestamp(int(ts) / 1000, tz=timezone.utc)
-            date_str = dt.strftime("%Y.%m.%d")
-        except Exception:
-            pass
+    date_str = played_at[:10].replace("-", ".") if played_at else "????.??.??"
 
     tc_obj = raw.get("clock") or {}
     initial = tc_obj.get("initial")
@@ -69,7 +62,9 @@ def _build_pgn(raw: dict, w_disp: str, b_disp: str) -> Optional[str]:
         f'[TimeControl "{tc_str}"]',
     ]
     for side in ("white", "black"):
-        player = raw["players"][side]
+        player = raw["players"].get(side)
+        if not isinstance(player, dict):
+            continue
         if player.get("rating") is not None:
             lines.append(f'[{side.title()}Elo "{player["rating"]}"]')
         if player.get("ratingDiff") is not None:
@@ -123,10 +118,14 @@ def _parse_cp_evals(pgn: str) -> Optional[List[Optional[float]]]:
 
 def _lichess_ts_to_iso(ts: object) -> str:
     """Lichess createdAt (Unix 밀리초 정수) → ISO 8601 문자열."""
-    try:
-        return datetime.fromtimestamp(int(ts) / 1000, tz=timezone.utc).isoformat()
-    except (TypeError, ValueError, OSError):
+    if ts is None:
         return ""
+    if type(ts) is not int:
+        raise httpx.DecodingError("Invalid Lichess game timestamp")
+    try:
+        return datetime.fromtimestamp(ts / 1000, tz=timezone.utc).isoformat()
+    except (OverflowError, ValueError, OSError) as exc:
+        raise httpx.DecodingError("Invalid Lichess game timestamp") from exc
 
 
 def _normalize_username(username: str) -> str:
@@ -357,7 +356,8 @@ class LichessService:
         if not opening_name and eco_code:
             opening_name = opening_db.get_name_by_eco(eco_code)
 
-        pgn_out = raw.get("pgn") or _build_pgn(raw, w_disp, b_disp)
+        played_at = _lichess_ts_to_iso(raw.get("createdAt"))
+        pgn_out = raw.get("pgn") or _build_pgn(raw, w_disp, b_disp, played_at)
         ma = raw.get("analysis")
         move_analysis = ma if isinstance(ma, list) else None
 
@@ -371,7 +371,7 @@ class LichessService:
             opening_eco=eco_code,
             opening_name=opening_name,
             pgn=pgn_out,
-            played_at=_lichess_ts_to_iso(raw.get("createdAt")),
+            played_at=played_at,
             url=f"https://lichess.org/{raw.get('id', '')}",
             rating_white=white.get("rating"),
             rating_black=black.get("rating"),

@@ -13,6 +13,8 @@ async def load_games(
     platform: Platform, username: str, time_class: str | None, max_games: int,
     since_ms: int | None, until_ms: int | None, *, refresh: bool = False,
 ) -> list[GameSummary]:
+    if since_ms is not None and until_ms is not None and since_ms > until_ms:
+        return []
     try:
         if platform == Platform.chessdotcom:
             return await chessdotcom_svc.get_recent_games(

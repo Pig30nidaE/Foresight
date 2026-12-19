@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+from datetime import datetime, timezone
 from email.utils import formatdate
 from types import SimpleNamespace
 
@@ -151,6 +152,71 @@ async def test_chesscom_millisecond_lower_bound_excludes_earlier_second(records)
         response = await client.get("/games/chess.com/Abe", params={"since_ms": 1736800000001})
         assert response.status_code == 200
         assert [game["game_id"] for game in response.json()] == ["after"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("boundary", [(2024, 3, 1), (2025, 1, 1)])
+async def test_calendar_boundary_uses_distinct_utc_archives_in_newest_first_order(records, boundary):
+    start = int(datetime(*boundary, tzinfo=timezone.utc).timestamp())
+    month = datetime.fromtimestamp(start, timezone.utc).strftime("%Y/%m")
+    previous = datetime.fromtimestamp(start - 1, timezone.utc).strftime("%Y/%m")
+    root = "https://provider.test/player/abe/games/"
+    fetched = []
+
+    def provider(request):
+        if request.url.path.endswith("/archives"):
+            return Response(200, json={"archives": [
+                root + month, root + previous, root + month, root + "2023/12", root + "2026/01",
+            ]})
+        key = request.url.path[-7:]
+        fetched.append(key)
+        return Response(200, json={"games": [
+            {"white": {"username": "Abe", "result": "win"}, "black": {"username": "Bea"},
+             "time_class": "blitz", "uuid": str(ts), "end_time": ts}
+            for ts in ([start, start + 1] if key == month else [start - 2, start - 1])
+        ]})
+
+    async with records(provider) as client:
+        url = "/games/chess.com/Abe"
+        page = await client.get(url, params={"since_ms": (start - 1) * 1000, "until_ms": start * 1000})
+        assert [r["game_id"] for r in page.json()] == [str(start), str(start - 1)]
+        assert fetched == [month, previous]
+        fetched.clear()
+        page = await client.get(url, params={"until_ms": start * 1000 - 1, "max_games": 1})
+        assert page.json()[0]["game_id"] == str(start - 1) and fetched == [previous]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("platform,lower,upper", [("chess.com", 2, 1), ("lichess", 2, 1), ("chess.com", 1, 999)])
+async def test_empty_record_intervals_do_not_consume_a_provider_request(records, platform, lower, upper):
+    def provider(request):
+        pytest.fail("No timestamp can fall in this interval")
+
+    async with records(provider) as client:
+        response = await client.get(f"/games/{platform}/Abe", params={"since_ms": lower, "until_ms": upper})
+        assert response.status_code == 200 and response.json() == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("platform", ["chess.com", "lichess"])
+@pytest.mark.parametrize("bad", [True, 10 ** 30])
+async def test_bad_provider_timestamp_does_not_poison_history(records, platform, bad):
+    times = iter([bad, 0])
+
+    def provider(request):
+        if request.url.path.endswith("/archives"):
+            return Response(200, json={"archives": ["https://provider.test/player/abe/games/1970/01"]})
+        if platform == "lichess":
+            return Response(200, json={"id": "one", "players": {}, "createdAt": next(times), "moves": "e4 e5"})
+        return Response(200, json={"games": [{"uuid": "one", "white": {}, "black": {}, "end_time": next(times)}]})
+
+    async with records(provider) as client:
+        url = f"/games/{platform}/Abe"
+        assert (await client.get(url)).status_code == 502
+        game, = (await client.get(url)).json()
+        assert game["played_at"] == "1970-01-01T00:00:00+00:00"
+        if platform == "lichess":
+            assert '[Date "1970.01.01"]' in game["pgn"]
 
 
 @pytest.mark.anyio
