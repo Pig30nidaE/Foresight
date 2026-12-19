@@ -20,6 +20,16 @@ export function isNetworkFailure(error: unknown): boolean {
   return isAxiosError(error) && (error.code === "ERR_NETWORK" || error.code === "ECONNABORTED" || error.code === "ETIMEDOUT");
 }
 
+// Axios has already handled token renewal by the time a read reaches Query.
+export function retryApiRead(failures: number, error: unknown): boolean {
+  if (failures >= 1) return false;
+  if (!isAxiosError(error)) return true;
+  const response = error.response;
+  if (!response) return isNetworkFailure(error);
+  if (response.headers["retry-after"] != null) return false;
+  return response.status === 408 || response.status >= 500;
+}
+
 /** Normalize FastAPI `detail` (string | validation array | object) for UI. */
 export function apiErrorDetail(err: unknown): string {
   const d = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;

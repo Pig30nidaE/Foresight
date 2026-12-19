@@ -6,6 +6,7 @@ import { useSelectedLayoutSegment } from "next/navigation";
 import { useLayoutEffect, useRef, useState } from "react";
 import { SettingsProvider } from "../settings/SettingsContext";
 import { setApiRuntimeBaseUrl } from "@/shared/lib/api";
+import { retryApiRead } from "@/shared/lib/apiErrorDetail";
 import { AnalysisQueueProvider, disposeAnalysisQueueForUserKey } from "@/features/dashboard/contexts/AnalysisQueueContext";
 import { WithdrawalBoundary } from "@/features/user-profile/WithdrawalBoundary";
 import { setBackendJwtOwner } from "@/shared/lib/backendJwt";
@@ -66,7 +67,7 @@ function Queries({ children }: { children: React.ReactNode }) {
           queries: {
             staleTime: 60 * 1000, // 1분
             gcTime: 30 * 60 * 1000, // 30분간 비활성 캐시 유지 (탭 전환 시 데이터 보존)
-            retry: 1,
+            retry: retryApiRead,
           },
         },
       })
