@@ -78,6 +78,25 @@ def validate_pgn_structure(text: str) -> None:
         raise ValueError("Incomplete PGN")
 
 
+class _AnalysisReader(chess.pgn.GameBuilder):
+    def handle_error(self, error: Exception) -> None:
+        # The default builder logs the player's position and returns a partial game.
+        raise ValueError("Invalid PGN") from error
+
+
+def read_analysis_game(text: str) -> tuple[chess.pgn.Game, chess.Board]:
+    """Read one complete, legal standard game before submitting any engine work."""
+    validate_pgn_structure(text)
+    stream = StringIO(text)
+    game = chess.pgn.read_game(stream, Visitor=_AnalysisReader)
+    if game is None or stream.read().strip():
+        raise ValueError("Expected a single PGN game")
+    board = game.board()
+    if board.uci_variant != "chess" or board.chess960 or not board.is_valid():
+        raise ValueError("Only valid standard chess games are supported")
+    return game, board
+
+
 def clock_tags(comment: str):
     for token, hours, minutes, seconds in _TIME.findall(comment):
         yield token, int(hours) * 3600 + int(minutes) * 60 + float(seconds)

@@ -8,18 +8,15 @@ asyncio.run_in_executor 로 비동기 호출
 """
 from __future__ import annotations
 
-import io
 import math
-import logging
 import threading
 from dataclasses import dataclass
 from typing import Optional
 
 import chess
-import chess.pgn
 import chess.engine
 
-logger = logging.getLogger(__name__)
+from app.shared.services.pgn_parser import read_analysis_game
 
 # 메이트 점수 대체값 (센티폰)
 MATE_SCORE = 10_000
@@ -64,8 +61,11 @@ def analyze_game_sync(
     time_per_move: float = DEFAULT_TIME_PER_MOVE,
 ) -> list[MoveEval]:
     """Evaluate a single PGN, checking cancellation between bounded UCI calls."""
-    game = chess.pgn.read_game(io.StringIO(pgn_str))
-    if game is None:
+    if cancel.is_set():
+        return []
+    try:
+        game, board = read_analysis_game(pgn_str)
+    except ValueError:
         return []
 
     white_player = game.headers.get("White", "").lower()
@@ -81,12 +81,10 @@ def analyze_game_sync(
         if any(uname in p for p in [white_player, black_player]):
             target_color = chess.WHITE if uname in white_player else chess.BLACK
         else:
-            logger.debug(f"Player '{username}' not found in game ({white_player} vs {black_player})")
             return []
 
     results: list[MoveEval] = []
 
-    board = game.board()
     limit = chess.engine.Limit(time=time_per_move)
     for move in game.mainline_moves():
         if cancel.is_set():

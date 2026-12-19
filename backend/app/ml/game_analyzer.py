@@ -5,7 +5,6 @@ win probability or a reproduction of another service's accuracy model.
 """
 from __future__ import annotations
 
-import io
 import math
 import os
 import sys
@@ -22,7 +21,7 @@ import chess.pgn
 
 from app.core.config import settings
 from app.shared.services import opening_db
-from app.shared.services.pgn_parser import validate_pgn_structure
+from app.shared.services.pgn_parser import read_analysis_game
 from app.ml.review_engine import ReviewEngine
 from app.ml.review_engine_pool import ReviewEnginePool, review_engine_key
 from app.ml.stockfish import find_stockfish
@@ -2108,12 +2107,6 @@ def _uses_review_neighbors(preview: AnalyzedMove) -> bool:
                 and _wdl_saturated(preview.top_moves[0].expected_score)))
 
 
-class _ReviewReader(chess.pgn.GameBuilder):
-    def handle_error(self, error: Exception) -> None:
-        # The default builder logs the player's position and returns a partial game.
-        raise ValueError("Invalid PGN") from error
-
-
 def analyze_game_streaming(
     pgn_str: str,
     game_id: str = "",
@@ -2129,14 +2122,7 @@ def analyze_game_streaming(
         raise ValueError("Unsupported review depth")
     if not pgn_str.strip() or len(pgn_str) > MAX_PGN_LENGTH:
         raise ValueError("Invalid PGN length")
-    validate_pgn_structure(pgn_str)
-    stream = io.StringIO(pgn_str)
-    game = chess.pgn.read_game(stream, Visitor=_ReviewReader)
-    if game is None or stream.read().strip():
-        raise ValueError("Expected a single PGN game")
-    starting_board = game.board()
-    if starting_board.uci_variant != "chess" or starting_board.chess960 or not starting_board.is_valid():
-        raise ValueError("Only valid standard chess games are supported")
+    game, starting_board = read_analysis_game(pgn_str)
     moves = list(game.mainline_moves())
     if not moves or len(moves) > MAX_GAME_PLIES:
         raise ValueError("PGN must contain between 1 and 600 halfmoves")

@@ -81,6 +81,21 @@ def test_disconnect_while_running_batch_stops_search_before_releasing_capacity(m
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("moves", [
+    "1. e4 e5 2. Ke6 *", "1. e4 {unfinished", "1. e4 e5 2.", "1. e4 *\n\n1. d4 *",
+])
+def test_batch_never_scores_a_partial_game_or_logs_the_private_board(moves, caplog):
+    from app.ml.engine import analyze_game_sync
+
+    class NoSearch:
+        def analyse(self, *args, **kwargs):
+            pytest.fail("invalid PGN sent to the engine")
+
+    text = f'[White "PrivateFixture"]\n[Black "Other"]\n\n{moves}'
+    assert analyze_game_sync(NoSearch(), text, "PrivateFixture", threading.Event()) == []
+    assert "rnbqkbnr/" not in caplog.text and "PrivateFixture" not in caplog.text
+
+
 def test_disconnected_batch_does_not_start_a_second_search_or_game(monkeypatch):
     from app.ml.move_classifier import analyze_games_sync
 
