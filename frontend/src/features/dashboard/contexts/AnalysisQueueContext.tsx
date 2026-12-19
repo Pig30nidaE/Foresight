@@ -8,7 +8,8 @@ import { streamGameAnalysis } from "@/shared/lib/api";
 import { getBackendJwt } from "@/shared/lib/backendJwt";
 import { REVIEW_DEPTHS } from "@/shared/lib/gameAnalysisHref";
 import { clearTransfers, settingsKey } from "@/shared/lib/accountStorage";
-import type { AnalyzedMove, AnalysisSSEEvent, BothPlayersAnalysis, Platform, ReviewPhase } from "@/shared/types";
+import type { BothPlayersAnalysis, Platform, ReviewPhase } from "@/shared/types";
+import { ReviewProgress } from "./reviewProgress";
 import { CACHE_LIMIT, readCompletedReviews, reviewId, writeCompletedReviews } from "./completedReviews";
 
 export type QueueItemStatus = "queued" | "analyzing" | "complete" | "error";
@@ -37,34 +38,6 @@ const REVIEW_QUERIES: Record<string, true> = {
   "my-profile": true, "analyzed-games": true, "reviewed-games": true, "saved-game": true,
   "analysis-report": true, "brilliant-cards": true, "visitor-profile": true,
 };
-
-type ResultEvent = Extract<AnalysisSSEEvent, { type: "preview_complete" | "complete" }>;
-
-function buildResult(moves: Map<number, AnalyzedMove>, event: ResultEvent, total: number): BothPlayersAnalysis {
-  if (moves.size !== total || event.white.total_moves + event.black.total_moves !== total) {
-    throw new Error("Incomplete game review");
-  }
-  const ordered = Array.from(moves.values()).sort((a, b) => a.halfmove - b.halfmove);
-  const white = ordered.filter((m) => m.color === "white");
-  const black = ordered.filter((m) => m.color === "black");
-  if (white.length !== event.white.total_moves || black.length !== event.black.total_moves) {
-    throw new Error("Incomplete player review");
-  }
-  return {
-    game_id: event.game_id,
-    depth: event.depth,
-    phase: event.type === "preview_complete" ? "preview" : "refining",
-    engine: event.engine,
-    wdl_model: event.wdl_model,
-    policy_version: event.policy_version,
-    nodes_budget: event.nodes_budget,
-    white_player: event.white.username,
-    black_player: event.black.username,
-    white_analysis: { ...event.white, analyzed_moves: white },
-    black_analysis: { ...event.black, analyzed_moves: black },
-    opening: event.opening,
-  };
-}
 
 class AnalysisQueueStore {
   private items: QueueItem[] = [];
@@ -222,58 +195,27 @@ class AnalysisQueueStore {
     if (!next) return;
     const controller = new AbortController();
     this.active = { id: next.id, controller };
-    const moves = new Map<number, AnalyzedMove>();
-    let total = 0;
-    let phase: ReviewPhase | null = null;
-    let phaseDepth = 0;
+    const review = new ReviewProgress();
     try {
       for await (const event of streamGameAnalysis(
         next.pgn, next.gameId, next.depth, controller.signal, next.platform, next.reviewProof, next.savedGameId,
       )) {
         if (controller.signal.aborted) return;
-        switch (event.type) {
-          case "queued":
-            break;
-          case "init":
-            total = event.total_moves;
-            if (event.depth !== next.depth || total <= 0) throw new Error("Invalid review metadata");
-            this.update(next.id, { totalMoves: total });
-            break;
-          case "phase":
-            phase = event.phase;
-            phaseDepth = event.depth;
-            moves.clear();
-            this.update(next.id, { phase, status: "analyzing", progress: 0 });
-            break;
-          case "move":
-            if (!phase || event.data.halfmove < 0 || event.data.halfmove >= total) throw new Error("Invalid review move");
-            moves.set(event.data.halfmove, event.data);
-            this.update(next.id, { progress: moves.size });
-            break;
-          case "preview_complete":
-          case "complete": {
-            const final = event.type === "complete";
-            if (event.game_id !== next.gameId || event.depth !== phaseDepth || phase !== (final ? "refining" : "preview") || (final && event.depth !== next.depth)) {
-              throw new Error("Invalid review phase");
-            }
-            const result = buildResult(moves, event, total);
-            if (!final) {
-              this.update(next.id, { result });
-              break;
-            }
-            const completed: QueueItem = { ...next, result, phase, status: "complete", progress: total, totalMoves: total, error: null };
-            this.cacheCompleted(completed);
-            this.update(next.id, completed);
-            // Provider-backed reviews are already persisted atomically before `complete`.
-            if (next.reviewProof) this.historySaved();
-            else if (!next.savedGameId) void this.saveHistory(completed).then(() => this.historySaved()).catch(() => {
-              // An offline history write must not discard a completed local review.
-            });
-            return;
-          }
-          case "error":
-            throw new Error(event.message);
+        const patch = review.accept(event, next);
+        if (!patch) continue;
+        if (patch.status !== "complete") {
+          this.update(next.id, patch);
+          continue;
         }
+        const completed: QueueItem = { ...next, ...patch };
+        this.cacheCompleted(completed);
+        this.update(next.id, completed);
+        // Provider-backed reviews are already persisted atomically before `complete`.
+        if (next.reviewProof) this.historySaved();
+        else if (!next.savedGameId) void this.saveHistory(completed).then(() => this.historySaved()).catch(() => {
+          // An offline history write must not discard a completed local review.
+        });
+        return;
       }
       if (!controller.signal.aborted) throw new Error("Review connection closed before completion");
     } catch (error) {
