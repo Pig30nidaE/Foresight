@@ -44,16 +44,38 @@ def test_iqp_pattern_provides_comparison_chart_data():
         _mk_game("none3", GameResult.draw, NO_IQP_PGN),
     ]
 
-    results = svc._p_positional(games, "tester", sf_cache={})
-    iqp = next((p for p in results if p.situation_id == 10), None)
+    patterns = svc.analyze(games, "tester")["patterns"]
+    chart = next(p["chart_data"] for p in patterns if p["situation_id"] == 10)
+    assert chart["type"] == "iqp_comparison"
+    assert chart["my_iqp_count"] == 5
+    assert chart["none_iqp_count"] == 3
+    assert chart["my_iqp_games"] == ["iqp1", "iqp2", "iqp3", "iqp4", "iqp5"]
+    assert chart["my_quality_avg"] == 0.7
+    assert chart["none_quality_avg"] == 0.5
+    assert chart["my_vs_none_diff"] == 0.2
 
-    assert iqp is not None
-    assert iqp.chart_data is not None
-    assert iqp.chart_data["type"] == "iqp_comparison"
 
-    chart = iqp.chart_data
-    assert chart["my_iqp_count"] >= 5
-    assert chart["none_iqp_count"] >= 1
-    assert len(chart["my_iqp_games"]) >= 5
-    assert "my_vs_none_diff" in chart
-    assert "my_quality_avg" in chart
+def test_isolated_pawns_respect_rank_color_and_neighbors_on_any_rank():
+    svc = TacticalAnalysisService()
+
+    def isolated(position, move):
+        return svc._has_iqp(f'[SetUp "1"]\n[FEN "{position} w - - 0 1"]\n\n1. {move} *')
+
+    assert isolated("4k3/8/8/8/8/3P4/8/4K3", "d4")
+    assert not isolated("4k3/8/8/8/8/3P4/2P5/4K3", "d4")
+    assert not isolated("4k3/8/8/8/8/8/4P3/4K3", "e3")
+    assert isolated("4k3/8/8/4p3/8/8/8/4K3", "Kd2")
+    assert not isolated("4k3/5p2/8/4p3/8/8/8/4K3", "Kd2")
+    assert not isolated("4k3/8/3p4/8/8/8/8/4K3", "Kd2")
+
+
+def test_analysis_counts_only_finished_games_and_keeps_empty_averages_finite():
+    svc = TacticalAnalysisService()
+    games = [_mk_game(str(i), GameResult.draw, "") for i in range(300)]
+    updates = []
+    result = svc.analyze(games, "tester", progress_callback=lambda p, stage, message, n, total: updates.append((p, n)))
+    assert updates[0] == (35, 0) and updates[-1] == (100, 300)
+    assert all(p < q and a < b for (p, a), (q, b) in zip(updates, updates[1:]))
+    chart = result["patterns"][0]["chart_data"]
+    assert chart["none_iqp_count"] == 300 and chart["my_quality_avg"] == 0
+    assert chart["my_vs_none_diff"] == -0.5

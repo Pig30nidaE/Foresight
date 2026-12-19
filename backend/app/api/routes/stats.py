@@ -230,7 +230,7 @@ async def get_tactical_patterns(
         loop = asyncio.get_running_loop()
         result = await asyncio.wait_for(
             asyncio.to_thread(
-                tactical_svc.analyze, games, username,
+                tactical_svc.analyze, games, username, cancel_event=job.cancel_event,
                 progress_callback=functools.partial(loop.call_soon_threadsafe, job.advance),
             ),
             timeout=TACTICAL_ANALYZE_TIMEOUT_SEC,
@@ -251,6 +251,7 @@ async def get_tactical_patterns(
         logger.error("[tactical-patterns] timeout job_id=%s", job.job_id)
         raise HTTPException(status_code=504, detail=detail)
     except Exception as e:
+        _check_tactical_job(job)
         tactical_job_store.fail_job(job, TACTICAL_FAILURE)
         logger.error("[tactical-patterns] failed job_id=%s error=%s", job.job_id, type(e).__name__)
         raise HTTPException(status_code=500, detail=TACTICAL_FAILURE) from e
@@ -274,11 +275,7 @@ async def get_tactical_ai_insights(
 
         if time_class != "all":
             games = [g for g in games if g.time_class == time_class]
-        loop = asyncio.get_event_loop()
-        analysis = await loop.run_in_executor(
-            None,
-            functools.partial(tactical_svc.analyze, games, username, len(games)),
-        )
+        analysis = await asyncio.to_thread(tactical_svc.analyze, games, username)
 
         from app.features.dashboard.services.ai_insights import generate_tactical_insights
         insights = await generate_tactical_insights(analysis, username)

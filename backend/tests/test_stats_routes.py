@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import weakref
 
 from fastapi import FastAPI, HTTPException
@@ -134,6 +135,49 @@ async def test_cancelled_tactical_request_can_restart_immediately(app, monkeypat
         assert (await asyncio.wait_for(client.get(path), 2)).status_code == 200
         retry = (await client.get(f"{path}/progress")).json()
         assert retry["status"] == "completed" and retry["job_id"] != failed["job_id"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_tactical_worker_stops_before_parsing_the_next_game(app, monkeypatch):
+    started, finished = asyncio.Event(), asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    parsed = []
+    original = stats_route.tactical_svc.analyze
+
+    async def load(*args):
+        return [sample_game(i) for i in range(10)]
+
+    def parse(pgn):
+        parsed.append(pgn)
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(2)
+        return False
+
+    def analyze(*args, **kwargs):
+        try:
+            return original(*args, **kwargs)
+        finally:
+            loop.call_soon_threadsafe(finished.set)
+
+    monkeypatch.setattr(stats_route, "load_games", load)
+    monkeypatch.setattr(stats_route, "tactical_job_store", TacticalJobStore())
+    monkeypatch.setattr(stats_route.tactical_svc, "_has_iqp", parse)
+    monkeypatch.setattr(stats_route.tactical_svc, "analyze", analyze)
+    path = "/api/v1/stats/tactical-patterns/lichess/test"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        task = asyncio.create_task(client.get(path, params={"time_class": "bullet"}))
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+        await asyncio.wait_for(finished.wait(), 2)
+        assert len(parsed) == 1
+        progress = await client.get(f"{path}/progress", params={"time_class": "bullet"})
+        assert progress.json()["status"] == "failed" and progress.json()["analyzed_games"] == 0
 
 
 def test_timed_out_worker_cannot_overwrite_its_replacement():

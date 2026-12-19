@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 import uuid
 from collections import OrderedDict
@@ -27,6 +28,7 @@ class TacticalJob:
     error_headers: dict[str, str] | None = None
     result: Any = None
     finished: asyncio.Event = field(default_factory=asyncio.Event)
+    cancel_event: threading.Event = field(default_factory=threading.Event)
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
 
@@ -97,6 +99,7 @@ class TacticalJobStore:
         if job.finished.is_set():
             return
         job.status = "failed"
+        job.cancel_event.set()
         job.error = job.message = error
         job.error_status = status
         job.error_headers = headers
