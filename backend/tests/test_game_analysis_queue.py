@@ -107,6 +107,7 @@ def test_invalid_review_fields_fail_before_queueing(field, value):
     "not a game", "1. e4 {cut", "1. e4 e5 2. Nf", "1. e4 e5 2.",
     "1. e4 (1. d4", "1. e4 e5 (1... c5 2. e7) *", "1. e4 *\n\n1. d4 *",
     '[FEN "private-position"]\n\n1. e4 *',
+    '[White "private-position"] 1. e4 *', '[White "A"][Black "B"]\n\n1. e4 *',
 ])
 async def test_invalid_pgn_not_cached(pgn, caplog):
     request = game_analysis.GameAnalysisRequest(pgn=pgn, game_id="invalid")

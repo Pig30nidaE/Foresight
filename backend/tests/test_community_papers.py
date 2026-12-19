@@ -64,10 +64,17 @@ def test_diagrams_follow_only_the_main_line_including_setup_positions():
     "1. e4 {missing end", "1. e4 (1. d4", "1. e4 () e5 *", "1. e4 ) e5 *",
     "1. e4 * e5 *", "1. e4 stray words e5 *", "not a game", "???",
     "1. e4 e5 2.", "1. e4 (1. d4 1... ) *", "1. e4 e5 2. {note} *",
+    '[White "A"][Black "B"]\n\n1. e4 *', '[White "A"] 1. e4 *',
 ])
 def test_do_not_publish_a_partial_game_on_a_parse_error(pgn):
     with pytest.raises(ValueError):
         validate_pgn_optional(pgn)
+
+
+def test_brackets_escaped_quotes_and_windows_line_endings_in_headers_are_not_extra_tags():
+    pgn = '[Event "Match [A] \\"Open\\""] \r\n[White "김"]\r\n\r\n1.e4 *'
+    validate_pgn_optional(pgn)
+    assert thumbnail_fen_for_post(pgn, None) == thumbnail_fen_for_post("1. e4 *", None)
 
 
 def test_annotation_punctuation_is_not_part_of_the_move_tree():

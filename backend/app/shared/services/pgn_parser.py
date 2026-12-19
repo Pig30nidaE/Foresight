@@ -22,7 +22,10 @@ _THRESHOLDS = {"ultrabullet": 3, "bullet": 5, "blitz": 15, "rapid": 60, "classic
 # unfinished comments. On user writes, account for every token before handing
 # move legality (including variations) to its board-aware reader.
 _PGN_TOKEN = re.compile(
-    r"(?P<skip>\s+|;[^\r\n]*|^%[^\r\n]*|\{[^}]*\})|(?P<header>^\[[^\r\n]*\])"
+    r"(?P<skip>\s+|;[^\r\n]*|^%[^\r\n]*|\{[^}]*\})"
+    # python-chess ignores a tag followed by moves on the same line and
+    # folds adjacent tags into the first value. Only pass it one complete tag.
+    r'|(?P<header>^\[[A-Za-z0-9_]+[ \t]+"(?:[^"\\\r\n]|\\[^\r\n])*"\][ \t]*(?=\r?$))'
     r"|(?P<number>[0-9]+\.{1,3}|\.{3})|(?P<nag>\$[0-9]+|[!?]{1,2})"
     r"|[()*]|[^\s;\[\]{}()$!?*]+", re.MULTILINE,
 )
@@ -44,7 +47,7 @@ def validate_pgn_structure(text: str) -> None:
         if finished:
             raise ValueError("Unexpected text after game result")
         if match.lastgroup == "header":
-            if has_move or depth or not chess.pgn.TAG_REGEX.fullmatch(token):
+            if has_move or depth or awaiting_move:
                 raise ValueError("Invalid PGN header")
         elif match.lastgroup == "number":
             awaiting_move = True
