@@ -34,6 +34,15 @@ test("quoted player names and extended tags do not hide a Black-start continuati
   assert.equal(positionsFromPgnText(pgn).at(-1).fen, "4k3/8/8/8/8/8/3K4/n7 b - - 1 35");
 });
 
+test("custom lowercase tags cannot replace the actual starting board", () => {
+  const start = "4k3/8/8/8/8/8/p7/4K3 b - - 0 34";
+  const other = '[fen "4k3/8/8/8/8/8/5P2/4K3 w - - 0 1"]';
+  const pgn = `[FEN "  ${start}  "]\n${other}\n\n34... a1=N 35. Kd2 *`;
+  assert.equal(readPgnRecord(pgn).start, start);
+  assert.equal(positionsFromPgnText(pgn).at(-1).san, "Kd2");
+  assert.equal(readPgnRecord(`${other}\n\n1. e4 *`).san[0], "e4");
+});
+
 test("escaped PGN lines are retained on edit and ignored during main-line replay", () => {
   const pgn = '% Export\n[Event "Study"]\n\n1.e4 {note\n% still a comment}\n% ignored\n1... c5 *';
   const record = readPgnRecord(pgn);

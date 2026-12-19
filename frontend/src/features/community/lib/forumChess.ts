@@ -193,11 +193,12 @@ function replayGame(pgn: string) {
   }
   // chess.js only needs FEN for playback, but rejects digits in tag names
   // and escaped quotes in player names. Leave the manuscript's PGN untouched.
-  const tag = /\s*\[([A-Za-z0-9_]+)[ \t]+"(?:[^"\\\r\n]|\\.)*"\][ \t]*(?=\r?$|\r)/my;
+  const tag = /\s*^\[([A-Za-z0-9_]+)[ \t]+"((?:[^"\\\r\n]|\\.)*)"\][ \t]*$/my;
   let offset = 0;
   let setup = "";
   for (let match; (match = tag.exec(pgn));) {
-    if (match[1].toLowerCase() === "fen") setup = match[0].trim() + "\n\n";
+    // Tags are case-sensitive in PGN, the lab and python-chess.
+    if (match[1] === "FEN") setup = `[FEN "${match[2].trim().replace(/[ \t]+/g, " ")}"]\n\n`;
     offset = tag.lastIndex;
   }
   if (offset) pgn = setup + pgn.slice(offset).trimStart();
