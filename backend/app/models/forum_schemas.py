@@ -109,6 +109,14 @@ class PostAttachment(BaseModel):
     thumbnail_image_url: StoredText | None = Field(None, max_length=2048)
     paper: Paper | None = None
 
+    @field_validator("paper")
+    @classmethod
+    def validate_note_keys(cls, value: Paper | None) -> Paper | None:
+        # Constrain new writes without making previously stored articles unreadable.
+        if value and any(key != str(int(key)) for key in value.notes):
+            raise ValueError("Invalid note ply index")
+        return value
+
     @field_validator("pgn_text", "fen_initial", "thumbnail_image_url")
     @classmethod
     def normalize_attachment(cls, value: str | None) -> str | None:

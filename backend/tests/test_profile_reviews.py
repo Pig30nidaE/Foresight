@@ -643,6 +643,32 @@ async def test_unstorable_text_does_not_consume_drafts_or_change_published_conte
 
 
 @pytest.mark.anyio
+async def test_replay_annotations_have_unique_addressable_squares_and_ply_keys(client):
+    http, _ = client
+    http.headers["x-account"] = "first"
+    layer = {"emojis": {"a1": "!"}, "highlights": {"h8": "rgba(255,220,100,0.45)"}}
+    article = {"title": "Notes", "body": "Two positions", "pgn_text": "1. e4 *",
+               "board_annotations": {**layer, "byPly": {"0": layer, "1": layer}},
+               "paper": {"notes": {"0": "Start", "1": "e4"}}}
+    saved = (await http.post("/forum/saved/drafts", json=article)).json()
+    for alias in ("01", "١", "１"):
+        for patch, status in [({"board_annotations": {"byPly": {alias: layer}}}, 400),
+                              ({"paper": {"notes": {alias: "Invisible"}}}, 422)]:
+            result = await http.post("/forum/posts", json={**article, **patch, "draft_id": saved["id"]})
+            assert result.status_code == status
+    draft = (await http.get(f"/forum/saved/drafts/{saved['id']}")).json()["draft"]
+    assert draft["board_annotations"] == article["board_annotations"]
+    created = (await http.post("/forum/posts", json={**draft, "draft_id": saved["id"]})).json()
+    path = f"/forum/posts/{created['id']}"
+    for invalid in ({"emojis": {"e4\n": "!"}}, {"byPly": {"1": {"highlights": {"h8\n": layer["highlights"]["h8"]}}}},
+                    {"byPly": {"2001": layer}}, {"byPly": {str(i): layer for i in range(401)}}):
+        assert (await http.patch(path, json={"board_annotations": invalid})).status_code == 400
+    result = (await http.get(path)).json()
+    assert result["board_annotations"] == article["board_annotations"]
+    assert result["paper"]["notes"] == article["paper"]["notes"]
+
+
+@pytest.mark.anyio
 async def test_counts_and_search_exclude_moderated_articles(client):
     http, sessions = client
     http.headers["x-account"] = "first"
