@@ -31,7 +31,7 @@ export interface QueueItem {
 }
 
 const CACHE_PREFIX = "foresight.review.v21";
-type HistoryChange = "linked" | "saved" | { removed: string | null };
+type HistoryChange = "saved" | { removed: string | null } | { profile: string; publicId: string; linked: boolean };
 const REVIEW_QUERIES: Record<string, true> = {
   "my-profile": true, "analyzed-games": true, "reviewed-games": true, "saved-game": true,
   "analysis-report": true, "brilliant-cards": true, "visitor-profile": true,
@@ -95,7 +95,7 @@ class AnalysisQueueStore {
       if (typeof BroadcastChannel !== "undefined") {
         this.historyChannel = new BroadcastChannel(`${this.storageKey}.history`);
         this.historyChannel.onmessage = ({ data }: MessageEvent<HistoryChange>) => {
-          if (typeof data === "object" && data.removed) {
+          if (typeof data === "object" && "removed" in data && data.removed) {
             this.completed.delete(data.removed);
             this.remove(data.removed);
           }
@@ -152,13 +152,18 @@ class AnalysisQueueStore {
   }
 
   private refreshProfile(change: HistoryChange) {
-    const linked = change === "linked";
-    // A new practice session takes its fixed puzzle order from the initial report.
-    if (linked) void this.client.resetQueries({ queryKey: ["analysis-report"] });
-    else this.client.removeQueries({ queryKey: ["analysis-report"], type: "inactive" });
-    const affected: QueryFilters = linked ? { queryKey: ["my-profile"] } : {
-      predicate: ({ queryKey }) => Object.hasOwn(REVIEW_QUERIES, String(queryKey[0])),
-    };
+    let affected: QueryFilters;
+    if (typeof change === "object" && "profile" in change) {
+      if (change.linked) void this.client.resetQueries({ queryKey: ["analysis-report"] });
+      affected = {
+        predicate: ({ queryKey: [kind, id] }) => kind === "my-profile"
+          || (kind === "visitor-profile" && (id === change.profile || id === change.publicId)),
+      };
+    } else {
+      // A new practice session takes its fixed puzzle order from the initial report.
+      this.client.removeQueries({ queryKey: ["analysis-report"], type: "inactive" });
+      affected = { predicate: ({ queryKey }) => Object.hasOwn(REVIEW_QUERIES, String(queryKey[0])) };
+    }
     // Invalidation alone reuses a pending first read, even if it predates this write.
     void this.client.cancelQueries({ ...affected, fetchStatus: "fetching" });
     void this.client.invalidateQueries(affected);
@@ -289,8 +294,8 @@ function getOrCreateStore(userKey: string, client: QueryClient): AnalysisQueueSt
   return store;
 }
 
-export function notifyLinkedNamesChanged(userKey: string | null) {
-  if (userKey) stores.get(userKey)?.notify("linked");
+export function notifyProfileChanged(userKey: string | null, id: string, publicId: string, linked: boolean) {
+  if (userKey) stores.get(userKey)?.notify({ profile: id, publicId, linked });
 }
 
 export function disposeAnalysisQueueForUserKey(userKey: string, options?: { forget: boolean }) {
