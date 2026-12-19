@@ -41,12 +41,16 @@ const REVIEW_QUERIES: Record<string, true> = {
 
 class AnalysisQueueStore {
   private items: QueueItem[] = [];
-  private completed: Map<string, QueueItem>;
+  private restored?: Map<string, QueueItem>;
   private listeners = new Set<() => void>();
   private active: { id: string; controller: AbortController } | null = null;
 
-  constructor(private readonly storageKey: string, private readonly client: QueryClient) {
-    this.completed = typeof window === "undefined" ? new Map() : readCompletedReviews(storageKey, REVIEW_DEPTHS);
+  constructor(private readonly storageKey: string, private readonly client: QueryClient) {}
+
+  // The global drawer only uses live items. Preserve synchronous cache hits on
+  // the first game lookup without parsing every saved move on unrelated pages.
+  private get completed() {
+    return this.restored ??= readCompletedReviews(this.storageKey, REVIEW_DEPTHS);
   }
 
   // Cache eviction is not deletion. Signal explicit removals separately, even
@@ -55,7 +59,8 @@ class AnalysisQueueStore {
 
   private syncCompleted = (event: StorageEvent) => {
     if (event.key !== this.storageKey && event.key !== null) return;
-    this.completed = readCompletedReviews(this.storageKey, REVIEW_DEPTHS);
+    if (!this.restored) return;
+    this.restored = undefined;
     // getItem() also reads from completed; publish a new snapshot for consumers.
     this.items = this.items.slice();
     this.emit();
@@ -70,7 +75,7 @@ class AnalysisQueueStore {
         this.historyChannel = new BroadcastChannel(`${this.storageKey}.history`);
         this.historyChannel.onmessage = ({ data }: MessageEvent<HistoryChange>) => {
           if (typeof data === "object" && "removed" in data && data.removed) {
-            this.completed.delete(data.removed);
+            this.restored?.delete(data.removed);
             this.remove(data.removed);
           }
           this.refreshProfile(data);
@@ -185,7 +190,7 @@ class AnalysisQueueStore {
   abortAllAndClear() {
     this.active?.controller.abort();
     this.items = [];
-    this.completed.clear();
+    this.restored?.clear();
     this.emit();
   }
 
