@@ -192,6 +192,7 @@ export const ko = {
   "settings.cancel": "취소",
   "settings.apply": "적용",
   "settings.saved": "설정을 저장했습니다.",
+  "settings.temporary": "기기에 저장하지 못했습니다. 새로고침 전까지만 적용됩니다.",
 
   "auth.error.title": "로그인 오류",
   "auth.error.AccessDenied": "로그인이 취소되었거나 권한이 거부되었습니다.",
@@ -829,6 +830,7 @@ export const en: typeof ko = {
   "settings.cancel": "Cancel",
   "settings.apply": "Apply",
   "settings.saved": "Settings saved.",
+  "settings.temporary": "Couldn’t save on this device. Changes last until you refresh.",
 
   "auth.error.title": "Sign-in error",
   "auth.error.AccessDenied": "Sign-in was cancelled or permission was denied.",

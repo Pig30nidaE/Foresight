@@ -37,7 +37,7 @@ export default function SignInPanel({ enabledProviders, callbackUrl, error, chil
   children: ReactNode;
 }) {
   const { t, language } = useTranslation();
-  const { theme, setTheme, setLanguage } = useSettings();
+  const { theme, applySettings } = useSettings();
   const [pending, setPending] = useState<ProviderId | null>(null);
   const [failed, setFailed] = useState(false);
   const dark = theme === "dark";
@@ -75,10 +75,10 @@ export default function SignInPanel({ enabledProviders, callbackUrl, error, chil
           {t("auth.error.backHome")}
         </Link>
         <div className={styles.settings}>
-          <button type="button" onClick={() => setLanguage(language === "ko" ? "en" : "ko")}>
+          <button type="button" onClick={() => applySettings({ language: language === "ko" ? "en" : "ko" })}>
             {language === "ko" ? "English" : "한국어"}
           </button>
-          <button type="button" onClick={() => setTheme(dark ? "light" : "dark")}
+          <button type="button" onClick={() => applySettings({ theme: dark ? "light" : "dark" })}
             aria-label={t(dark ? "settings.theme.light" : "settings.theme.dark")}>
             {dark ? <Sun size={18} aria-hidden /> : <Image src="/chess/auth/moon.svg" width={18} height={18} alt="" unoptimized />}
           </button>

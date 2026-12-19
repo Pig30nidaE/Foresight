@@ -4,6 +4,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useState,
   ReactNode,
@@ -74,13 +75,13 @@ function readPersistedSettings(storageKey: string): Settings | null {
   }
 }
 
-function writePersistedSettings(storageKey: string, s: Settings, previousKey: string | null) {
-  if (typeof window === "undefined") return;
+function writePersistedSettings(storageKey: string, settings: Settings, previousKey: string | null) {
   try {
-    localStorage.setItem(storageKey, JSON.stringify(s));
+    localStorage.setItem(storageKey, JSON.stringify(settings));
     if (previousKey) localStorage.removeItem(previousKey);
+    return true;
   } catch {
-    /* quota / private mode */
+    return false;
   }
 }
 
@@ -90,9 +91,7 @@ function legacySettingsKey(identity?: string | null) {
 }
 
 interface SettingsContextProps extends Settings {
-  setLanguage: (lang: Language) => void;
-  setTheme: (theme: Theme) => void;
-  setStockfishDepth: (depth: number) => void;
+  applySettings: (changes: Partial<Settings>) => boolean;
 }
 
 const SettingsContext = createContext<SettingsContextProps | undefined>(undefined);
@@ -115,17 +114,27 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const legacyKey = owner ? legacySettingsKey(session?.user?.email ?? session?.user?.name) : null;
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [temporary, setTemporary] = useState<Partial<Settings> | null>(null);
   if (storageKey && storageKey !== loadedKey) {
     setLoadedKey(storageKey);
+    setTemporary(null);
     setSettings(readPersistedSettings(storageKey) ?? (legacyKey ? readPersistedSettings(legacyKey) : null)
       ?? { ...DEFAULT_SETTINGS, language: inferLanguageFromNavigator() });
   }
-  const { language, theme, stockfishDepth } = settings;
+  const current = temporary ? { ...settings, ...temporary } : settings;
+  const { language, theme } = current;
 
-  const setLanguage = (lang: Language) => setSettings((prev) => ({ ...prev, language: lang }));
-  const setTheme = (next: Theme) => setSettings((prev) => ({ ...prev, theme: next }));
-  const setStockfishDepth = (depth: number) =>
-    setSettings((prev) => ({ ...prev, stockfishDepth: depth }));
+  function applySettings(changes: Partial<Settings>) {
+    // Merge pending edits with the latest disk values, even after the dialog
+    // was closed or another tab changed a different preference.
+    const patch = temporary ? { ...temporary, ...changes } : changes;
+    const latest = storageKey ? readPersistedSettings(storageKey) : null;
+    const next = { ...(latest ?? settings), ...patch };
+    const stored = storageKey !== null && writePersistedSettings(storageKey, next, legacyKey);
+    if (stored) setSettings(next);
+    setTemporary(stored ? null : patch);
+    return stored;
+  }
 
   // 테마는 paint 전에 반영해 깜빡임 최소화
   useLayoutEffect(() => {
@@ -136,14 +145,21 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     document.documentElement.dataset.uiLang = language;
   }, [language]);
 
+  const persistInitial = useEffectEvent((key: string) => writePersistedSettings(key, settings, legacyKey));
   useEffect(() => {
-    if (storageKey) writePersistedSettings(storageKey, settings, legacyKey);
-  }, [settings, storageKey, legacyKey]);
+    if (!storageKey) return;
+    // Migrate once per account. Never write a received storage event back.
+    persistInitial(storageKey);
+    const sync = (event: StorageEvent) => {
+      if (event.key !== storageKey && event.key !== null) return;
+      setSettings(readPersistedSettings(storageKey) ?? { ...DEFAULT_SETTINGS, language: inferLanguageFromNavigator() });
+    };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, [storageKey]);
 
   return (
-    <SettingsContext.Provider
-      value={{ language, theme, stockfishDepth, setLanguage, setTheme, setStockfishDepth }}
-    >
+    <SettingsContext.Provider value={{ ...current, applySettings }}>
       {children}
     </SettingsContext.Provider>
   );
