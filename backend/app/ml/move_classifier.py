@@ -22,6 +22,7 @@ import chess.engine
 
 from app.ml.engine import analyze_game_sync
 from app.ml.stockfish import find_stockfish
+from app.models.schemas import GameSummary
 
 STOCKFISH_PATH = find_stockfish()
 
@@ -111,7 +112,7 @@ def _empty_stats(username: str, platform: str, time_class: str) -> MoveQualitySt
 # ── 핵심 집계 함수 ────────────────────────────────────────────
 
 def analyze_games_sync(
-    games: list,
+    games: list[GameSummary],
     username: str,
     max_games: int = 5,
     time_per_move: float = 0.1,
@@ -132,7 +133,7 @@ def analyze_games_sync(
         for game in islice(valid, max_games):
             if cancel.is_set():
                 break
-            moves = analyze_game_sync(engine, game.pgn, username, cancel, time_per_move)
+            moves = analyze_game_sync(engine, game, username, cancel, time_per_move)
             if not moves:
                 continue
             games_analyzed += 1

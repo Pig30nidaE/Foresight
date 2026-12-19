@@ -16,6 +16,7 @@ from typing import Optional
 import chess
 import chess.engine
 
+from app.models.schemas import GameSummary
 from app.shared.services.pgn_parser import read_analysis_game
 
 # 메이트 점수 대체값 (센티폰)
@@ -55,33 +56,26 @@ def _get_score_pov(info: dict, color: chess.Color) -> Optional[int]:
 
 def analyze_game_sync(
     engine: chess.engine.SimpleEngine,
-    pgn_str: str,
+    record: GameSummary,
     username: str,
     cancel: threading.Event,
     time_per_move: float = DEFAULT_TIME_PER_MOVE,
 ) -> list[MoveEval]:
     """Evaluate a single PGN, checking cancellation between bounded UCI calls."""
-    if cancel.is_set():
+    player = username.strip().lower()
+    if cancel.is_set() or not record.pgn or not player:
+        return []
+    # Provider names identify the side even when an export omitted its tags.
+    target_color = record.white.lower() == player
+    if target_color == (record.black.lower() == player):
         return []
     try:
-        game, board = read_analysis_game(pgn_str)
+        game, board = read_analysis_game(record.pgn)
     except ValueError:
         return []
-
-    white_player = game.headers.get("White", "").lower()
-    black_player = game.headers.get("Black", "").lower()
-    uname = username.lower()
-
-    if uname == white_player:
-        target_color = chess.WHITE
-    elif uname == black_player:
-        target_color = chess.BLACK
-    else:
-        # 이름 부분 일치 시도 (e.g. Chess.com 접두사 차이)
-        if any(uname in p for p in [white_player, black_player]):
-            target_color = chess.WHITE if uname in white_player else chess.BLACK
-        else:
-            return []
+    opponent = "Black" if target_color == chess.WHITE else "White"
+    if game.headers.get(opponent, "").strip().lower() == player:
+        return []
 
     results: list[MoveEval] = []
 

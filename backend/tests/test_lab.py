@@ -92,8 +92,27 @@ def test_batch_never_scores_a_partial_game_or_logs_the_private_board(moves, capl
             pytest.fail("invalid PGN sent to the engine")
 
     text = f'[White "PrivateFixture"]\n[Black "Other"]\n\n{moves}'
-    assert analyze_game_sync(NoSearch(), text, "PrivateFixture", threading.Event()) == []
+    game = SimpleNamespace(pgn=text, white="PrivateFixture", black="Other")
+    assert analyze_game_sync(NoSearch(), game, "PrivateFixture", threading.Event()) == []
     assert "rnbqkbnr/" not in caplog.text and "PrivateFixture" not in caplog.text
+
+
+@pytest.mark.parametrize("white,black,tags,expected", [
+    ("Ann", "Anna", "", 2),
+    ("Anna", "ANN", '[Black "site:Ann"]', 1),
+    ("Anna", "Ann4", '[White "Anna"]', 0),
+    ("ANN", "Ann", "", 0),
+    ("Ann", "Other", '[Black "Ann"]', 0),
+])
+def test_batch_identifies_one_exact_provider_side_even_without_pgn_names(white, black, tags, expected):
+    from app.ml.engine import analyze_game_sync
+
+    class Evaluation:
+        def analyse(self, board, *args, **kwargs):
+            return {"score": chess.engine.PovScore(chess.engine.Cp(8), board.turn)}
+
+    game = SimpleNamespace(pgn=f"{tags}\n\n1. e4 e5 2. Nf3 *", white=white, black=black)
+    assert len(analyze_game_sync(Evaluation(), game, "ann", threading.Event())) == expected
 
 
 def test_disconnected_batch_does_not_start_a_second_search_or_game(monkeypatch):
@@ -114,7 +133,7 @@ def test_disconnected_batch_does_not_start_a_second_search_or_game(monkeypatch):
             return {}
 
     monkeypatch.setattr(chess.engine.SimpleEngine, 'popen_uci', lambda _: OneSearch())
-    game = SimpleNamespace(pgn='[White "Abe"]\n\n1. e4 e5 *', time_class='bullet')
+    game = SimpleNamespace(pgn='[White "Abe"]\n\n1. e4 e5 *', time_class='bullet', white='Abe', black='Other')
     stats = analyze_games_sync([game, game], 'Abe', cancel=cancel)
     assert cancel.is_set() and stats.total_moves == stats.games_analyzed == 0
 
