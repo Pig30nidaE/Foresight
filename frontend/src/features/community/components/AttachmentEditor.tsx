@@ -6,7 +6,7 @@ import { FileUp } from "lucide-react";
 import { getBoardPosts, getForumPosts } from "../api";
 import { useTranslation } from "@/shared/lib/i18n";
 import { usePgnInput } from "@/features/lab/analysis/usePgnInput";
-import { appendMainLine } from "@/features/lab/analysis/game";
+import { appendMainLine, fromPgn } from "@/features/lab/analysis/game";
 import { apiErrorDetail } from "@/shared/lib/apiErrorDetail";
 import { boardAnnotationsToPayload, emptyBoardAnnotations, normalizeBoardAnnotationsFromApi } from "../lib/forumBoardAnnotations";
 import { buildPgnFromStartAndUcis, DEFAULT_START_FEN, readPgnRecord, type PgnRecord } from "../lib/forumChess";
@@ -33,7 +33,16 @@ function ImportGame({ onImport }: { onImport: (item: PgnRecord) => void }) {
     },
   });
   function applyPgn(text: string, fallback?: string | null) {
-    const game = text ? readPgnRecord(text) : fallback ? position(fallback) : null;
+    let game = text ? readPgnRecord(text) : fallback ? position(fallback) : null;
+    // chess.js loads only the main line. Keep the current attachment if a
+    // side line would fail to save or reopen in the analysis board.
+    if (game?.pgn?.includes("(")) {
+      try {
+        fromPgn(game.pgn);
+      } catch {
+        game = null;
+      }
+    }
     if (!game || (!game.moves.length && !fallback)) {
       setError(ko ? "PGN을 확인하세요." : "Check the PGN.");
       return;

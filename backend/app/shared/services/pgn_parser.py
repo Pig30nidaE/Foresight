@@ -18,6 +18,60 @@ _EVAL = re.compile(r"\[%eval\s+([+-]?\d+(?:\.\d*)?|[+-]?#\d+|#[+-]\d+)(?:,\d+)?\
 _THRESHOLDS = {"ultrabullet": 3, "bullet": 5, "blitz": 15, "rapid": 60, "classical": 120}
 
 
+# python-chess searches for recognizable moves, skipping stray words and even
+# unfinished comments. On user writes, account for every token before handing
+# move legality (including variations) to its board-aware reader.
+_PGN_TOKEN = re.compile(
+    r"(?P<skip>\s+|;[^\r\n]*|^%[^\r\n]*|\{[^}]*\})|(?P<header>^\[[^\r\n]*\])"
+    r"|(?P<number>[0-9]+\.{1,3}|\.{3})|(?P<nag>\$[0-9]+|[!?]{1,2})"
+    r"|[()*]|[^\s;\[\]{}()$!?*]+", re.MULTILINE,
+)
+_CASTLE = re.compile(r"(?:O-O(?:-O)?|0-0(?:-0)?)[+#]?")
+
+
+def validate_pgn_structure(text: str) -> None:
+    text = text.removeprefix("\ufeff")
+    offset = depth = 0
+    has_move = finished = False
+    while offset < len(text):
+        match = _PGN_TOKEN.match(text, offset)
+        if not match:
+            raise ValueError("Malformed PGN token or comment")
+        offset = match.end()
+        if match.lastgroup == "skip":
+            continue
+        token = match[0]
+        if finished:
+            raise ValueError("Unexpected text after game result")
+        if match.lastgroup == "header":
+            if has_move or depth or not chess.pgn.TAG_REGEX.fullmatch(token):
+                raise ValueError("Invalid PGN header")
+        elif match.lastgroup == "number":
+            continue
+        elif match.lastgroup == "nag":
+            if not has_move:
+                raise ValueError("Annotation without a move")
+        elif token == "(":
+            if not has_move:
+                raise ValueError("Variation without a move")
+            depth += 1
+            has_move = False
+        elif token == ")":
+            if not depth or not has_move:
+                raise ValueError("Invalid variation")
+            depth -= 1
+        elif token in ("1-0", "0-1", "1/2-1/2", "*"):
+            if depth:
+                raise ValueError("Result inside variation")
+            finished = True
+        elif chess.SAN_REGEX.fullmatch(token) or _CASTLE.fullmatch(token):
+            has_move = True
+        else:
+            raise ValueError("Invalid PGN move")
+    if depth or not (has_move or finished):
+        raise ValueError("Incomplete PGN")
+
+
 def clock_tags(comment: str):
     for token, hours, minutes, seconds in _TIME.findall(comment):
         yield token, int(hours) * 3600 + int(minutes) * 60 + float(seconds)

@@ -7,6 +7,8 @@ from threading import Lock
 import chess
 import chess.pgn
 
+from app.shared.services.pgn_parser import validate_pgn_structure
+
 
 class _ValidateGame(chess.pgn.BaseVisitor[bool]):
     # The default GameBuilder logs illegal moves and returns a partial game.
@@ -18,6 +20,7 @@ class _ValidateGame(chess.pgn.BaseVisitor[bool]):
 def validate_pgn_optional(pgn_text: str | None) -> None:
     if not pgn_text or not pgn_text.strip():
         return
+    validate_pgn_structure(pgn_text)
     stream = StringIO(pgn_text)
     if not chess.pgn.read_game(stream, Visitor=_ValidateGame) or stream.read().strip():
         raise ValueError("Expected a single PGN game")

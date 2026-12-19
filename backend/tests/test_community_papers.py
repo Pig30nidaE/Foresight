@@ -59,10 +59,21 @@ def test_diagrams_follow_only_the_main_line_including_setup_positions():
     assert thumbnail_fen_for_post(pgn, None) == thumbnail_fen_for_post(pgn, None, 2)
 
 
-@pytest.mark.parametrize("pgn", ["1. e4 e5 2. d5 *", "1. e4 e5 (1... c5 2. e7) *", "1. e4 *\n\n1. d4 *"])
+@pytest.mark.parametrize("pgn", [
+    "1. e4 e5 2. d5 *", "1. e4 e5 (1... c5 2. e7) *", "1. e4 *\n\n1. d4 *",
+    "1. e4 {missing end", "1. e4 (1. d4", "1. e4 () e5 *", "1. e4 ) e5 *",
+    "1. e4 * e5 *", "1. e4 stray words e5 *", "not a game", "???",
+])
 def test_do_not_publish_a_partial_game_on_a_parse_error(pgn):
     with pytest.raises(ValueError):
         validate_pgn_optional(pgn)
+
+
+def test_annotation_punctuation_is_not_part_of_the_move_tree():
+    pgn = ('[Event "Round (2)"]\n\n1.e4!? {not a move (1... d4 *\nsecond line} e5 '
+           '(1...c5 $1 2.Nf3 (2.Nc3)) ; ignored )\n2.Nf3 * {end}')
+    validate_pgn_optional(pgn)
+    assert thumbnail_fen_for_post(pgn, None) == thumbnail_fen_for_post("1. e4 e5 2. Nf3 *", None)
 
 
 def test_diagram_uses_requested_ply_even_when_not_the_last_move():

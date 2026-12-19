@@ -1,6 +1,5 @@
 """Owner-only Lab studies. No public lookup, forum side effects or engine searches."""
 import asyncio
-import re
 from datetime import datetime
 from io import StringIO
 from typing import Annotated
@@ -21,6 +20,7 @@ from app.db.session import get_async_session
 from app.ml.game_analyzer import MAX_GAME_PLIES, MAX_PGN_LENGTH
 from app.ml.position_analysis import position_board
 from app.shared.services.opening_db import opening_label
+from app.shared.services.pgn_parser import validate_pgn_structure
 
 router = APIRouter(prefix="/studies")
 Owner = Annotated[User, Depends(get_current_user_completed)]
@@ -88,11 +88,10 @@ class _StudyReader(chess.pgn.GameBuilder):
 
 def _study_values(payload: StudyInput) -> dict:
     try:
+        validate_pgn_structure(payload.pgn)
         stream = StringIO(payload.pgn)
         game = chess.pgn.read_game(stream, Visitor=_StudyReader)
-        if game is None or stream.read().strip() or (
-            not game.variations and not re.search(r"(?:^|\s)(?:1-0|0-1|1/2-1/2|\*)\s*$", payload.pgn)
-        ):
+        if game is None or stream.read().strip():
             raise ValueError("Expected a single game")
         board = game.board()
         if not board.is_valid() or board.chess960:

@@ -130,6 +130,13 @@ def test_study_accepts_empty_game_with_any_result(result):
     assert saved['fen'] == chess.STARTING_FEN
 
 
+@pytest.mark.parametrize("text", ["1. e4 {cut off", "1. e4 (1. d4", "1. e4 * e5", "broken *"])
+def test_incomplete_study_cannot_be_saved_as_the_valid_prefix(text):
+    with pytest.raises(HTTPException) as error:
+        _study_values(StudyInput(title="Study", pgn=text, path=[]))
+    assert error.value.status_code == 422
+
+
 def test_study_rejects_path_past_leaf():
     with pytest.raises(HTTPException) as error:
         _study_values(StudyInput(title='Study', pgn='1. e4 *', path=[0, 0]))
