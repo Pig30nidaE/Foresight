@@ -2,7 +2,7 @@
 
 import { useMemo } from "react";
 import { positionLine } from "../lib/manuscript";
-import type { Paper } from "../api";
+import type { Paper, PaperSummary } from "../api";
 import ForumPgnReplay, { type ReplayControl } from "./ForumPgnReplay";
 import styles from "./forum-paper.module.css";
 
@@ -10,7 +10,7 @@ type Props = {
   fen?: string | null;
   pgn?: string | null;
   annotations?: unknown;
-  paper?: Paper | null;
+  paper?: PaperSummary | Paper | null;
   board?: boolean;
   published?: boolean;
   control?: ReplayControl;

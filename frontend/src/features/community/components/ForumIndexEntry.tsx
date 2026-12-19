@@ -45,7 +45,7 @@ export default function ForumIndexEntry({ post }: { post: ForumPostItem }) {
         {excerpt && <p>{excerpt}</p>}
       </div>
       <ChevronRight size={17} strokeWidth={3} aria-hidden />
-      {replay && <div className={styles.rowReplay}><ForumPositionFigure published fen={post.thumbnail_fen} pgn={post.pgn_text} /></div>}
+      {replay && <div className={styles.rowReplay}><ForumPositionFigure published fen={post.thumbnail_fen} pgn={post.pgn_text} paper={post.paper} /></div>}
     </article>
   );
 }

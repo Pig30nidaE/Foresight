@@ -10,7 +10,7 @@ import { highlightsToSquareStyles, mergeAnnotationsForReplayIndex, normalizeBoar
 import { moveLabel, variationLine } from "../lib/manuscript";
 import { analysisHref } from "../lib/forumPaper";
 import type { PgnReplayPosition } from "../lib/forumChess";
-import type { Paper } from "../api";
+import type { Paper, PaperSummary } from "../api";
 import ForumBoardAnnotationLayer from "./ForumBoardAnnotationLayer";
 import styles from "./forum-paper.module.css";
 
@@ -21,7 +21,7 @@ type Props = {
   positions: PgnReplayPosition[];
   pgn?: string | null;
   annotations?: unknown;
-  paper?: Paper | null;
+  paper?: PaperSummary | Paper | null;
   board?: boolean;
   published?: boolean;
   control?: ReplayControl;
@@ -35,8 +35,9 @@ export default function ForumPgnReplay({ positions, pgn, annotations, paper, boa
     step: paper?.ply ?? (board ? positions.length - 1 : 0), variation: false,
   }));
   const { step, variation } = control ?? cursor;
-  const branchFen = positions[paper?.variation_ply ?? 0]?.fen;
-  const alternative = useMemo(() => variationLine(branchFen, paper?.variation), [branchFen, paper?.variation]);
+  const manuscript = paper && "notes" in paper ? paper : null;
+  const branchFen = positions[manuscript?.variation_ply ?? 0]?.fen;
+  const alternative = useMemo(() => variationLine(branchFen, manuscript?.variation), [branchFen, manuscript?.variation]);
   const alt = variation && alternative && alternative.length > 1;
   const line = alt ? alternative : positions;
   const last = line.length - 1;
@@ -52,7 +53,7 @@ export default function ForumPgnReplay({ positions, pgn, annotations, paper, boa
     if (to) styles[to] = { ...styles[to], boxShadow: "inset 0 0 0 2px var(--color-chess-accent)" };
     return styles;
   }, [ann.highlights, line, index]);
-  const note = !alt && paper?.notes[index];
+  const note = !alt && manuscript?.notes[index];
   const analysisLabel = ko ? "분석에서 열기" : "Open in analysis";
   const analyze = <Link className={styles.iconButton} href={analysisHref(fen, published && !alt ? pgn : null, index)} title={analysisLabel} aria-label={analysisLabel}><ChartNoAxesCombined size={19} aria-hidden /></Link>;
 
