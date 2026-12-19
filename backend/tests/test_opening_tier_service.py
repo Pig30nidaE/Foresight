@@ -210,7 +210,7 @@ async def test_assign_tiers_no_cache(monkeypatch):
 @pytest.mark.parametrize("name", ['=1+1', '  +2', '-3', '@test', '\tvalue', '\nvalue'])
 def test_csv_keeps_provider_names_literal_without_changing_cached_or_json_values(name):
     svc = OpeningTierService()
-    rows = svc._assign_tiers({"A46": _OpeningNode("A46", name, "white", 40, 10, 50, 3)}, "white")
+    rows = svc._assign_tiers({"A46": _OpeningNode("A46", name, "white", 40, 10, 50, 3)})["white"]
     csv_bytes = svc.export_to_csv(rows, 1400, "blitz", "white")
     data = io.StringIO(csv_bytes.decode(), newline="")
     next(data)  # export metadata
@@ -305,7 +305,7 @@ def test_minor_variation_flag_without_level2_aggregation():
         ),
     }
 
-    result = svc._assign_tiers(openings, "black")
+    result = svc._assign_tiers(openings)["black"]
     assert result, "at least one aggregated result should remain"
     assert len(result) == 2, "minor variation should remain searchable with is_minor flag"
     visible = [r for r in result if not r.get("is_minor", False)]
@@ -413,7 +413,7 @@ async def test_catalog_and_fallback_count_each_named_variation_once(monkeypatch)
     svc = OpeningTierService()
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         nodes = await svc._fetch_openings(1400, "blitz", client=client, since="2025-01-01", until="2025-01-31")
-    rows = svc._assign_tiers(nodes, "white")
+    rows = svc._assign_tiers(nodes)["white"]
     assert sorted(row["name"] for row in rows) == ["Bishop", "Knights"]
     assert sum(row["total_games"] for row in rows) == 200
     assert len(positions) == 5  # root, two legal prefixes, two distinct third moves

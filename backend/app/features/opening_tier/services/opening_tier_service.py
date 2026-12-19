@@ -27,6 +27,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any, Dict, List, Optional, Tuple
@@ -540,7 +541,7 @@ class OpeningTierService:
         finally:
             self._opening_fetch_memo.clear()
             self._disable_date_filter_for_fallback = False
-        items = {f"{rating}|{speed}|{side}": self._assign_tiers(openings, side) for side in ("white", "black")}
+        items = {f"{rating}|{speed}|{side}": rows for side, rows in self._assign_tiers(openings).items()}
         if not any(items.values()):
             raise RuntimeError("No usable openings in this collection")
         if self._window != window:
@@ -945,90 +946,40 @@ class OpeningTierService:
     def _remove_parent_entries(
         openings: Dict[str, "_OpeningNode"],
     ) -> Dict[str, "_OpeningNode"]:
-        """moves 시퀀스가 다른 항목의 prefix인 부모 항목을 제거합니다.
-
-        체스 오프닝에서 포지션 A의 moves 가 포지션 B moves 의 앞부분이면,
-        A는 B를 포함하는 슈퍼셋이므로 게임 수가 이중 계산됩니다.
-
-        예시:
-          D06 'Queen's Gambit'  moves=[d4,d5,c4]       ← D20·D30의 prefix → 제거
-          D20 'QGA'             moves=[d4,d5,c4,dxc4]  ← 독립 유지
-          D30 'QGD'             moves=[d4,d5,c4,e6]    ← 독립 유지
-          (QGA ≠ QGD: 서로 다른 수순이므로 별개 항목으로 취급)
-
-          C60 'Ruy Lopez'       moves=[e4,e5,Nf3,Nc6,Bb5]        ← C65의 prefix → 제거
-          C65 'Berlin Defense'  moves=[..., Nf6]                  ← 독립 유지
-        """
-        move_seqs = {
-            eco: tuple(node.moves) if node.moves else ()
-            for eco, node in openings.items()
+        """Exclude a line only when a strictly longer variation contains it."""
+        sequences = {key: tuple(node.moves) for key, node in openings.items() if node.moves}
+        # In lexical order a parent immediately precedes its first descendant.
+        # Deduplicate only for this comparison, not in the original tie-break order.
+        parents = {
+            line for line, following in pairwise(sorted(set(sequences.values())))
+            if following[:len(line)] == line
         }
+        if not parents:
+            return openings
+        return {key: node for key, node in openings.items() if sequences.get(key) not in parents}
 
-        def is_prefix_of_another(eco: str, seq: tuple) -> bool:
-            if not seq:
-                return False
-            for other_eco, other_seq in move_seqs.items():
-                if other_eco != eco and len(other_seq) > len(seq) and other_seq[: len(seq)] == seq:
-                    return True
-            return False
+    def _assign_tiers(self, openings: dict[str, _OpeningNode]) -> dict[str, list[dict[str, Any]]]:
+        # A more specific reply can belong to the opposite side.
+        by_side: dict[str, dict[str, _OpeningNode]] = {"white": {}, "black": {}}
+        for key, node in self._remove_parent_entries(openings).items():
+            if node.depth >= MIN_TIER_DEPTH:
+                by_side[node.opening_side][key] = node
+        return {color: self._rank_side(nodes, color) for color, nodes in by_side.items()}
 
-        return {
-            eco: node
-            for eco, node in openings.items()
-            if not is_prefix_of_another(eco, move_seqs[eco])
-        }
-
-    def _assign_tiers(
-        self, openings: Dict[str, _OpeningNode], color: str
-    ) -> List[Dict[str, Any]]:
-        if not openings:
-            return []
-
-        openings = self._remove_parent_entries(openings)
-
-        # 요청 색상과 오프닝 기준 색상이 일치하는 항목만 유지
-        openings = {
-            eco: node
-            for eco, node in openings.items()
-            if node.opening_side == color
-        }
-        if not openings:
-            return []
-
-        # 0단계: 너무 얕은(범용) 포지션 제거 — 1.e4처럼 모든 게임을 포함하는 항목 배제
-        openings = {
-            eco: node
-            for eco, node in openings.items()
-            if node.depth >= MIN_TIER_DEPTH
-        }
-        if not openings:
-            return []
-
-        # 1단계: 인기도 정규화용 전체 최댓값 + 전체 게임 합산
-        max_total = max(
-            (n.white_wins + n.draws + n.black_wins for n in openings.values()),
-            default=1,
-        )
-        max_total = max(max_total, 1)
-
-        # 1b: 전체 게임 수 합산 (픽률 계산용)
-        total_all_games = sum(
-            n.white_wins + n.draws + n.black_wins
-            for n in openings.values()
-        )
-        total_all_games = max(total_all_games, 1)
-
-        # 1c: 색깔 평균 승률 (픽률 가중 평균) — relative performance 기준점
+    @staticmethod
+    def _rank_side(openings: dict[str, _OpeningNode], color: str) -> list[dict[str, Any]]:
+        max_total = total_all_games = 0
         total_all_wins = 0.0
         for node in openings.values():
-            tot = node.white_wins + node.draws + node.black_wins
-            if tot == 0:
-                continue
-            if color == "white":
-                total_all_wins += node.white_wins + 0.5 * node.draws
-            else:
-                total_all_wins += node.black_wins + 0.5 * node.draws
+            total = node.white_wins + node.draws + node.black_wins
+            total_all_games += total
+            max_total = max(max_total, total)
+            wins = node.white_wins if color == "white" else node.black_wins
+            total_all_wins += wins + 0.5 * node.draws
+        if not total_all_games:
+            return []
         avg_win_rate = total_all_wins / total_all_games
+        max_popularity = math.log1p(max_total)
 
         # 2단계: 복합 점수 계산
         # score = WIN_WEIGHT × (오프닝 승률 - 색깔 평균 승률)
@@ -1051,7 +1002,7 @@ class OpeningTierService:
 
             # 로그 인기도 × 깊이 보정: 얕은 오프닝일수록 인기도 패널티
             depth_factor = min(node.depth / POP_DEPTH_TARGET, 1.0)
-            pop_score = (math.log1p(total) / math.log1p(max_total)) * depth_factor
+            pop_score = (math.log1p(total) / max_popularity) * depth_factor
 
             # 픽률 가중치: 전체의 2% 이상이면 최대, 미만이면 비례 감점
             pick_rate = total / total_all_games
@@ -1060,9 +1011,6 @@ class OpeningTierService:
 
             score = WIN_WEIGHT * relative_perf + POP_WEIGHT * pop_score * pick_bonus
             scored.append((eco, score, node, is_minor))
-
-        if not scored:
-            return []
 
         values = [s[1] for s in scored]
         mean = statistics.mean(values)

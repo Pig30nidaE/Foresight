@@ -46,11 +46,31 @@ def test_assign_tiers_filters_by_opening_side():
         ),
     }
 
-    white_result = svc._assign_tiers(openings, "white")
-    black_result = svc._assign_tiers(openings, "black")
+    ranked = svc._assign_tiers(openings)
+    white_result, black_result = ranked["white"], ranked["black"]
 
     assert len(white_result) == 1
     assert white_result[0]["eco"] == "A02"
 
     assert len(black_result) == 1
     assert black_result[0]["eco"] == "B10"
+
+
+def test_cross_color_variations_remove_only_strict_parents_and_keep_tie_order():
+    prefix = ["d2d4", "d7d5", "c2c4"]
+    variations = [
+        ("Declined", "black", [*prefix, "e7e6"]),
+        ("Parent", "white", prefix),
+        ("Accepted", "black", [*prefix, "d5c4"]),
+        ("Alias", "black", [*prefix, "e7e6"]),
+        ("Other parent", "white", prefix),
+        ("Unspecified", "white", None),
+        ("Empty", "white", []),
+    ]
+    ranked = OpeningTierService()._assign_tiers({
+        name: _OpeningNode("D06", name, side, 40, 20, 40, 4, moves)
+        for name, side, moves in variations
+    })
+    assert [row["name"] for row in ranked["white"]] == ["Unspecified", "Empty"]
+    assert [row["name"] for row in ranked["black"]] == ["Declined", "Accepted", "Alias"]
+    assert [row["tier"] for row in ranked["black"]] == ["S", "B", "B"]
