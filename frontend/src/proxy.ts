@@ -111,7 +111,9 @@ export function proxy(request: NextRequest) {
   response.headers.set("Content-Security-Policy", csp);
   response.headers.set("X-Content-Type-Options", "nosniff");
   response.headers.set("X-Frame-Options", "DENY");
-  response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  // Client-side navigation inherits the first document's policy. Do not
+  // copy shared-draft keys or PGN query strings into same-origin requests.
+  response.headers.set("Referrer-Policy", "strict-origin");
   response.headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
 
   return response;

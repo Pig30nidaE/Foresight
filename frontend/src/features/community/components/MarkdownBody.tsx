@@ -91,6 +91,7 @@ export default function MarkdownBody({ children, className, paper = false }: Pro
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={src}
+                referrerPolicy="no-referrer"
                 loading="lazy"
                 className="my-2 max-w-full rounded-lg border border-chess-border/30"
                 style={{ maxHeight: "600px", objectFit: "contain" }}

@@ -12,7 +12,7 @@ export default function ForumPostThumbnail({ thumbnailFen, thumbnailImageUrl }: 
     <div className="pointer-events-none absolute inset-0 overflow-hidden">
       {thumbnailImageUrl ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={thumbnailImageUrl} alt="" loading="lazy" className="size-full object-cover" />
+        <img src={thumbnailImageUrl} referrerPolicy="no-referrer" alt="" loading="lazy" className="size-full object-cover" />
       ) : thumbnailFen && <PositionThumbnail fen={thumbnailFen} />}
     </div>
   );

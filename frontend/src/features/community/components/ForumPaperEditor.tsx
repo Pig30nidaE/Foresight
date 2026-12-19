@@ -154,9 +154,9 @@ export default function ForumPaperEditor({ title, setTitle, blocks, setBlocks, p
       <ForumImageUploadButton {...uploadProps} onUploaded={appendImage} />
       {/* Removing the current thumbnail also cancels its pending replacement. */}
       <ForumImageUploadButton key={thumbnail} {...uploadProps} label={t("forum.thumbnail.upload")} onUploaded={setThumbnail} />
-      {thumbnail && <>
+      {more && thumbnail && <>
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={thumbnail} alt={t("forum.thumbnail.upload")} />
+        <img src={thumbnail} referrerPolicy="no-referrer" alt={t("forum.thumbnail.upload")} />
         <button type="button" className={styles.button} onClick={() => setThumbnail(null)}>{t("forum.thumbnail.remove")}</button>
       </>}
       <input value={paper.opening} aria-label={ko ? "오프닝" : "Opening"} placeholder={ko ? "오프닝" : "Opening"} maxLength={PAPER_LIMITS.opening} onChange={e => changePaper({ opening: e.target.value })} />
