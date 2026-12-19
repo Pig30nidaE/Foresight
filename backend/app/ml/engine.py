@@ -11,7 +11,6 @@ from __future__ import annotations
 import math
 import threading
 from dataclasses import dataclass
-from typing import Optional
 
 import chess
 import chess.engine
@@ -36,20 +35,16 @@ class MoveEval:
 
 # ── 유틸리티 ─────────────────────────────────────────────────
 
-def _cp_to_win_pct(cp: Optional[int]) -> float:
+def _cp_to_win_pct(cp: int) -> float:
     """센티폰 → 승률(0~100). Chess.com 공식과 동일."""
-    if cp is None:
-        return 50.0
     capped = max(-MATE_SCORE, min(MATE_SCORE, cp))
     return 50.0 + 50.0 * (2.0 / (1.0 + math.exp(-0.00368208 * capped)) - 1.0)
 
 
-def _get_score_pov(info: dict, color: chess.Color) -> Optional[int]:
+def _get_score_pov(info: chess.engine.InfoDict, color: chess.Color) -> int | None:
     """engine.analyse 결과에서 지정 색 관점 센티폰 반환."""
-    try:
-        return info["score"].pov(color).score(mate_score=MATE_SCORE)
-    except Exception:
-        return None
+    score = info.get("score")
+    return score.pov(color).score(mate_score=MATE_SCORE) if score is not None else None
 
 
 # ── 핵심 분석 함수 ────────────────────────────────────────────
@@ -86,17 +81,21 @@ def analyze_game_sync(
         if board.turn != target_color:
             board.push(move)
             continue
-        before = engine.analyse(board, limit, game=game)
+        cp_before = _get_score_pov(engine.analyse(board, limit, game=game), target_color)
         if cancel.is_set():
             return []
         board.push(move)
-        after = engine.analyse(board, limit, game=game)
-        cp_before = _get_score_pov(before, target_color)
-        cp_after = _get_score_pov(after, target_color)
+        if cp_before is None:
+            continue
+        cp_after = _get_score_pov(engine.analyse(board, limit, game=game), target_color)
+        if cancel.is_set():
+            return []
+        if cp_after is None:
+            continue
         wpl_before = _cp_to_win_pct(cp_before)
         wpl_after = _cp_to_win_pct(cp_after)
         results.append(MoveEval(
-            cp_loss=max(0, (cp_before or 0) - (cp_after or 0)),
+            cp_loss=max(0, cp_before - cp_after),
             win_pct_loss=round(max(0.0, wpl_before - wpl_after), 2),
         ))
     return results

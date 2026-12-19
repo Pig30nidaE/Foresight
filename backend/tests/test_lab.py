@@ -115,6 +115,31 @@ def test_batch_identifies_one_exact_provider_side_even_without_pgn_names(white, 
     assert len(analyze_game_sync(Evaluation(), game, "ann", threading.Event())) == expected
 
 
+@pytest.mark.parametrize("missing,expected_calls,expected_moves", [
+    ({0}, [0, 2, 3], 1), ({1}, [0, 1, 2, 3], 1), ({0, 2}, [0, 2], 0),
+])
+def test_missing_engine_scores_do_not_become_even_or_perfect_moves(monkeypatch, missing, expected_calls, expected_moves):
+    from contextlib import nullcontext
+    from app.ml.move_classifier import analyze_games_sync
+
+    calls = []
+
+    class PartialScores:
+        def analyse(self, board, *args, **kwargs):
+            ply = len(board.move_stack)
+            calls.append(ply)
+            if ply in missing:
+                return {}
+            return {"score": chess.engine.PovScore(chess.engine.Cp(150 if ply == 0 else 0), chess.WHITE)}
+
+    monkeypatch.setattr(chess.engine.SimpleEngine, "popen_uci", lambda _: nullcontext(PartialScores()))
+    game = SimpleNamespace(pgn="1. e4 e5 2. Nf3 *", time_class="bullet", white="Abe", black="Other")
+    stats = analyze_games_sync([game], "Abe", cancel=threading.Event())
+    assert calls == expected_calls
+    assert stats.games_analyzed == stats.total_moves == sum(c.count for c in stats.categories) == expected_moves
+    assert stats.acpl == 0 and stats.accuracy == (100 if expected_moves else 0)
+
+
 def test_disconnected_batch_does_not_start_a_second_search_or_game(monkeypatch):
     from app.ml.move_classifier import analyze_games_sync
 
